@@ -15,7 +15,21 @@ permissions:
   contents: write
 
 jobs:
+  # Crée la version (brouillon) une seule fois avant les fabrications, pour éviter deux « releases » concurrentes.
+  prepare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Créer la version brouillon
+        run: |
+          VERSION=$(jq -r .version package.json)
+          gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --draft --title "$VERSION" --target "$GITHUB_SHA" --notes "Version $VERSION"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   build:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
