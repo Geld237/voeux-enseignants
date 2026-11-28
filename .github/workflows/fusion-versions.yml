@@ -1,0 +1,42 @@
+# Réparation : rassemble dans une seule version publiée les fichiers d'un numéro de version
+# éclatés entre plusieurs « releases » (brouillon Windows + publiée macOS), puis supprime les doublons.
+name: Fusionner les fichiers d'une version
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version (ex. v1.0.0)'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  merge:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ inputs.tag }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Fusionner
+        run: |
+          set -e
+          gh api "repos/$REPO/releases" --paginate --jq ".[] | select(.tag_name == \"$TAG\") | [.id, .draft] | @tsv" > rel.tsv
+          cat rel.tsv
+          TARGET=$(awk -F'\t' '$2=="false"{print $1; exit}' rel.tsv)
+          [ -z "$TARGET" ] && TARGET=$(head -1 rel.tsv | cut -f1)
+          gh api "repos/$REPO/releases/$TARGET" --jq '.assets[].name' > have.txt
+          for ID in $(cut -f1 rel.tsv); do
+            [ "$ID" = "$TARGET" ] && continue
+            gh api "repos/$REPO/releases/$ID" --jq '.assets[] | [.id, .name] | @tsv' | while IFS=$'\t' read AID NAME; do
+              if ! grep -qx "$NAME" have.txt; then
+                gh api -H "Accept: application/octet-stream" "repos/$REPO/releases/assets/$AID" > "$NAME"
+                gh api --method POST -H "Content-Type: application/octet-stream" \
+                  "https://uploads.github.com/repos/$REPO/releases/$TARGET/assets?name=$NAME" --input "$NAME" --jq .name
+              fi
+            done
+            gh api --method DELETE "repos/$REPO/releases/$ID"
+          done
+          gh api --method PATCH "repos/$REPO/releases/$TARGET" -F draft=false -F make_latest=true --jq '.html_url'
