@@ -14,6 +14,12 @@ const PATHS = {
       <path d="M3.5 9.5h17M3.5 14.5h17M9.5 9.5v10" />
     </>
   ),
+  clock: (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5V12l3 2" />
+    </>
+  ),
   calendar: (
     <>
       <rect x="3.5" y="5" width="17" height="15" rx="2.8" />

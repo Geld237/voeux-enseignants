@@ -9,6 +9,7 @@ import AdminTeachers from './pages/admin/AdminTeachers.jsx';
 import AdminRepartition from './pages/admin/AdminRepartition.jsx';
 import AdminCalendar from './pages/admin/AdminCalendar.jsx';
 import AdminGroups from './pages/admin/AdminGroups.jsx';
+import AdminPlanning from './pages/admin/AdminPlanning.jsx';
 import AdminRooms from './pages/admin/AdminRooms.jsx';
 import AdminSettings from './pages/admin/AdminSettings.jsx';
 
@@ -27,6 +28,7 @@ export default function App() {
         <Route path="calendrier" element={<AdminCalendar />} />
         <Route path="groupes" element={<AdminGroups />} />
         <Route path="salles" element={<AdminRooms />} />
+        <Route path="emploi-du-temps" element={<AdminPlanning />} />
         <Route path="reglages" element={<AdminSettings />} />
       </Route>
       <Route path="*" element={<NotFound />} />

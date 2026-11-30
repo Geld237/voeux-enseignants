@@ -191,3 +191,16 @@ CREATE TABLE IF NOT EXISTS settings (
   key    TEXT PRIMARY KEY,
   value  TEXT
 );
+
+-- Emploi du temps proposé : une séance = un créneau d'une semaine (ajouté en v3, sans migration)
+CREATE TABLE IF NOT EXISTS placements (
+  id             INTEGER PRIMARY KEY,
+  campaign_id    INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  assignment_id  INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+  week           INTEGER NOT NULL,
+  day            TEXT NOT NULL,
+  slot           TEXT NOT NULL,
+  room           TEXT,
+  locked         INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS placements_campaign ON placements (campaign_id, week);
