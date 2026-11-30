@@ -47,6 +47,14 @@ export default function AdminTeachers() {
           : `${r.queued} invitation(s) préparée(s) mais NON envoyée(s) : l'e-mail n'est pas configuré (voir Réglages).`
     ).then(update);
   const canInvite = settings?.mailConfigured || settings?.demo;
+  /** Copie « Nom Prénom <e-mail> : lien », une ligne par enseignant, à coller dans un e-mail ou un tableau. */
+  const copyLinks = (mode) => run(async () => {
+    const r = await api('POST', '/api/admin/teachers/links', { mode });
+    if (!r.links.length) return r;
+    await navigator.clipboard?.writeText(r.links.map((l) => `${l.name} <${l.email}> : ${l.url}`).join('\n'));
+    return r;
+  }, (r) => (r.links.length ? `${r.links.length} lien(s) copié(s) : collez-les dans votre messagerie.` : 'Tout le monde a déjà envoyé sa fiche.'))
+    .then((r) => r && update(r));
   const copyLink = (t) =>
     run(() => api('POST', `/api/admin/teachers/${t.id}/link`).then(async (r) => { await copyText(r.url); return r; }),
       `Lien de ${t.firstName} ${t.lastName} copié : collez-le dans votre e-mail. Les liens envoyés auparavant restent valables.`).then(update);
@@ -83,9 +91,11 @@ export default function AdminTeachers() {
       </div>
 
       {settings && !settings.mailConfigured && !settings.demo && (
-        <Alert tone="info" title="L'envoi des e-mails n'est pas configuré">
-          Les invitations ne partent pas. Utilisez <strong>Copier le lien</strong> pour chaque enseignant et envoyez-le depuis votre messagerie,
-          ou configurez l&apos;e-mail dans <Link to="../reglages" className="font-semibold text-blue-900">Réglages</Link>.
+        <Alert tone="info" title={settings.cloud ? 'Envoyer les liens aux enseignants' : 'L\'envoi des e-mails n\'est pas configuré'}>
+          {settings.cloud
+            ? <>Chaque enseignant a son lien personnel. Copiez-les (un par un avec <strong>Copier le lien</strong>, ou tous d&apos;un coup ci-dessous) et envoyez-les depuis votre messagerie.</>
+            : <>Les invitations ne partent pas. Utilisez <strong>Copier le lien</strong> pour chaque enseignant et envoyez-le depuis votre messagerie,
+              ou configurez l&apos;e-mail dans <Link to="../reglages" className="font-semibold text-blue-900">Réglages</Link>.</>}
         </Alert>
       )}
       <Feedback state={action} onClose={clear} />
@@ -100,6 +110,10 @@ export default function AdminTeachers() {
           ))}
           <input type="search" placeholder="Rechercher…" className={`${inputClass(false)} sm:ml-auto sm:max-w-xs`} value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
+        {!canInvite && teachers.length > 0 && <div className="flex flex-wrap gap-2">
+          <Button size="sm" disabled={action.busy} onClick={() => copyLinks('pending')}>Copier les liens des non-répondants</Button>
+          <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLinks('all')}>Copier les liens de tous</Button>
+        </div>}
         {canInvite && <div className="flex flex-wrap gap-2">
           <Button size="sm" disabled={action.busy || !teachers.length} onClick={() => invite({ mode: 'pending' }, 'aux enseignants qui n’ont pas encore envoyé leur fiche')}>
             Inviter / relancer les non-répondants

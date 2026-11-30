@@ -172,7 +172,12 @@ Réglages › **Sauvegarde (Google Drive)** : choisissez un dossier synchronisé
 à la fermeture et sur demande (30 copies gardées). « Restaurer une sauvegarde » remplace les données et redémarre le logiciel
 (une copie de sécurité locale est faite juste avant). Ces fichiers contiennent des données personnelles : dossier privé uniquement.
 
-## Travailler à deux (version 1.2)
+## Travailler à deux
+
+Depuis la version 1.4, utilisez l'**espace en ligne** (comptes individuels). Le logiciel installé n'ouvre plus son espace équipe
+qu'en local (le réseau de l'établissement n'est pas chiffré) ; les enseignants peuvent toujours y accéder par leur lien.
+
+### Ancienne méthode (versions 1.2–1.3)
 
 Réglages › **Accès partagé de l'équipe programme** : copiez le lien (`http://<adresse-du-poste>:4310/admin`) et envoyez-le
 à votre collègue. Il l'ouvre dans son navigateur (même réseau ou VPN) et se connecte avec le mot de passe de l'équipe :
@@ -197,6 +202,8 @@ Une seule base de données pour toute l'équipe ; chacun se connecte avec **son 
 Les enseignants remplissent leur fiche sur la même adresse. Plus besoin d'ordinateur allumé ni de réseau commun.
 
 - Premier compte : code d'installation à lire dans Cloudflare › Compute › Workers › voeux-enseignants › Settings › Variables (`SETUP_CODE`).
+- Mot de passe oublié : « Mot de passe oublié ? » sur la page de connexion, avec ce même code (code de secours).
+- Données hébergées dans l'Union européenne (juridiction « eu » de Cloudflare). Réglages › Revenir en arrière : état des données à n'importe quel moment des 30 derniers jours.
 - Collègues : Réglages › Comptes de l'équipe programme › Inviter → envoyer le lien (valable 7 jours).
 - Reprendre les données du logiciel installé : dans le logiciel, Réglages › Transférer les données › Exporter ; dans l'espace en ligne, même endroit › Importer.
 - Pas d'envoi d'e-mails depuis l'espace en ligne : copiez les liens des enseignants (Suivi des réponses).

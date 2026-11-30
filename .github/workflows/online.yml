@@ -22,8 +22,8 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
@@ -67,6 +67,11 @@ jobs:
           else
             echo "Sous-domaine : $SUB.workers.dev"
           fi
+
+      - name: Supprimer l'ancienne base du formulaire séparé (remplacée)
+        working-directory: online
+        continue-on-error: true
+        run: npx wrangler d1 delete voeux-enseignants -y || echo "Déjà supprimée."
 
       - name: Mettre en ligne
         working-directory: online

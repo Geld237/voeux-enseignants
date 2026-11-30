@@ -185,9 +185,10 @@ function AdminLogin({ auth, onLogged }) {
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
-  const setup = auth.needsSetup;
-  const cloudSetup = setup && auth.cloud; // premier compte de l'espace en ligne (code d'installation)
-  const withEmail = auth.accounts || cloudSetup;
+  const [recover, setRecover] = useState(false); // mot de passe oublié
+  const setup = auth.needsSetup || recover;
+  const cloudSetup = (auth.needsSetup && auth.cloud) || (recover && auth.cloud); // code d'installation / de secours
+  const withEmail = auth.accounts || cloudSetup || recover;
 
   async function submit(e) {
     e.preventDefault();
@@ -195,12 +196,14 @@ function AdminLogin({ auth, onLogged }) {
     if (setup && password !== confirm) return setError('Les deux mots de passe ne correspondent pas.');
     setBusy(true);
     try {
-      if (cloudSetup) await api('POST', '/api/auth/account-setup', { code, name, email, password });
+      if (recover) await api('POST', '/api/auth/account-recover', { code, name, email, password });
+      else if (cloudSetup) await api('POST', '/api/auth/account-setup', { code, name, email, password });
       else await api('POST', setup ? '/api/auth/admin-setup' : '/api/auth/admin-login', withEmail ? { email, password } : { password });
       onLogged();
     } catch (err) {
       const c = err.body?.error;
       setError(c === 'bad_password' ? 'Mot de passe incorrect.' : c === 'bad_credentials' ? 'Adresse e-mail ou mot de passe incorrect.'
+        : c === 'local_only_admin' ? 'L’espace équipe du logiciel installé ne s’ouvre que sur son ordinateur. Pour travailler à plusieurs, utilisez l’espace en ligne.'
         : c === 'local_only' ? 'Le mot de passe doit être créé depuis l’ordinateur où le logiciel est installé.' : errorMessage(err));
     } finally {
       setBusy(false);
@@ -211,13 +214,14 @@ function AdminLogin({ auth, onLogged }) {
     <CenteredPage>
       <div className="mb-6 text-center">
         <img src="/apple-touch-icon.png" alt="" className="mx-auto mb-4 size-20 rounded-[18px] shadow-md" />
-        <h1 className="text-[28px] font-bold tracking-tight">{setup ? 'Bienvenue' : 'Équipe programme'}</h1>
+        <h1 className="text-[28px] font-bold tracking-tight">{recover ? 'Mot de passe oublié' : setup ? 'Bienvenue' : 'Équipe programme'}</h1>
         <p className="mt-1 text-[15px] text-slate-500">
-          {cloudSetup ? 'Créez le premier compte de l’équipe. Vous inviterez ensuite vos collègues depuis Réglages.'
+          {recover ? (auth.cloud ? 'Avec le code de secours, choisissez un nouveau mot de passe.' : 'Depuis cet ordinateur, choisissez un nouveau mot de passe.')
+            : cloudSetup ? 'Créez le premier compte de l’équipe. Vous inviterez ensuite vos collègues depuis Réglages.'
             : setup ? 'Créez le mot de passe qui protégera l’espace de gestion.' : 'Répartition, calendrier, groupes, salles et suivi des fiches.'}
         </p>
       </div>
-      {setup && !auth.canSetup && !cloudSetup ? (
+      {setup && !recover && !auth.canSetup && !cloudSetup ? (
         <Alert tone="warning" title={auth.desktop ? 'Configuration à terminer sur le poste principal' : 'Mot de passe à définir sur le serveur'}>
           {auth.desktop
             ? 'Ouvrez le logiciel sur l’ordinateur où il est installé pour créer le mot de passe.'
@@ -228,10 +232,10 @@ function AdminLogin({ auth, onLogged }) {
           <form onSubmit={submit} className="space-y-4">
             {cloudSetup && (
               <>
-                <Field label="Code d’installation" hint="Affiché sur GitHub › Actions › « Formulaire en ligne » (résumé de la dernière mise en ligne).">
+                <Field label={recover ? 'Code de secours' : 'Code d’installation'} hint="À lire dans Cloudflare › Compute › Workers › voeux-enseignants › Settings › Variables (SETUP_CODE).">
                   <input className={`${inputClass(!!error)} font-mono`} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" autoFocus />
                 </Field>
-                <Field label="Votre nom">
+                <Field label={recover ? 'Votre nom (si nouveau compte)' : 'Votre nom'}>
                   <input className={inputClass(false)} value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
                 </Field>
               </>
@@ -241,7 +245,7 @@ function AdminLogin({ auth, onLogged }) {
                 <input type="email" autoComplete="username" className={inputClass(!!error)} value={email} onChange={(e) => setEmail(e.target.value)} autoFocus={!cloudSetup} />
               </Field>
             )}
-            <Field label={setup ? `Nouveau mot de passe (${cloudSetup ? 10 : 8} caractères minimum)` : 'Mot de passe'}>
+            <Field label={setup ? `Nouveau mot de passe (${cloudSetup || recover ? 10 : 8} caractères minimum)` : 'Mot de passe'}>
               <input type="password" autoComplete={setup ? 'new-password' : 'current-password'} className={inputClass(!!error)} value={password}
                 onChange={(e) => setPassword(e.target.value)} autoFocus={!withEmail} />
             </Field>
@@ -253,8 +257,13 @@ function AdminLogin({ auth, onLogged }) {
             {error && <Alert tone="error">{error}</Alert>}
             {auth.demoPassword && <Alert tone="warning">Mode démonstration : le mot de passe est <strong>demo</strong>.</Alert>}
             <Button type="submit" size="lg" disabled={busy || !password || (withEmail && !email) || (cloudSetup && !code)} className="w-full">
-              {busy ? 'Un instant…' : setup ? 'Créer et continuer' : 'Se connecter'}
+              {busy ? 'Un instant…' : recover ? 'Changer le mot de passe' : setup ? 'Créer et continuer' : 'Se connecter'}
             </Button>
+            {auth.accounts && (
+              <button type="button" className="w-full text-center text-[14px] text-blue-900 hover:underline" onClick={() => { setRecover(!recover); setError(null); }}>
+                {recover ? 'Retour à la connexion' : 'Mot de passe oublié ?'}
+              </button>
+            )}
           </form>
         </Card>
       )}
