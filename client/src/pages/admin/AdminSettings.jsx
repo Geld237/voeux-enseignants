@@ -17,6 +17,7 @@ export default function AdminSettings() {
     <>
       <PageTitle title="Réglages" />
       <Feedback state={action} onClose={clear} />
+      <TeamSection s={s} />
       <OnlineSection s={s} run={run} onSaved={saved} />
       <AccessSection s={s} run={run} onSaved={saved} />
       {s.desktop && <BackupSection s={s} run={run} onSaved={saved} />}
@@ -76,6 +77,31 @@ function AccessSection({ s, run, onSaved }) {
       <Button onClick={() => run(() => api('PUT', '/api/admin/settings', { appUrl: url.trim() === s.appUrl && !s.appUrlSaved ? '' : url.trim(), tokenTtlDays: ttl }), 'Réglages d\u2019accès enregistrés.').then(onSaved)}>
         Enregistrer
       </Button>
+    </Section>
+  );
+}
+
+/** Travail à deux : le collègue ouvre l'espace équipe de CET ordinateur depuis son navigateur. */
+function TeamSection({ s }) {
+  const urls = (s.lanUrls.length ? s.lanUrls : [s.appUrlSaved || s.appUrl]).map((u) => `${u.replace(/\/$/, '')}/admin`);
+  const [copied, setCopied] = useState('');
+  const copy = async (u) => {
+    await navigator.clipboard?.writeText(u);
+    setCopied(u);
+    setTimeout(() => setCopied(''), 1500);
+  };
+  return (
+    <Section title="Accès partagé de l’équipe programme"
+      footer="Pour travailler à deux sur les mêmes données : envoyez ce lien à votre collègue. Il l’ouvre dans son navigateur (même réseau ou VPN de l’université) et se connecte avec le mot de passe de l’équipe. Fiches, répartition et planning se mettent à jour d’eux-mêmes sur les deux écrans ; une modification faite sur une vue qui n’est plus à jour est refusée au lieu d’écraser celle du collègue. Cet ordinateur doit rester allumé, logiciel ouvert.">
+      {urls.map((u) => (
+        <div key={u} className="flex flex-wrap items-center gap-3">
+          <p className="min-w-0 flex-1 truncate font-mono text-[15px]">{u}</p>
+          <Button size="sm" variant="secondary" onClick={() => copy(u)}>{copied === u ? 'Copié' : 'Copier le lien'}</Button>
+        </div>
+      ))}
+      <p className="text-[13px] text-slate-500">
+        Le logiciel installé chez votre collègue garde ses propres données : pour travailler ensemble, utilisez ce lien plutôt que deux installations séparées.
+      </p>
     </Section>
   );
 }

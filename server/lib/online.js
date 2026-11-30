@@ -10,6 +10,7 @@ import crypto from 'node:crypto';
 import { db, nowIso } from '../db/connection.js';
 import { getSetting, setSetting } from './settings.js';
 import * as R from './responses.js';
+import { bump } from './changes.js';
 
 export const onlineUrl = () => (getSetting('onlineUrl') || '').replace(/\/$/, '');
 const syncKey = () => getSetting('onlineSyncKey') || '';
@@ -116,6 +117,7 @@ export function sync(reason = 'manuelle') {
       }
       await call('POST', '/api/sync/ack', { responses: pulled.responses.map(({ teacherId, updatedAt }) => ({ teacherId, updatedAt })), profiles: pulled.profiles });
       await call('POST', '/api/sync/publish', payload(), { timeoutMs: 60_000 });
+      if (received || pulled.profiles.length) bump(); // les écrans ouverts se rechargent
       const result = { ok: true, received, at, reason };
       setSetting('onlineLast', JSON.stringify(result));
       return result;

@@ -18,10 +18,17 @@ export async function api(method, url, body) {
   } catch {
     throw new ApiError(0, { error: 'network' });
   }
+  const v = Number(res.headers.get('X-Data-Version'));
+  if (v > seenVersion) seenVersion = v;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(res.status, data);
   return data;
 }
+
+/** Dernière version des données vue par cet écran (travail à plusieurs : voir AdminLayout). */
+let seenVersion = 0;
+export const getSeenVersion = () => seenVersion;
+export const REMOTE_CHANGE = 'voeux:remote-change';
 
 /** Message lisible pour une erreur d'API (validation, conflit, réseau…). */
 export function errorMessage(e) {

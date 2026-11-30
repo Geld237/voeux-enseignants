@@ -140,6 +140,55 @@ function blocksFor(slots, length) {
 }
 
 /**
+ * Règles de la journée de l'enseignant (fiche « Organisation ») pour un bloc candidat :
+ * pause déjeuner (30/45/60 min libres entre 11h30 et 14h), quart d'heure entre deux cours,
+ * durée maximale d'affilée avec un même groupe.
+ */
+function respectsDay(job, a, today, c) {
+  const start = toMin(slotStart(c.slots[0]));
+  const end = toMin(slotEnd(c.slots.at(-1)));
+  const all = [...today, { start, end, aid: a.id, atoms: new Set(job.atoms) }].sort((x, y) => x.start - y.start);
+  const org = job.org;
+  if (org.quarterBreak === 'yes') {
+    for (const x of today) {
+      if (x.aid === a.id) continue; // créneaux d'une même séance longue : pas de pause entre eux
+      const gap = x.start >= end ? x.start - end : start - x.end;
+      if (gap >= 0 && gap < 15) return false;
+    }
+  }
+  const lunch = org.lunch && org.lunch !== 'none' ? Number(org.lunch) : 0;
+  if (lunch) {
+    const W0 = 11 * 60 + 30;
+    const W1 = 14 * 60;
+    let cursor = W0;
+    let best = 0;
+    for (const x of all) {
+      if (x.end <= W0 || x.start >= W1) continue;
+      best = Math.max(best, Math.max(W0, x.start) - cursor);
+      cursor = Math.max(cursor, Math.min(W1, x.end));
+    }
+    best = Math.max(best, W1 - cursor);
+    if (best < lunch) return false;
+  }
+  if (org.maxSameGroup) {
+    // Chaîne de cours sans vraie coupure (≤ 15 min) avec un public commun, qui contient le bloc candidat
+    const same = all.filter((x) => [...x.atoms].some((t) => job.atomSet.has(t)));
+    let chainStart = start;
+    let chainEnd = end;
+    let grown = true;
+    while (grown) {
+      grown = false;
+      for (const x of same) {
+        if (x.end <= chainStart && chainStart - x.end <= 15 && x.start < chainStart) { chainStart = x.start; grown = true; }
+        if (x.start >= chainEnd && x.start - chainEnd <= 15 && x.end > chainEnd) { chainEnd = x.end; grown = true; }
+      }
+    }
+    if (chainEnd - chainStart > org.maxSameGroup * 60 + 15) return false;
+  }
+  return true;
+}
+
+/**
  * Génère la proposition pour un niveau.
  * @returns {{ placed: number, placedHours: number, unplaced: Array<{...describe, missing, reason}>, warnings: string[] }}
  */
@@ -183,6 +232,14 @@ export function generate(campaignId, levelKey) {
     if (!teacherDays.has(k)) teacherDays.set(k, new Set());
     teacherDays.get(k).add(d);
   };
+  // Journée de chaque enseignant : intervalles (minutes) avec l'affectation et le public, pour les pauses
+  // et la durée d'affilée avec un même groupe.
+  const dayPlan = new Map(); // `${tid}|${w}|${d}` -> [{ start, end, aid, atoms }]
+  const addInterval = (a, w, d, s) => {
+    const k = `${a.teacherId}|${w}|${d}`;
+    if (!dayPlan.has(k)) dayPlan.set(k, []);
+    dayPlan.get(k).push({ start: toMin(slotStart(s)), end: toMin(slotEnd(s)), aid: a.id, atoms: new Set(atomsOf(a)) });
+  };
   const placedHours = new Map();
   for (const p of kept) {
     const a = byId.get(p.assignment_id);
@@ -190,6 +247,7 @@ export function generate(campaignId, levelKey) {
     occupy(a, p.week, p.day, p.slot, p.room);
     markDay(a.teacherId, p.week, p.day);
     addLoad(a, p.week, p.day);
+    addInterval(a, p.week, p.day, p.slot);
     placedHours.set(a.id, (placedHours.get(a.id) || 0) + slotHours(p.slot));
   }
 
@@ -251,7 +309,8 @@ export function generate(campaignId, levelKey) {
       .sort((x, y) => x.pref - y.pref || x.fit - y.fit)
       .map((x) => x.r);
     const exceptions = (draft.exceptions || []).filter((e) => e.from);
-    return { a, course, plan, org, allowed, wk, target, remaining, roomCandidates, exceptions, size };
+    const atoms = audienceAtoms(a, course, groups);
+    return { a, course, plan, org, allowed, wk, target, remaining, roomCandidates, exceptions, size, atoms, atomSet: new Set(atoms) };
   });
   // Les plus contraints d'abord : CM, peu de créneaux permis, beaucoup d'heures.
   jobs.sort((x, y) => (x.a.type === 'CM' ? 0 : 1) - (y.a.type === 'CM' ? 0 : 1) || x.allowed.length - y.allowed.length || y.remaining - x.remaining);
@@ -279,10 +338,16 @@ export function generate(campaignId, levelKey) {
         let best = null;
         for (const c of job.allowed) {
           if (!free(job, w, c.d, c.slots) || blockedDate(job, w, c.di)) continue;
+          // Nombre de jours de présence maximum : strict
+          if (job.org.maxDays && !days.has(c.d) && days.size >= job.org.maxDays) continue;
+          const planToday = dayPlan.get(`${a.teacherId}|${w}|${c.d}`) || [];
+          if (!respectsDay(job, a, planToday, c)) continue;
           const room = pickRoom(job, w, c.d, c.slots);
           if (job.roomCandidates.length && !room) continue;
           let score = c.score + 5 * (usual.get(c.key) || 0);
-          if (!days.has(c.d)) score -= job.org.maxDays && days.size >= job.org.maxDays ? 8 : 1;
+          if (!days.has(c.d)) score -= 1;
+          // Regrouper sur une même demi-journée (préférence)
+          if (job.org.sameHalfDay && planToday.some((x) => (x.start < 13 * 60) === (toMin(slotStart(c.slots[0])) < 13 * 60))) score += 2;
           if (!room) score -= 2;
           // Journées équilibrées pour les étudiants, pause de midi et fin de journée épargnées
           score -= 1.5 * loadOf(a, w, c.d);
@@ -300,6 +365,7 @@ export function generate(campaignId, levelKey) {
           ins.run(campaignId, a.id, w, best.d, s, best.room);
           occupy(a, w, best.d, s, best.room);
           addLoad(a, w, best.d);
+          addInterval(a, w, best.d, s);
           placed += 1;
         }
         markDay(a.teacherId, w, best.d);
@@ -315,18 +381,32 @@ export function generate(campaignId, levelKey) {
         tryWeek(w);
       }
       // Rattrapage : d'abord les semaines encore vides pour cette affectation, puis les autres.
+      // Une semaine sur deux : jamais deux semaines de cours consécutives.
+      const idx = new Map(job.wk.map((w, i) => [w, i]));
+      const nextToUsed = (w) => job.plan.rhythm === 'biweekly' && [...weeksUsed.keys()].some((u) => u !== w && Math.abs(idx.get(u) - idx.get(w)) === 1);
       for (const pass of [0, 1, 2]) {
         for (const w of job.wk) {
           if (enough()) break;
           if (pass === 0 && weeksUsed.has(w)) continue;
+          if (nextToUsed(w)) continue;
+          if (job.plan.rhythm === 'biweekly' && weeksUsed.has(w)) continue;
           tryWeek(w);
         }
       }
       placedH += doneH;
+      const label = `${job.course.code} ${a.type} ${describe(ctx, a).group}`;
+      const { wish } = wishFor(ctx.drafts.get(a.teacherId), a);
+      if (wish && wish.interventions?.[0]?.type === a.type) {
+        // Points demandés dans la fiche que le placement automatique ne traite pas : signalés une fois par ressource.
+        if (wish.evaluation?.kind && wish.evaluation.kind !== 'none') warnings.push(`${label} : évaluation demandée (${wish.evaluation.kind}${wish.evaluation.duration ? `, ${wish.evaluation.duration} h` : ''}) — séance d’évaluation à placer à la main.`);
+        if (wish.coTeachers) warnings.push(`${label} : co-intervention « ${wish.coTeachers} » — à coordonner.`);
+        if (wish.roomNote) warnings.push(`${label} : besoin de salle particulier « ${wish.roomNote} » — à vérifier.`);
+        if (wish.afterCourseId) warnings.push(`${label} : doit commencer après ${ctx.courses.get(wish.afterCourseId)?.code || 'une autre ressource'} — ordre à vérifier.`);
+      }
       if (withoutRoom) warnings.push(`${job.course.code} ${a.type} ${describe(ctx, a).group} : ${withoutRoom} séance(s) sans salle (aucune salle ne convient : effectif ${job.size}, équipements demandés).`);
       const missing = Math.round((job.remaining - doneH) * 100) / 100;
       if (missing > TOL) {
-        let reason = 'Créneaux déjà pris (enseignant, groupe ou salle) sur les semaines possibles.';
+        let reason = 'Créneaux déjà pris (enseignant, groupe ou salle) ou règles de la fiche (jours de présence, pauses, durée d’affilée) sur les semaines possibles.';
         if (!job.allowed.length) reason = 'Aucun créneau possible dans la fiche de l’enseignant (disponibilités, horaires, durée de séance).';
         else if (!job.wk.length) reason = 'Aucune semaine de cours disponible (calendrier, semaines choisies, date de début).';
         else if (rooms.length && !job.roomCandidates.length) reason = `Aucune salle ne convient (effectif ${job.size}, équipements demandés).`;
@@ -334,7 +414,7 @@ export function generate(campaignId, levelKey) {
       }
     }
   })();
-  return { placed, placedHours: Math.round(placedH * 100) / 100, unplaced, warnings };
+  return { placed, placedHours: Math.round(placedH * 100) / 100, unplaced, warnings: [...new Set(warnings)] };
 }
 
 /** Écarts par affectation pour un niveau : heures affectées / heures placées. */

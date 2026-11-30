@@ -3,7 +3,7 @@
  * déplacements à la main et export Hyperplanning.
  */
 import { useEffect, useRef, useState } from 'react';
-import { api, errorMessage } from '../../api.js';
+import { api, errorMessage, REMOTE_CHANGE } from '../../api.js';
 import { Alert, Button, Card, Chip, Segmented, Select } from '../../components/ui.jsx';
 import { Feedback, Loading, PageTitle, Stat, useAction, useIsPhone } from './common.jsx';
 
@@ -39,6 +39,14 @@ export default function AdminPlanning() {
       .catch((e) => setError(errorMessage(e)));
   };
   useEffect(() => { load(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Un collègue a modifié le planning : on recharge la semaine affichée.
+  const levelRef = useRef(null);
+  levelRef.current = { level, week };
+  useEffect(() => {
+    const on = () => load(levelRef.current.level, levelRef.current.week);
+    window.addEventListener(REMOTE_CHANGE, on);
+    return () => window.removeEventListener(REMOTE_CHANGE, on);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   if (!data) return <Loading error={error} />;
 
   const generate = () => {
@@ -55,6 +63,7 @@ export default function AdminPlanning() {
       clear();
       await load();
     } catch (e) {
+      if (e.status === 409 && e.body?.error === 'stale') { setSelected(null); await load(); run(() => Promise.reject(e)); return; }
       if (e.status === 409 && e.body?.conflicts) setConflict({ messages: e.body.conflicts, retry: async () => { await fn(true); setConflict(null); load(); }, label });
       else run(() => Promise.reject(e));
     }
@@ -63,7 +72,7 @@ export default function AdminPlanning() {
     if (selected) {
       const s = selected;
       setSelected(null);
-      send((force) => api('PUT', `/api/admin/planning/sessions/${s.id}`, { week: data.week, day, slot, force }), 'Déplacer quand même');
+      send((force) => api('PUT', `/api/admin/planning/sessions/${s.id}`, { week: data.week, day, slot, force, from: { week: s.week, day: s.day, slot: s.slot } }), 'Déplacer quand même');
     } else if (adding) {
       const a = adding;
       setAdding(null);

@@ -5,7 +5,7 @@
  * - Besoin calculé = volume × nombre de groupes déclarés dans l'onglet « Groupes ».
  * - Vœux reçus (fiches) et affectations : un enseignant par CM et par groupe de TD / TP.
  */
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { api } from '../../api.js';
 import { Button, Card, Chip, Field, Select, inputClass } from '../../components/ui.jsx';
 import { Badge, Feedback, Loading, NumberCell, PageTitle, Stat, fmtHours, parseDecimal, useAction, useIsPhone, useLoad } from './common.jsx';
@@ -57,6 +57,7 @@ export default function AdminRepartition() {
       <PageTitle title="Tableau de répartition"
         actions={
           <>
+            <Button size="sm" onClick={() => setPanel(panel === 'propose' ? null : 'propose')}>Proposer depuis les fiches</Button>
             <Button size="sm" variant="secondary" onClick={() => setPanel(panel === 'add' ? null : 'add')}>+ Ajouter une ressource</Button>
             <Button size="sm" variant="secondary" onClick={() => setPanel(panel === 'import' ? null : 'import')}>Coller un tableau</Button>
             <a href="/api/admin/export-repartition.csv" className="inline-flex h-10 items-center rounded-full bg-blue-900/10 px-3.5 text-[14px] font-semibold text-blue-900 hover:bg-blue-900/15 sm:h-8 sm:text-[13px]">
@@ -83,6 +84,7 @@ export default function AdminRepartition() {
             onSubmit={(c) => run(() => api('POST', '/api/admin/courses', toPayload(c)), `${c.code} ajouté.`).then((r) => { if (r) { setCourses(r); setPanel(null); } })} />
         </Card>
       )}
+      {panel === 'propose' && <Proposals run={run} onDone={setCourses} onClose={() => setPanel(null)} />}
       {panel === 'import' && <ImportCourses data={data} run={run} onDone={setCourses} />}
 
       <Card className="space-y-2 p-4">
@@ -310,6 +312,10 @@ function AssignmentCell({ course, type, group, pn, data, candidates, run, onCour
   const assign = (teacherId, hours) =>
     run(() => api('PUT', '/api/admin/assignments', {
       courseId: course.id, type, groupName: group, teacherId, hours: hours ?? current?.hours ?? pn ?? 0,
+      baseUpdatedAt: current?.updatedAt ?? null,
+    }).catch((e) => {
+      if (e.status === 409 && e.body?.course) onCourse(e.body.course); // vue actualisée
+      throw e;
     })).then((r) => {
       if (r) onCourse(r.course);
       return r;
@@ -394,6 +400,87 @@ function ImportCourses({ data, run, onDone }) {
           (r) => `${r.added} ajoutée(s), ${r.updated} mise(s) à jour.${r.errors.length ? ` Lignes ignorées : ${r.errors.join(' ')}` : ''}`).then((r) => { if (r) { onDone(r); setText(''); } })}>
         Importer
       </Button>
+    </Card>
+  );
+}
+
+/** Propositions d'affectation tirées des fiches reçues : l'équipe coche, choisit en cas de concurrence, valide. */
+function Proposals({ run, onDone, onClose }) {
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const [picked, setPicked] = useState({}); // clé → { on, teacherId }
+  const key = (it) => `${it.courseId}|${it.type}|${it.group}`;
+  const load = (d) => {
+    setData(d);
+    setPicked(Object.fromEntries(d.items.map((it) => [key(it), { on: !it.conflict, teacherId: it.teacherId }])));
+  };
+  useEffect(() => { api('GET', '/api/admin/repartition/proposals').then(load).catch((e) => setError(e.message)); }, []);
+  if (error) return <Card className="p-4 text-red-700">{error}</Card>;
+  if (!data) return <Card className="p-4 text-slate-500">Analyse des fiches reçues…</Card>;
+  const chosen = data.items.filter((it) => picked[key(it)]?.on);
+  const apply = () => run(() => api('POST', '/api/admin/repartition/apply', {
+    items: chosen.map((it) => {
+      const p = picked[key(it)];
+      const alt = it.alternatives.find((a) => a.teacherId === p.teacherId) || it;
+      return { courseId: it.courseId, type: it.type, group: it.group, teacherId: p.teacherId, hours: alt.hours };
+    }),
+  }), (r) => `${r.created} affectation(s) créée(s)${r.skipped ? `, ${r.skipped} ignorée(s) (déjà affectées entre-temps)` : ''}.`)
+    .then((r) => { if (r) { onDone(r); load(r); } });
+  const conflicts = data.items.filter((it) => it.conflict).length;
+  return (
+    <Card className="space-y-3 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h3 className="font-semibold">Propositions depuis les fiches reçues</h3>
+          <p className="text-sm text-slate-600">
+            Pour chaque CM et chaque groupe encore sans enseignant : qui l&apos;a demandé. Les groupes demandés nommément passent d&apos;abord,
+            les vœux « indifférent » complètent. Rien n&apos;est enregistré avant « Valider » et les affectations déjà saisies ne sont jamais remplacées.
+          </p>
+          {data.drafts > 0 && <p className="mt-1 text-sm text-amber-800">{data.drafts} fiche(s) encore en brouillon ne sont pas prises en compte : marquez-les comme reçues (Suivi des réponses) pour les inclure.</p>}
+        </div>
+        <Button size="sm" variant="ghost" onClick={onClose}>Fermer</Button>
+      </div>
+      {data.items.length === 0 ? (
+        <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">Aucune proposition : tous les groupes demandés sont déjà affectés, ou aucune fiche reçue ne porte sur des groupes libres.</p>
+      ) : (
+        <>
+          {conflicts > 0 && <p className="text-sm text-amber-800">{conflicts} groupe(s) demandé(s) par plusieurs enseignants : choisissez qui retenir (non cochés par défaut).</p>}
+          <div className="max-h-[28rem] overflow-y-auto rounded-xl ring-1 ring-slate-200">
+            <table className="w-full text-sm">
+              <thead className="sticky top-0 bg-slate-50 text-left text-xs text-slate-500 uppercase">
+                <tr><th className="w-8 p-2" /><th className="p-2">Ressource</th><th className="p-2">Groupe</th><th className="p-2">Enseignant</th><th className="p-2 text-right">Heures</th></tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {data.items.map((it) => {
+                  const p = picked[key(it)] || {};
+                  const alt = it.alternatives.find((a) => a.teacherId === p.teacherId) || it;
+                  return (
+                    <tr key={key(it)} className={it.conflict ? 'bg-amber-50/60' : ''}>
+                      <td className="p-2"><input type="checkbox" aria-label={`Retenir ${it.code} ${it.type} ${it.group}`} checked={Boolean(p.on)} onChange={(e) => setPicked((x) => ({ ...x, [key(it)]: { ...p, on: e.target.checked } }))} /></td>
+                      <td className="p-2"><span className="font-medium">{it.code}</span> <span className="text-slate-500">{it.semester}</span><div className="text-xs text-slate-500">{it.title}</div></td>
+                      <td className="p-2">{it.type} {it.group || 'promotion'}</td>
+                      <td className="p-2">
+                        {it.alternatives.length > 1 ? (
+                          <select className="rounded-md py-1 pr-7 pl-2 text-sm ring-1 ring-slate-300" value={p.teacherId}
+                            onChange={(e) => setPicked((x) => ({ ...x, [key(it)]: { on: true, teacherId: Number(e.target.value) } }))}>
+                            {it.alternatives.map((a) => <option key={a.teacherId} value={a.teacherId}>{a.teacher}</option>)}
+                          </select>
+                        ) : it.teacher}
+                        {it.how === 'indifférent' && <span className="ml-1 text-xs text-slate-500">(groupe au choix)</span>}
+                      </td>
+                      <td className="p-2 text-right">{fmtHours(alt.hours)}{it.pn != null && alt.hours > it.pn ? <span className="text-red-700" title="Plus que le volume programme"> !</span> : ''}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button disabled={!chosen.length} onClick={apply}>Valider {chosen.length} affectation(s)</Button>
+            <Button variant="secondary" onClick={() => setPicked((x) => Object.fromEntries(Object.entries(x).map(([k, v]) => [k, { ...v, on: true }])))}>Tout cocher</Button>
+          </div>
+        </>
+      )}
     </Card>
   );
 }
