@@ -67,6 +67,7 @@ export default function AdminTeachers() {
           <>
             <Button variant="secondary" size="sm" onClick={() => setPanel(panel === 'add' ? null : 'add')}>+ Ajouter un enseignant</Button>
             <Button variant="secondary" size="sm" onClick={() => setPanel(panel === 'import' ? null : 'import')}>Importer une liste</Button>
+            <Button variant="secondary" size="sm" onClick={() => setPanel(panel === 'excel' ? null : 'excel')}>Fiches Excel</Button>
             <a href="/api/admin/export.csv" className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Export CSV</a>
             <a href="/api/admin/export.json" className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Export JSON</a>
           </>
@@ -89,6 +90,7 @@ export default function AdminTeachers() {
       )}
       <Feedback state={action} onClose={clear} />
       {panel === 'add' && <AddTeacher onDone={(r) => { update(r); setPanel(null); }} run={run} />}
+      {panel === 'excel' && <ExcelFiches teachers={teachers} onDone={update} />}
       {panel === 'import' && <ImportTeachers onDone={(r) => { update(r); }} run={run} />}
 
       <Card className="space-y-3 p-4">
@@ -180,6 +182,7 @@ export default function AdminTeachers() {
                     <Link to={`/admin/fiche/${t.id}`} className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8">
                       {t.state === 'not_started' ? 'Saisir la fiche' : 'Voir la fiche'}
                     </Link>
+                    <a href={`/api/admin/excel/fiche.xlsx?teacherId=${t.id}`} className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8" title="Fiche Excel pré-remplie">Excel</a>
                     <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => copyLink(t)}>Copier le lien</Button>
                     {canInvite && (
                       <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => invite({ ids: [t.id] }, `à ${t.firstName} ${t.lastName}`)}>
@@ -228,6 +231,102 @@ function ImportTeachers({ run, onDone }) {
           (r) => `${r.added} ajouté(s), ${r.updated} mis à jour.${r.errors.length ? ` Ignorées : ${r.errors.join(' ')}` : ''}`).then((r) => { if (r) { onDone(r); setText(''); } })}>
         Importer
       </Button>
+    </Card>
+  );
+}
+
+const readB64 = (file) => new Promise((ok, ko) => {
+  const r = new FileReader();
+  r.onload = () => ok(String(r.result).split(',')[1]);
+  r.onerror = ko;
+  r.readAsDataURL(file);
+});
+
+/** Fiches de vœux au format Excel : modèle à envoyer, import des fiches reçues (aperçu puis enregistrement). */
+function ExcelFiches({ teachers, onDone }) {
+  const [items, setItems] = useState([]); // { file, b64, result, teacherId, error, busy }
+  const set = (i, patch) => setItems((xs) => xs.map((x, k) => (k === i ? { ...x, ...patch } : x)));
+  const preview = async (file, b64, teacherId) => {
+    try {
+      return { result: await api('POST', '/api/admin/excel/import', { file: b64, filename: file.name, teacherId }), error: null };
+    } catch (e) {
+      return { result: null, error: e.message };
+    }
+  };
+  const pick = async (files) => {
+    const list = [];
+    for (const file of files) {
+      const b64 = await readB64(file);
+      list.push({ file, b64, ...(await preview(file, b64)) });
+    }
+    setItems(list);
+  };
+  const choose = async (i, teacherId) => {
+    const it = items[i];
+    set(i, { teacherId, ...(await preview(it.file, it.b64, teacherId)) });
+  };
+  const save = async (i) => {
+    const it = items[i];
+    set(i, { busy: true });
+    try {
+      const r = await api('POST', '/api/admin/excel/import', { file: it.b64, filename: it.file.name, teacherId: it.result.teacher.id, confirm: true });
+      set(i, { result: r, busy: false });
+      onDone(r);
+    } catch (e) {
+      set(i, { error: e.message, busy: false });
+    }
+  };
+  return (
+    <Card className="space-y-4 p-4">
+      <div>
+        <h3 className="font-semibold">Fiches de vœux Excel</h3>
+        <p className="text-sm text-slate-600">
+          Pour les enseignants qui préfèrent Excel : envoyez-leur le modèle (listes déroulantes pour les ressources, les créneaux…),
+          puis importez la fiche reçue. Elle remplit automatiquement sa fiche dans le logiciel, que vous pouvez ensuite relire et corriger.
+          Depuis la liste, « Excel » télécharge une fiche déjà pré-remplie au nom de l&apos;enseignant.
+        </p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <a href="/api/admin/excel/fiche.xlsx" className="inline-flex items-center rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700">Télécharger la fiche vierge</a>
+        <label className="inline-flex cursor-pointer items-center rounded-lg px-3 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">
+          Importer des fiches remplies…
+          <input type="file" multiple accept=".xlsx" className="sr-only" onChange={(e) => { pick([...e.target.files]); e.target.value = ''; }} />
+        </label>
+      </div>
+      {items.map((it, i) => (
+        <div key={i} className="space-y-2 rounded-xl bg-slate-50 p-3 text-sm">
+          <div className="font-medium">{it.file.name}</div>
+          {it.error && <Alert tone="error">{it.error}</Alert>}
+          {it.result && (
+            <>
+              <div className="flex flex-wrap items-center gap-2">
+                <span>Enseignant :</span>
+                <select className={`${inputClass(!it.result.teacher)} max-w-xs`} value={it.result.teacher?.id || ''} onChange={(e) => choose(i, Number(e.target.value) || undefined)} disabled={it.result.saved}>
+                  <option value="">— à choisir ({[it.result.found.lastName, it.result.found.firstName].filter(Boolean).join(' ') || 'nom absent'}) —</option>
+                  {teachers.map((t) => <option key={t.id} value={t.id}>{t.lastName} {t.firstName}</option>)}
+                </select>
+                {it.result.teacher?.state === 'submitted' && !it.result.saved && <Badge tone="amber">a déjà envoyé une fiche en ligne : elle sera remplacée</Badge>}
+              </div>
+              <div className="text-slate-600">
+                {it.result.wishes} ressource(s), {it.result.interventions} intervention(s), {it.result.slots} créneau(x) de disponibilité renseigné(s).
+              </div>
+              {[...it.result.issues, ...it.result.errors].length > 0 && (
+                <ul className="list-disc space-y-0.5 pl-5 text-amber-800">
+                  {[...it.result.issues, ...it.result.errors].slice(0, 12).map((m, k) => <li key={k}>{m}</li>)}
+                </ul>
+              )}
+              {it.result.saved ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone="green">Importée en brouillon</Badge>
+                  <Link to={`/admin/fiche/${it.result.teacher.id}`} className="font-semibold text-blue-700">Relire et valider la fiche →</Link>
+                </div>
+              ) : (
+                <Button size="sm" disabled={!it.result.teacher || it.busy} onClick={() => save(i)}>Importer cette fiche</Button>
+              )}
+            </>
+          )}
+        </div>
+      ))}
     </Card>
   );
 }

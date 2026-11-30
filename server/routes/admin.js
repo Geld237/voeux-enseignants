@@ -31,6 +31,7 @@ import path from 'node:path';
 import { projectRoot } from '../db/connection.js';
 import { issueToken, tokenTtlDays } from '../lib/tokens.js';
 import { sendTestEmail } from '../lib/mailer.js';
+import { buildFicheWorkbook, parseFicheWorkbook } from '../lib/excelFiche.js';
 import {
   appUrl, getSetting, setSetting, lanAddresses, isDesktop, mailConfigured, passwordSource, checkPassword, hashPassword, demoMode,
 } from '../lib/settings.js';
@@ -248,6 +249,68 @@ router.use('/fiches/:teacherId', (req, res, next) => {
   req.campaignId = campaignOf().id;
   next();
 }, ficheRouter);
+
+/* ---------- fiche de vœux Excel ---------- */
+
+router.get('/excel/fiche.xlsx', async (req, res) => {
+  const c = campaignOf();
+  const courses = R.getCourses(c.id, { activeOnly: true });
+  let teacher = null;
+  let draft = null;
+  if (req.query.teacherId) {
+    const t = db.prepare('SELECT * FROM teachers WHERE id = ?').get(Number(req.query.teacherId));
+    if (!t) return res.status(404).json({ error: 'not_found' });
+    teacher = { id: t.id, lastName: t.last_name, firstName: t.first_name, email: t.email, contactEmail: t.contact_email, phone: t.phone };
+    draft = R.getResponse(t.id, c.id).draft;
+  }
+  const buf = await buildFicheWorkbook({ campaign: c, courses, teacher, draft });
+  const name = teacher ? `Fiche de voeux - ${teacher.lastName} ${teacher.firstName}` : 'Fiche de voeux';
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${name.normalize('NFD').replace(/[^\w .-]/g, '')}.xlsx"`);
+  res.send(Buffer.from(buf));
+});
+
+/** Import : { file: base64, filename, teacherId?, confirm? }. Sans confirm → aperçu seulement. */
+router.post('/excel/import', async (req, res) => {
+  const c = campaignOf();
+  const b64 = String(req.body?.file || '');
+  if (!b64 || b64.length > 14_000_000) return res.status(422).json({ error: 'invalid', message: 'Fichier absent ou trop volumineux (10 Mo maximum).' });
+  let parsed;
+  try {
+    parsed = await parseFicheWorkbook(Buffer.from(b64, 'base64'), { campaign: c, courses: R.getCourses(c.id, { activeOnly: true }) });
+  } catch (e) {
+    return res.status(422).json({ error: 'invalid', message: e.message });
+  }
+  const { teacher: tx, teacherIdHint, draft, issues, validation } = parsed;
+  // Qui est l'enseignant ? choix explicite > e-mail > fiche pré-remplie > nom
+  let t = null;
+  if (req.body?.teacherId) t = db.prepare('SELECT * FROM teachers WHERE id = ?').get(Number(req.body.teacherId));
+  if (!t && tx.email) t = db.prepare('SELECT * FROM teachers WHERE lower(email) = ? OR lower(contact_email) = ?').get(tx.email, tx.email);
+  if (!t && teacherIdHint) t = db.prepare('SELECT * FROM teachers WHERE id = ?').get(teacherIdHint);
+  if (!t && tx.lastName) {
+    const same = db.prepare('SELECT * FROM teachers WHERE lower(last_name) = lower(?) AND (? = \'\' OR lower(first_name) = lower(?))').all(tx.lastName, tx.firstName, tx.firstName);
+    if (same.length === 1) [t] = same;
+  }
+  const current = t ? R.getResponse(t.id, c.id) : null;
+  const summary = {
+    filename: String(req.body?.filename || ''),
+    teacher: t ? { id: t.id, name: `${t.last_name} ${t.first_name}`, state: current.state } : null,
+    found: tx,
+    wishes: draft.wishes.length,
+    interventions: draft.wishes.reduce((n, w) => n + w.interventions.length, 0),
+    slots: Object.keys(draft.availability).length,
+    issues,
+    errors: validation.errors.map((e) => e.message),
+    warnings: validation.warnings.map((e) => e.message),
+    saved: false,
+  };
+  if (!req.body?.confirm || !t) return res.json(summary);
+  db.transaction(() => {
+    db.prepare('UPDATE teachers SET contact_email = COALESCE(NULLIF(?, \'\'), contact_email), phone = COALESCE(NULLIF(?, \'\'), phone), updated_at = ? WHERE id = ?').run(tx.email, tx.phone, nowIso(), t.id);
+  })();
+  R.saveDraft(t.id, c.id, draft, c.config);
+  res.json({ ...summary, saved: true, teachers: teacherRows(c) });
+});
 
 /* ---------- tableau de répartition ---------- */
 
