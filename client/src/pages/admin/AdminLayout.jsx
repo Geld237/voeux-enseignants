@@ -16,6 +16,7 @@ export const TABS = [
   { to: 'calendrier', label: 'Calendrier', short: 'Calendrier', icon: 'calendar', color: 'bg-[#ff3b30]' },
   { to: 'groupes', label: 'Groupes', short: 'Groupes', icon: 'groups', color: 'bg-[#ff9500]' },
   { to: 'salles', label: 'Salles', short: 'Salles', icon: 'door', color: 'bg-[#5856d6]' },
+  { to: 'emploi-du-temps', label: 'Emploi du temps', short: 'EDT', icon: 'clock', color: 'bg-[#ff2d55]' },
   { to: 'reglages', label: 'Réglages', short: 'Réglages', icon: 'gear', color: 'bg-[#8e8e93]' },
 ];
 

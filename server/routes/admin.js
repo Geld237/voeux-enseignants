@@ -32,6 +32,7 @@ import { projectRoot } from '../db/connection.js';
 import { issueToken, tokenTtlDays } from '../lib/tokens.js';
 import { sendTestEmail } from '../lib/mailer.js';
 import { buildFicheWorkbook, parseFicheWorkbook } from '../lib/excelFiche.js';
+import * as P from '../lib/planner.js';
 import {
   appUrl, getSetting, setSetting, lanAddresses, isDesktop, mailConfigured, passwordSource, checkPassword, hashPassword, demoMode,
 } from '../lib/settings.js';
@@ -310,6 +311,129 @@ router.post('/excel/import', async (req, res) => {
   })();
   R.saveDraft(t.id, c.id, draft, c.config);
   res.json({ ...summary, saved: true, teachers: teacherRows(c) });
+});
+
+
+/* ---------- emploi du temps (proposition par niveau) ---------- */
+
+router.get('/planning', (req, res) => {
+  const c = campaignOf();
+  const ctx = P.loadContext(c.id);
+  const level = ctx.levels.find((l) => l.level === req.query.level) || ctx.levels[0];
+  const weeks = P.levelWeeks(ctx.cfg, level);
+  const levelIds = new Set(ctx.assignments.filter((a) => ctx.courses.get(a.courseId)?.semester === level.key).map((a) => a.id));
+  const byId = new Map(ctx.assignments.map((a) => [a.id, a]));
+  const all = db.prepare('SELECT * FROM placements WHERE campaign_id = ? ORDER BY week, day, slot').all(c.id).filter((p) => levelIds.has(p.assignment_id));
+  const perWeek = Object.fromEntries(weeks.map((w) => [w.week, 0]));
+  for (const p of all) perWeek[p.week] = (perWeek[p.week] || 0) + 1;
+  const week = Number(req.query.week) || weeks.find((w) => perWeek[w.week])?.week || weeks[0]?.week || null;
+  const sessions = all.filter((p) => p.week === week).map((p) => ({
+    id: p.id, week: p.week, day: p.day, slot: p.slot, room: p.room, locked: Boolean(p.locked), ...P.describe(ctx, byId.get(p.assignment_id)),
+  }));
+  res.json({
+    levels: ctx.levels, level: level.level, semester: level.key, start: level.start,
+    weeks: weeks.map((w) => ({ week: w.week, monday: w.monday, count: perWeek[w.week] || 0 })),
+    week, days: ctx.cfg.days, slots: ctx.cfg.slots, rooms: ctx.rooms.map((r) => r.name),
+    sessions, total: all.length, missing: P.coverage(ctx, level.level),
+    assignments: ctx.assignments.filter((a) => levelIds.has(a.id)).length,
+  });
+});
+
+router.post('/planning/generate', (req, res) => {
+  const c = campaignOf();
+  try {
+    res.json(P.generate(c.id, String(req.body?.level || '')));
+  } catch (e) {
+    res.status(422).json({ error: 'invalid', message: e.message });
+  }
+});
+
+/** Ajoute une séance à la main pour une affectation incomplète. */
+router.post('/planning/sessions', (req, res) => {
+  const c = campaignOf();
+  const { assignmentId, week, day, slot, room = null, force = false } = req.body || {};
+  const ctx = P.loadContext(c.id);
+  const a = ctx.assignments.find((x) => x.id === Number(assignmentId));
+  if (!a || !ctx.cfg.slots.includes(slot) || !ctx.cfg.days.some((d) => d.key === day)) return res.status(422).json({ error: 'invalid', message: 'Séance invalide.' });
+  const conflicts = P.conflictsFor(ctx, 0, a, Number(week), day, slot, room);
+  if (conflicts.length && !force) return res.status(409).json({ error: 'conflict', conflicts });
+  db.prepare('INSERT INTO placements (campaign_id, assignment_id, week, day, slot, room, locked) VALUES (?, ?, ?, ?, ?, ?, 1)').run(c.id, a.id, Number(week), day, slot, room || null);
+  res.json({ ok: true, conflicts });
+});
+
+/** Déplace / verrouille une séance. Une séance déplacée à la main est verrouillée. */
+router.put('/planning/sessions/:id', (req, res) => {
+  const c = campaignOf();
+  const p = db.prepare('SELECT * FROM placements WHERE id = ? AND campaign_id = ?').get(Number(req.params.id), c.id);
+  if (!p) return res.status(404).json({ error: 'not_found' });
+  const b = req.body || {};
+  const next = { week: Number(b.week ?? p.week), day: b.day ?? p.day, slot: b.slot ?? p.slot, room: b.room === undefined ? p.room : b.room || null };
+  const ctx = P.loadContext(c.id);
+  const a = ctx.assignments.find((x) => x.id === p.assignment_id);
+  const moved = next.week !== p.week || next.day !== p.day || next.slot !== p.slot || next.room !== p.room;
+  if (moved) {
+    if (!ctx.cfg.slots.includes(next.slot) || !ctx.cfg.days.some((d) => d.key === next.day)) return res.status(422).json({ error: 'invalid', message: 'Créneau invalide.' });
+    const conflicts = P.conflictsFor(ctx, p.id, a, next.week, next.day, next.slot, next.room);
+    if (conflicts.length && !b.force) return res.status(409).json({ error: 'conflict', conflicts });
+  }
+  const locked = b.locked === undefined ? (moved ? 1 : p.locked) : b.locked ? 1 : 0;
+  db.prepare('UPDATE placements SET week = ?, day = ?, slot = ?, room = ?, locked = ? WHERE id = ?').run(next.week, next.day, next.slot, next.room, locked, p.id);
+  res.json({ ok: true });
+});
+
+router.delete('/planning/sessions/:id', (req, res) => {
+  db.prepare('DELETE FROM placements WHERE id = ? AND campaign_id = ?').run(Number(req.params.id), campaignOf().id);
+  res.json({ ok: true });
+});
+
+/** Vide la proposition d'un niveau (keepLocked : garder les séances verrouillées). */
+router.post('/planning/clear', (req, res) => {
+  const c = campaignOf();
+  const ctx = P.loadContext(c.id);
+  const level = ctx.levels.find((l) => l.level === req.body?.level);
+  if (!level) return res.status(422).json({ error: 'invalid', message: 'Niveau inconnu.' });
+  const ids = ctx.assignments.filter((a) => ctx.courses.get(a.courseId)?.semester === level.key).map((a) => a.id);
+  const del = db.prepare(`DELETE FROM placements WHERE campaign_id = ? AND assignment_id = ?${req.body?.keepLocked ? ' AND locked = 0' : ''}`);
+  db.transaction(() => ids.forEach((id) => del.run(c.id, id)))();
+  res.json({ ok: true });
+});
+
+function hpConfig() {
+  try {
+    const v = JSON.parse(getSetting('hpExport') || 'null');
+    if (v?.columns?.length) return { ...P.HP_DEFAULT, ...v, columns: v.columns.filter((k) => P.HP_COLUMNS[k]) };
+  } catch { /* valeur illisible : défaut */ }
+  return P.HP_DEFAULT;
+}
+router.get('/planning/export-config', (_req, res) => {
+  res.json({ config: hpConfig(), columns: Object.entries(P.HP_COLUMNS).map(([key, c]) => ({ key, label: c.label })) });
+});
+router.put('/planning/export-config', (req, res) => {
+  const cfg = parse(z.object({
+    columns: z.array(z.enum(Object.keys(P.HP_COLUMNS))).min(1, 'Choisissez au moins une colonne').max(30),
+    separator: z.enum([';', ',', '\t']),
+    perSession: z.boolean(),
+  }), req.body, res);
+  if (!cfg) return;
+  setSetting('hpExport', JSON.stringify(cfg));
+  res.json({ config: cfg });
+});
+router.get('/planning/hyperplanning.csv', (req, res) => {
+  const c = campaignOf();
+  const cfg = hpConfig();
+  const level = String(req.query.level || 'all');
+  const rows = P.exportRows(c.id, level, { perSession: cfg.perSession });
+  const cols = cfg.columns.map((k) => P.HP_COLUMNS[k]);
+  const sep = cfg.separator;
+  const cell = (v) => {
+    let s = v === null || v === undefined ? '' : String(v);
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return s.includes(sep) || /["\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [cols.map((x) => x.label), ...rows.map((r) => cols.map((x) => x.get(r)))];
+  res.set('Content-Type', 'text/csv; charset=utf-8');
+  res.set('Content-Disposition', `attachment; filename="hyperplanning-${level}.csv"`);
+  res.send('﻿' + lines.map((l) => l.map(cell).join(sep)).join('\r\n'));
 });
 
 /* ---------- tableau de répartition ---------- */
