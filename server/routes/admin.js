@@ -34,6 +34,7 @@ import { sendTestEmail } from '../lib/mailer.js';
 import { buildFicheWorkbook, parseFicheWorkbook, norm as normText } from '../lib/excelFiche.js';
 import * as P from '../lib/planner.js';
 import * as B from '../lib/backup.js';
+import * as O from '../lib/online.js';
 import {
   appUrl, getSetting, setSetting, lanAddresses, isDesktop, mailConfigured, passwordSource, checkPassword, hashPassword, demoMode,
 } from '../lib/settings.js';
@@ -1038,6 +1039,8 @@ function settingsView() {
     passwordSource: passwordSource(),
     outboxCount: db.prepare('SELECT COUNT(*) n FROM dev_outbox').get().n,
     tokenTtlDays: tokenTtlDays(),
+    onlineUrl: O.onlineEnabled() ? O.onlineUrl() : '',
+    onlineLast: O.lastSync(),
     backupDir: B.backupDir(),
     backupLast: B.lastBackup(),
     backups: isDesktop() ? B.listBackups().slice(0, 10) : [],
@@ -1064,6 +1067,27 @@ router.put('/settings', (req, res) => {
     return conflict(res, 'Choisissez d\u2019abord un vrai mot de passe (section « Mot de passe » ci-dessous), puis configurez l\u2019e-mail.');
   }
   for (const [k, v] of Object.entries(d)) if (v !== undefined) setSetting(k, k === 'appUrl' ? v.replace(/\/$/, '') : v);
+  res.json(settingsView());
+});
+
+/* ---------- formulaire en ligne ---------- */
+
+router.put('/settings/online', async (req, res) => {
+  try {
+    const r = await O.connect(req.body?.url);
+    if (!r.ok) return res.status(502).json({ error: 'sync', message: r.error, ...settingsView() });
+    res.json(settingsView());
+  } catch (e) {
+    res.status(422).json({ error: 'invalid', message: e.message });
+  }
+});
+router.post('/settings/online/sync', async (_req, res) => {
+  const r = await O.sync('manuelle');
+  if (!r.ok) return res.status(502).json({ error: 'sync', message: r.error });
+  res.json({ ...settingsView(), received: r.received });
+});
+router.delete('/settings/online', (_req, res) => {
+  O.disconnect();
   res.json(settingsView());
 });
 
