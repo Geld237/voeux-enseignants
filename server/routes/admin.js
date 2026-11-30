@@ -72,6 +72,12 @@ const num = (v) => {
 
 /* ---------- campagne et calendrier ---------- */
 
+const addDaysIso = (iso, n) => {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+
 router.get('/campaign', (_req, res) => {
   const c = campaignOf();
   if (!c) return res.status(404).json({ error: 'no_campaign' });
@@ -126,7 +132,22 @@ router.put('/campaign', (req, res) => {
   db.prepare('UPDATE campaigns SET label = ?, opens_at = ?, closes_at = ?, config = ? WHERE id = ?').run(
     data.label, new Date(data.opensAt).toISOString(), new Date(data.closesAt).toISOString(), JSON.stringify(config), c.id
   );
-  res.json({ campaign: R.getCampaign(c.id) });
+  // Points à vérifier : rentrées hors du calendrier, semestres sans ressources, nom de campagne.
+  const saved = R.getCampaign(c.id);
+  const warnings = [];
+  const first = data.weeks[0]?.monday;
+  const lastMonday = data.weeks.at(-1)?.monday;
+  for (const s of saved.config.semesters) {
+    if (s.start && lastMonday && (s.start > addDaysIso(lastMonday, 6) || s.start < first)) {
+      warnings.push(`La rentrée de ${s.key} (${s.start.split('-').reverse().join('/')}) est en dehors des semaines du calendrier : régénérez les semaines.`);
+    }
+    if (!db.prepare('SELECT 1 FROM courses WHERE campaign_id = ? AND semester = ?').get(c.id, s.key)) {
+      warnings.push(`Aucune ressource en ${s.key} : ajoutez-les dans l’onglet Répartition avant d’inviter les enseignants.`);
+    }
+  }
+  const p = saved.config.parity === 'even' ? 'pair' : 'impair';
+  if (/impair|pair/i.test(data.label) && !new RegExp(`\\b${p}s?\\b`, 'i').test(data.label)) warnings.push(`Le nom de la campagne (« ${data.label} ») ne correspond plus aux semestres ${p}s.`);
+  res.json({ campaign: saved, warnings });
 });
 
 /* ---------- enseignants ---------- */
@@ -356,7 +377,7 @@ router.get('/planning', (req, res) => {
     levels: ctx.levels, level: level.level, semester: level.key, start: level.start,
     weeks: weeks.map((w) => ({ week: w.week, monday: w.monday, count: perWeek[w.week] || 0 })),
     week, days: ctx.cfg.days, slots: ctx.cfg.slots, rooms: ctx.rooms.map((r) => r.name),
-    sessions, total: all.length, outside, missing: P.coverage(ctx, level.level),
+    sessions, total: all.length, hoursPlaced: Math.round(all.reduce((h, p) => h + P.slotHours(p.slot), 0) * 100) / 100, outside, missing: P.coverage(ctx, level.level),
     assignments: ctx.assignments.filter((a) => levelIds.has(a.id)).length,
   });
 });
@@ -472,7 +493,13 @@ router.put('/planning/export-config', (req, res) => {
 });
 router.get('/planning/hyperplanning.csv', (req, res) => {
   const c = campaignOf();
-  const cfg = hpConfig();
+  let cfg = hpConfig();
+  // Format affiché à l'écran (non encore enregistré) : ?columns=a,b&sep=;&perSession=1
+  if (req.query.columns) {
+    const cols = [...new Set(String(req.query.columns).split(',').filter((k) => P.HP_COLUMNS[k]))];
+    const sep = { semicolon: ';', comma: ',', tab: '\t' }[req.query.sep] || cfg.separator;
+    if (cols.length) cfg = { columns: cols, separator: sep, perSession: req.query.perSession === '1' };
+  }
   const level = String(req.query.level || 'all');
   if (level !== 'all' && !P.loadContext(c.id).levels.some((l) => l.level === level)) return res.status(422).json({ error: 'invalid', message: 'Niveau inconnu.' });
   const rows = P.exportRows(c.id, level, { perSession: cfg.perSession });
@@ -483,7 +510,7 @@ router.get('/planning/hyperplanning.csv', (req, res) => {
     if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
     return s.includes(sep) || /["\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const lines = [cols.map((x) => x.label), ...rows.map((r) => cols.map((x) => x.get(r)))];
+  const lines = [cols.map((x) => x.header), ...rows.map((r) => cols.map((x) => x.get(r)))];
   res.set('Content-Type', 'text/csv; charset=utf-8');
   res.set('Content-Disposition', `attachment; filename="hyperplanning-${level}.csv"`);
   res.send('﻿' + lines.map((l) => l.map(cell).join(sep)).join('\r\n'));

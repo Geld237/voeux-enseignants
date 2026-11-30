@@ -101,6 +101,7 @@ export function describe(ctx, a) {
     code: c?.code, apogee: c?.apogee, title: c?.title, semester: c?.semester, type: a.type,
     group: a.groupName || (c?.parcours ? `${c.semester} ${c.parcours}` : `${c?.semester} promo`),
     teacher: t ? `${t.last_name} ${t.first_name}` : '?',
+    teacherHp: t ? `${t.last_name.toLocaleUpperCase('fr-FR')} ${t.first_name}` : '?',
     teacherId: a.teacherId,
   };
 }
@@ -288,6 +289,8 @@ export function generate(campaignId, levelKey) {
           if (c.slots.some((s) => s.startsWith('12:'))) score -= 2.5;
           if (toMin(slotStart(c.slots.at(-1))) >= 17 * 60) score -= 1.5;
           // Dernière séance : préférer un bloc qui n'excède pas trop les heures restantes
+          // Durée du bloc proche de la durée de séance demandée (évite de dépasser les heures affectées)
+          score -= 2 * Math.abs(c.hours - job.plan.length);
           const left = job.remaining - doneH;
           if (c.hours > left + TOL) score -= Math.min(3, c.hours - left);
           if (!best || score > best.score) best = { ...c, room, score };
@@ -400,25 +403,26 @@ const hpDuration = (s) => {
 };
 const frDate = (iso) => iso.split('-').reverse().join('/');
 
+/** label : ce que voit l'équipe ; header : l'en-tête écrit dans le fichier. */
 export const HP_COLUMNS = {
-  matiere: { label: 'Matière (code Apogée, sinon code)', get: (r) => r.apogee || r.code },
-  code: { label: 'Code programme', get: (r) => r.code },
-  libelle: { label: 'Libellé de la matière', get: (r) => r.title },
-  type: { label: 'Type (CM, TD, TP)', get: (r) => r.type },
-  enseignant: { label: 'Enseignant (NOM Prénom)', get: (r) => r.teacher },
-  email: { label: 'E-mail de l’enseignant', get: (r) => r.email },
-  promotion: { label: 'Promotion (BUT1…)', get: (r) => r.level },
-  semestre: { label: 'Semestre', get: (r) => r.semester },
-  groupe: { label: 'Groupe / TD', get: (r) => r.group },
-  salle: { label: 'Salle', get: (r) => r.room || '' },
-  jour: { label: 'Jour', get: (r) => DAY_FR[r.day] || r.day },
-  debut: { label: 'Heure de début (08h30)', get: (r) => hpTime(slotStart(r.slot)) },
-  fin: { label: 'Heure de fin', get: (r) => hpTime(slotEnd(r.slot)) },
-  duree: { label: 'Durée (1h30)', get: (r) => hpDuration(r.slot) },
-  semaines: { label: 'Semaines (37,38,39)', get: (r) => r.weeks.join(',') },
-  premiere: { label: 'Date de la 1re séance', get: (r) => frDate(r.firstDate) },
-  derniere: { label: 'Date de la dernière séance', get: (r) => frDate(r.lastDate) },
-  nb: { label: 'Nombre de séances', get: (r) => r.weeks.length },
+  matiere: { label: 'Matière (code Apogée, sinon code)', header: 'Matière', get: (r) => r.apogee || r.code },
+  code: { label: 'Code programme', header: 'Code', get: (r) => r.code },
+  libelle: { label: 'Libellé de la matière', header: 'Libellé', get: (r) => r.title },
+  type: { label: 'Type (CM, TD, TP)', header: 'Type', get: (r) => r.type },
+  enseignant: { label: 'Enseignant (NOM Prénom)', header: 'Enseignant', get: (r) => r.teacherHp },
+  email: { label: 'E-mail de l’enseignant', header: 'E-mail', get: (r) => r.email },
+  promotion: { label: 'Promotion (BUT1…)', header: 'Promotion', get: (r) => r.level },
+  semestre: { label: 'Semestre', header: 'Semestre', get: (r) => r.semester },
+  groupe: { label: 'Groupe / TD', header: 'Groupe', get: (r) => r.group },
+  salle: { label: 'Salle', header: 'Salle', get: (r) => r.room || '' },
+  jour: { label: 'Jour', header: 'Jour', get: (r) => DAY_FR[r.day] || r.day },
+  debut: { label: 'Heure de début (ex. 08h30)', header: 'Heure de début', get: (r) => hpTime(slotStart(r.slot)) },
+  fin: { label: 'Heure de fin', header: 'Heure de fin', get: (r) => hpTime(slotEnd(r.slot)) },
+  duree: { label: 'Durée (ex. 1h30)', header: 'Durée', get: (r) => hpDuration(r.slot) },
+  semaines: { label: 'Semaines (ex. 37,38,39)', header: 'Semaines', get: (r) => r.weeks.join(',') },
+  premiere: { label: 'Date de la 1re séance', header: 'Première séance', get: (r) => frDate(r.firstDate) },
+  derniere: { label: 'Date de la dernière séance', header: 'Dernière séance', get: (r) => frDate(r.lastDate) },
+  nb: { label: 'Nombre de séances', header: 'Nombre de séances', get: (r) => r.weeks.length },
 };
 export const HP_DEFAULT = { columns: ['matiere', 'libelle', 'type', 'enseignant', 'groupe', 'salle', 'jour', 'debut', 'duree', 'semaines'], separator: ';', perSession: false };
 
@@ -442,9 +446,12 @@ export function exportRows(campaignId, levelKey, { perSession = false } = {}) {
   const blocks = [];
   for (const list of sessions.values()) {
     list.sort((x, y) => toMin(slotStart(x.slot)) - toMin(slotStart(y.slot)));
+    const a0 = byId.get(list[0].assignment_id);
+    // Fusion seulement pour une séance longue demandée (3 h, 4 h…) ; deux séances de 1h30 restent distinctes.
+    const long = a0 && sessionPlan(ctx, a0).length > 2.25;
     let cur = null;
     for (const p of list) {
-      if (cur && toMin(slotStart(p.slot)) - toMin(slotEnd(cur.slot)) <= 15) cur.slot = `${slotStart(cur.slot)}-${slotEnd(p.slot)}`;
+      if (long && cur && toMin(slotStart(p.slot)) - toMin(slotEnd(cur.slot)) <= 15) cur.slot = `${slotStart(cur.slot)}-${slotEnd(p.slot)}`;
       else blocks.push((cur = { ...p }));
     }
   }

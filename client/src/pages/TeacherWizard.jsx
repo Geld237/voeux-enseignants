@@ -162,7 +162,7 @@ export default function TeacherWizard() {
       }
       const r = await api('POST', `${base}/submit`, forceSubmit ? { force: true } : undefined);
       baseRef.current = r.submittedAt;
-      setCtx((c) => ({ ...c, response: { ...c.response, state: 'submitted', submittedAt: r.submittedAt } }));
+      setCtx((c) => ({ ...c, response: { ...c.response, state: 'submitted', submittedAt: r.submittedAt, mailed: Boolean(r.mailed) } }));
       setEditing(false);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (e) {
@@ -218,7 +218,7 @@ export default function TeacherWizard() {
             <p className="truncate text-xs text-slate-600">
               <span className="hidden sm:inline">{teacher.firstName} {teacher.lastName} · </span>
               avant le {new Date(campaign.closesAt).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}
-              <SaveIndicator save={save} />
+              <SaveIndicator save={save} submittedAt={submitted ? ctx.response.submittedAt : null} />
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
@@ -230,9 +230,9 @@ export default function TeacherWizard() {
 
       <main className="mx-auto max-w-4xl space-y-4 px-4 py-6">
         {adminMode && (
-          <Alert tone="info" title={`Fiche de ${teacher.firstName} ${teacher.lastName} — saisie par l'équipe programme`}>
+          <Alert tone="info" title={`Fiche ${deName(teacher.firstName)} ${teacher.lastName} — saisie par l'équipe programme`}>
             Vous pouvez corriger ou compléter cette fiche (par exemple à partir d&apos;une fiche Excel ou papier). Les coordonnées ne sont pas obligatoires ici.
-            Pensez à « Envoyer » à la fin pour la marquer comme reçue.
+            {submitted ? ' La fiche est déjà reçue : vos corrections sont enregistrées automatiquement et elle reste reçue.' : ' Quand elle est complète, utilisez « Marquer comme reçue » à l’étape Validation.'}
           </Alert>
         )}
         {closed && (
@@ -241,9 +241,16 @@ export default function TeacherWizard() {
           </Alert>
         )}
         {submitted && !editing && !closed && (
-          <Alert tone="success" title={`Réponse envoyée le ${formatDate(ctx.response.submittedAt, true)}`}>
-            <p>Un e-mail de confirmation vous a été envoyé. Vous pouvez encore modifier vos vœux jusqu&apos;au {formatDate(campaign.closesAt)}.</p>
-            <Button variant="secondary" size="sm" className="mt-3" onClick={() => setEditing(true)}>Modifier ma réponse</Button>
+          <Alert tone="success" title={`${adminMode ? 'Fiche reçue' : 'Réponse envoyée'} le ${formatDate(ctx.response.submittedAt, true)}`}>
+            {adminMode ? (
+              <p>Cette fiche est prise en compte. Vous pouvez la corriger : elle restera reçue.</p>
+            ) : (
+              <p>
+                {ctx.response.mailed ? 'Un e-mail de confirmation vous a été envoyé. ' : ''}
+                Vous pouvez encore modifier vos vœux jusqu&apos;au {formatDate(campaign.closesAt)}.
+              </p>
+            )}
+            <Button variant="secondary" size="sm" className="mt-3" onClick={() => setEditing(true)}>{adminMode ? 'Corriger la fiche' : 'Modifier ma réponse'}</Button>
           </Alert>
         )}
         {ctx.response.state === 'draft' && ctx.response.submittedAt && !closed && (
@@ -341,14 +348,14 @@ export default function TeacherWizard() {
 }
 
 /** Indicateur d'enregistrement du brouillon, visible aussi sur téléphone. */
-function SaveIndicator({ save }) {
+function SaveIndicator({ save, submittedAt }) {
   const map = {
     saving: ['Enregistrement…', 'text-slate-600'],
     saved: [`✓ Enregistré à ${save.at ? formatTime(save.at) : ''}`, 'text-emerald-700'],
     error: ['Non enregistré — nouvel essai à la prochaine modification', 'text-red-700'],
     session: ['Session expirée', 'text-red-700'],
     conflict: ['Non enregistré — fiche modifiée ailleurs', 'text-red-700'],
-    idle: [save.at ? `✓ Brouillon du ${formatDate(save.at)}` : '', 'text-slate-600'],
+    idle: [submittedAt ? `✓ Envoyée le ${formatDate(submittedAt)}` : save.at ? `✓ Brouillon du ${formatDate(save.at)}` : '', 'text-slate-600'],
   };
   const [label, color] = map[save.state];
   if (!label) return null;
@@ -382,4 +389,9 @@ function Stepper({ current, onSelect, locked, validation, issuesFor }) {
       })}
     </ol>
   );
+}
+
+/** « de Paul » / « d’Aminata » */
+function deName(first = '') {
+  return /^[aeiouyàâäéèêëîïôöûüh]/i.test(first) ? `d’${first}` : `de ${first}`;
 }

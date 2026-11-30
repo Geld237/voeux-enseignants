@@ -135,6 +135,7 @@ export default function AdminTeachers() {
                   {t.state === 'not_started' ? 'Saisir la fiche' : 'Voir la fiche'}
                 </Link>
                 <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLink(t)}>Copier le lien</Button>
+                <a href={`/api/admin/excel/fiche.xlsx?teacherId=${t.id}`} className="inline-flex h-10 items-center rounded-full bg-blue-900/10 px-3.5 text-[14px] font-semibold text-blue-900">Excel</a>
                 {canInvite && <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => invite({ ids: [t.id] }, `à ${t.firstName} ${t.lastName}`)}>{t.invitedAt ? 'Renvoyer' : 'Inviter'}</Button>}
                 <Button size="sm" variant="danger" onClick={() => remove(t)}>Supprimer</Button>
               </div>
@@ -265,6 +266,19 @@ function ExcelFiches({ teachers, onDone }) {
     const it = items[i];
     set(i, { teacherId, ...(await preview(it.file, it.b64, teacherId)) });
   };
+  const create = async (i) => {
+    const it = items[i];
+    const f = it.result.found;
+    set(i, { busy: true });
+    try {
+      const r = await api('POST', '/api/admin/teachers', { lastName: f.lastName, firstName: f.firstName || '-', email: f.email });
+      onDone(r);
+      const t = r.teachers.find((x) => x.email === f.email.toLowerCase());
+      set(i, { busy: false, ...(await preview(it.file, it.b64, t?.id)) });
+    } catch (e) {
+      set(i, { busy: false, error: e.message });
+    }
+  };
   const save = async (i) => {
     const it = items[i];
     set(i, { busy: true });
@@ -287,7 +301,7 @@ function ExcelFiches({ teachers, onDone }) {
         </p>
       </div>
       <div className="flex flex-wrap gap-2">
-        <a href="/api/admin/excel/fiche.xlsx" className="inline-flex items-center rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700">Télécharger la fiche vierge</a>
+        <a href="/api/admin/excel/fiche.xlsx" className="inline-flex items-center rounded-lg bg-blue-900 px-3 py-1.5 text-sm font-medium text-white hover:opacity-90">Télécharger la fiche vierge</a>
         <label className="inline-flex cursor-pointer items-center rounded-lg px-3 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">
           Importer des fiches remplies…
           <input type="file" multiple accept=".xlsx" className="sr-only" onChange={(e) => { pick([...e.target.files]); e.target.value = ''; }} />
@@ -302,7 +316,7 @@ function ExcelFiches({ teachers, onDone }) {
               <div className="flex flex-wrap items-center gap-2">
                 <span>Enseignant :</span>
                 <select className={`${inputClass(!it.result.teacher)} max-w-xs`} value={it.result.teacher?.id || ''} onChange={(e) => choose(i, Number(e.target.value) || undefined)} disabled={it.result.saved}>
-                  <option value="">— à choisir ({[it.result.found.lastName, it.result.found.firstName].filter(Boolean).join(' ') || 'nom absent'}) —</option>
+                  <option value="">— à choisir (fichier : {[it.result.found.lastName, it.result.found.firstName].filter(Boolean).join(' ') || 'nom absent'}) —</option>
                   {teachers.map((t) => <option key={t.id} value={t.id}>{t.lastName} {t.firstName}</option>)}
                 </select>
                 {it.result.teacher?.state === 'submitted' && !it.result.saved && <Badge tone="amber">a déjà envoyé une fiche en ligne : elle sera remplacée</Badge>}
@@ -310,10 +324,22 @@ function ExcelFiches({ teachers, onDone }) {
               <div className="text-slate-600">
                 {it.result.wishes} ressource(s), {it.result.interventions} intervention(s), {it.result.slots} créneau(x) de disponibilité renseigné(s).
               </div>
-              {[...it.result.issues, ...it.result.errors].length > 0 && (
-                <ul className="list-disc space-y-0.5 pl-5 text-amber-800">
-                  {[...it.result.issues, ...it.result.errors].slice(0, 12).map((m, k) => <li key={k}>{m}</li>)}
-                </ul>
+              {!it.result.teacher && !it.result.saved && it.result.found.lastName && /@/.test(it.result.found.email) && (
+                <Button size="sm" variant="secondary" disabled={it.busy} onClick={() => create(i)}>
+                  Créer l’enseignant {it.result.found.firstName} {it.result.found.lastName}
+                </Button>
+              )}
+              {it.result.issues.length > 0 && (
+                <div>
+                  <div className="font-medium text-amber-900">À vérifier dans le fichier</div>
+                  <ul className="list-disc space-y-0.5 pl-5 text-amber-800">{it.result.issues.slice(0, 12).map((m, k) => <li key={k}>{m}</li>)}</ul>
+                </div>
+              )}
+              {it.result.errors.length > 0 && (
+                <div>
+                  <div className="font-medium text-slate-700">Fiche incomplète — elle sera importée en brouillon, à compléter ensuite :</div>
+                  <ul className="list-disc space-y-0.5 pl-5 text-slate-600">{it.result.errors.slice(0, 8).map((m, k) => <li key={k}>{m}</li>)}</ul>
+                </div>
               )}
               {it.result.saved ? (
                 <div className="flex flex-wrap items-center gap-2">

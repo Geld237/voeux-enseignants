@@ -50,6 +50,17 @@ if (hasTables && currentVersion < 2) {
 db.exec(fs.readFileSync(path.join(here, 'schema.sql'), 'utf8'));
 db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
 
+// Correctif : le journal des e-mails doit accepter « queued » (e-mail non configuré → boîte d'envoi).
+const logSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='email_log'").get()?.sql || '';
+if (logSql && !logSql.includes("'queued'")) {
+  db.exec(`BEGIN;
+    ALTER TABLE email_log RENAME TO email_log_old;
+    ${fs.readFileSync(path.join(here, 'schema.sql'), 'utf8').match(/CREATE TABLE IF NOT EXISTS email_log \([\s\S]*?\n\);/)[0]}
+    INSERT INTO email_log SELECT * FROM email_log_old;
+    DROP TABLE email_log_old;
+    COMMIT;`);
+}
+
 export const nowIso = () => new Date().toISOString();
 
 export function addDays(date, days) {

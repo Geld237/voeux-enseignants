@@ -131,7 +131,7 @@ export default function StepAvailability({ draft, update, config, readOnly, show
         </label>
         <Field label="Disponible à partir de">
           <Select value={draft.availableFromWeek} disabled={readOnly} onChange={(v) => update({ availableFromWeek: v })}
-            options={[{ value: null, label: 'Dès le début du semestre' }, ...teaching.map((w) => ({ value: w.week, label: `S${w.week} (semaine du ${w.monday.split('-').reverse().slice(0, 2).join('/')})` }))]} />
+            options={[{ value: null, label: 'Dès le début du semestre' }, ...teaching.map((w) => ({ value: w.week, label: `Sem. ${w.week} (du ${w.monday.split('-').reverse().slice(0, 2).join('/')})` }))]} />
         </Field>
       </Card>
 
