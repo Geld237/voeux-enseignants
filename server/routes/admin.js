@@ -342,7 +342,20 @@ router.get('/planning', (req, res) => {
 router.post('/planning/generate', (req, res) => {
   const c = campaignOf();
   try {
-    res.json(P.generate(c.id, String(req.body?.level || '')));
+    const level = String(req.body?.level || '');
+    if (level !== 'all') return res.json(P.generate(c.id, level));
+    // Tous les niveaux d'un coup : chacun tient compte de ce qui est déjà placé pour les autres
+    // (enseignants communs, salles). Les niveaux sont vidés d'abord pour repartir à égalité.
+    const out = { placed: 0, unplaced: [], byLevel: {} };
+    const ctx = P.loadContext(c.id);
+    db.prepare('DELETE FROM placements WHERE campaign_id = ? AND locked = 0').run(c.id);
+    for (const l of ctx.levels) {
+      const r = P.generate(c.id, l.level);
+      out.placed += r.placed;
+      out.unplaced.push(...r.unplaced);
+      out.byLevel[l.level] = { placed: r.placed, unplaced: r.unplaced.length };
+    }
+    res.json(out);
   } catch (e) {
     res.status(422).json({ error: 'invalid', message: e.message });
   }

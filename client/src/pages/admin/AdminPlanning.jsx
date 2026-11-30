@@ -86,6 +86,12 @@ export default function AdminPlanning() {
         <Segmented name="Niveau" value={data.level} onChange={(l) => { setUnplaced(null); setSelected(null); load(l, null); }}
           options={data.levels.map((l) => ({ value: l.level, label: `${l.level} · ${l.key}` }))} />
         <Button onClick={generate} disabled={action.busy || !data.assignments}>{data.total ? 'Recalculer la proposition' : 'Générer la proposition'}</Button>
+        <Button variant="secondary" disabled={action.busy}
+          onClick={() => window.confirm('Générer tous les niveaux (BUT1, BUT2, BUT3) d’un coup ?\n\nLes séances non verrouillées de tous les niveaux seront replacées ; les séances verrouillées sont conservées.') &&
+            run(() => api('POST', '/api/admin/planning/generate', { level: 'all' }), (r) => `${r.placed} séance(s) placée(s) : ${Object.entries(r.byLevel).map(([k, v]) => `${k} ${v.placed}${v.unplaced ? ` (${v.unplaced} incomplet·s)` : ''}`).join(' · ')}.`)
+              .then((r) => { if (r) { setUnplaced(r.unplaced); load(data.level, null); } })}>
+          Générer tous les niveaux
+        </Button>
         {data.total > 0 && (
           <Button variant="secondary" size="sm" disabled={action.busy}
             onClick={() => window.confirm(`Effacer toutes les séances de ${data.level}, y compris les verrouillées ?`) &&

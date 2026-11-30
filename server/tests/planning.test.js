@@ -96,3 +96,11 @@ test('génère BUT1 sans conflit enseignant / groupe / salle, puis exporte', asy
   assert.equal(lines.length, 36);
   assert.equal(lines[1].split(',').length, 4);
 });
+
+test('génération de tous les niveaux d’un coup', async () => {
+  const r = await api('POST', '/api/admin/planning/generate', { level: 'all' });
+  assert.equal(r.status, 200);
+  assert.deepEqual(Object.keys(r.body.byLevel), ['BUT1', 'BUT2', 'BUT3']);
+  assert.ok(r.body.placed >= 0);
+  assert.ok(db.prepare('SELECT COUNT(*) AS n FROM placements').get().n >= 35);
+});
