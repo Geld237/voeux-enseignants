@@ -39,6 +39,7 @@ function Section({ title, footer, children }) {
 function AccessSection({ s, run, onSaved }) {
   const [url, setUrl] = useState(s.appUrlSaved || s.appUrl);
   const [copied, setCopied] = useState(false);
+  const [ttl, setTtl] = useState(String(s.tokenTtlDays));
   useEffect(() => setUrl(s.appUrlSaved || s.appUrl), [s.appUrlSaved, s.appUrl]);
   const copy = async () => {
     await navigator.clipboard?.writeText(s.appUrl);
@@ -67,8 +68,11 @@ function AccessSection({ s, run, onSaved }) {
           {s.lanUrls.map((u) => <Button key={u} size="sm" variant="ghost" onClick={() => setUrl(u)}>Utiliser {u}</Button>)}
         </div>
       )}
-      <Button onClick={() => run(() => api('PUT', '/api/admin/settings', { appUrl: url.trim() === s.appUrl && !s.appUrlSaved ? '' : url.trim() }), 'Adresse enregistrée.').then(onSaved)}>
-        Enregistrer l&apos;adresse
+      <Field label="Durée de validité des liens personnels (jours)" hint="S'applique aux liens envoyés ou copiés à partir de maintenant.">
+        <input inputMode="numeric" className={`${inputClass(false)} !w-28`} value={ttl} onChange={(e) => setTtl(e.target.value.replace(/\D/g, ''))} />
+      </Field>
+      <Button onClick={() => run(() => api('PUT', '/api/admin/settings', { appUrl: url.trim() === s.appUrl && !s.appUrlSaved ? '' : url.trim(), tokenTtlDays: ttl }), 'Réglages d\u2019accès enregistrés.').then(onSaved)}>
+        Enregistrer
       </Button>
     </Section>
   );

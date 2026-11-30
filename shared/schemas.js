@@ -8,6 +8,7 @@
  *   les avertissements sont seulement affichés.
  */
 import { z } from 'zod';
+import { semesterStart, weekBeforeStart } from './levels.js';
 
 /* ======================= Profil ======================= */
 
@@ -340,6 +341,9 @@ export function validateSubmission(data, { config, courses, profile }) {
       if (!(iv.hoursPerGroup > 0)) err('wishes', f, `${lab} : indiquez le nombre d’heures.`);
       if (iv.type !== 'CM' && !iv.groups.length && !iv.anyGroups) err('wishes', f, `${lab} : choisissez vos groupes ou « indifférent » avec un nombre de groupes.`);
       if (!iv.anyWeeks && !iv.weeks.length) err('wishes', f, `${lab} : choisissez les semaines ou activez « Semaines indifférentes ».`);
+      const start = semesterStart(config, c.semester);
+      const early = start ? iv.weeks.filter((n) => weekBeforeStart(config.weeks.find((w) => w.week === n)?.monday || '9999', start)) : [];
+      if (early.length) err('wishes', f, `${lab} : ${early.map((n) => `S${n}`).join(', ')} précède le début du semestre ${c.semester} (${start.split('-').reverse().join('/')}).`);
       const known = new Set(config.weeks.map((w) => w.week));
       const gone = iv.weeks.filter((n) => !known.has(n));
       if (gone.length) err('wishes', f, `${lab} : ${gone.map((n) => `S${n}`).join(', ')} ne fait plus partie du calendrier : retirez-la de vos semaines.`);

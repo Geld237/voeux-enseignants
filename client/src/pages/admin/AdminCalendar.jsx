@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { api } from '../../api.js';
 import { WEEK_KINDS, buildWeeks } from '@shared/calendar.js';
-import { Alert, Button, Card, Field, Select, inputClass } from '../../components/ui.jsx';
+import { Alert, Button, Card, Field, Segmented, Select, inputClass } from '../../components/ui.jsx';
 import { Feedback, Loading, PageTitle, useAction } from './common.jsx';
 
 const KIND_STYLE = {
@@ -45,6 +45,8 @@ export default function AdminCalendar() {
       publicHolidays: c.publicHolidays || [],
       slots: c.slots,
       saeFromWeek: c.saeFromWeek ?? null,
+      parity: c.parity || 'odd',
+      levels: c.levels,
     });
     setRange({ start: c.weeks[0]?.monday || '', end: c.weeks.at(-1)?.monday || '' });
   }, [campaign, dirty]);
@@ -96,6 +98,27 @@ export default function AdminCalendar() {
           <Select value={form.saeFromWeek} onChange={(v) => set({ saeFromWeek: v })}
             options={[{ value: null, label: 'Pas de règle' }, ...form.weeks.filter((w) => w.kind !== 'holiday').map((w) => ({ value: w.week, label: `S${w.week} (${fmt(w.monday)})` }))]} />
         </Field>
+      </Card>
+
+      <Card className="space-y-4 p-5">
+        <div>
+          <h2 className="font-semibold">Niveaux et semestres</h2>
+          <p className="text-sm text-slate-500">Choisissez les semestres concernés par cette campagne et la date de rentrée de chaque niveau. Les enseignants ne voient que les ressources des semestres actifs, et ne peuvent pas choisir de semaine avant la rentrée du niveau.</p>
+        </div>
+        <Segmented value={form.parity} name="Parité" onChange={(v) => set({ parity: v })}
+          options={[{ value: 'odd', label: 'Impairs (S1 · S3 · S5)' }, { value: 'even', label: 'Pairs (S2 · S4 · S6)' }]} />
+        <div className="grid gap-3 sm:grid-cols-3">
+          {form.levels.map((l, i) => {
+            const key = form.parity === 'odd' ? 'startOdd' : 'startEven';
+            return (
+              <Field key={l.key} label={`${l.label} — début du ${form.parity === 'odd' ? l.odd : l.even}`}>
+                <input type="date" className={inputClass(false)} value={l[key] || ''}
+                  onChange={(e) => set({ levels: form.levels.map((x, k) => (k === i ? { ...x, [key]: e.target.value || null } : x)) })} />
+              </Field>
+            );
+          })}
+        </div>
+        <p className="text-[13px] text-slate-500">En changeant de parité, pensez à regénérer les semaines ci-dessous pour le nouveau semestre.</p>
       </Card>
 
       <Card className="space-y-4 p-5">

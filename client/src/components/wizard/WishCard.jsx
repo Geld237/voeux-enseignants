@@ -9,6 +9,7 @@ import {
 } from '@shared/schemas.js';
 import { Card, Chip, DecimalInput, Field, Segmented, Select, inputClass } from '../ui.jsx';
 import WeekPicker from './WeekPicker.jsx';
+import { semesterStart } from '@shared/levels.js';
 
 const TYPE_STYLE = { CM: 'bg-emerald-100 text-emerald-900', TD: 'bg-blue-100 text-blue-900', TP: 'bg-amber-100 text-amber-900' };
 
@@ -254,7 +255,7 @@ function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange
       )}
 
       <Field label="Semaines" required error={noWeeks ? 'Choisissez les semaines ou activez « Semaines indifférentes ».' : null}>
-        <WeekPicker config={config} value={iv.weeks} any={iv.anyWeeks} readOnly={readOnly} invalid={noWeeks}
+        <WeekPicker config={config} start={semesterStart(config, course.semester)} value={iv.weeks} any={iv.anyWeeks} readOnly={readOnly} invalid={noWeeks}
           onChange={(weeks) => onChange({ weeks })} onAnyChange={(anyWeeks) => onChange({ anyWeeks })} />
       </Field>
     </section>

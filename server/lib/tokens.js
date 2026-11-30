@@ -5,7 +5,7 @@
  */
 import crypto from 'node:crypto';
 import { db, nowIso, addDays } from '../db/connection.js';
-import { appUrl } from './settings.js';
+import { appUrl, getSetting } from './settings.js';
 
 export const hashToken = (token) => crypto.createHash('sha256').update(String(token)).digest('hex');
 
@@ -22,7 +22,10 @@ export function revokeTokens({ teacherId, campaignId }) {
  * Crée un lien personnel. revokePrevious (par défaut) désactive les liens précédents et ferme les sessions
  * ouvertes avec eux ; les invitations et relances le désactivent, pour ne pas casser un lien déjà transmis.
  */
-export function issueToken({ teacherId, campaignId, ttlDays = Number(process.env.TOKEN_TTL_DAYS || 30), revokePrevious = true }) {
+/** Durée de validité des liens (jours) : réglage de l'application, sinon TOKEN_TTL_DAYS, sinon 30. */
+export const tokenTtlDays = () => Number(getSetting('tokenTtlDays') || process.env.TOKEN_TTL_DAYS || 30);
+
+export function issueToken({ teacherId, campaignId, ttlDays = tokenTtlDays(), revokePrevious = true }) {
   const token = crypto.randomBytes(32).toString('base64url');
   const expiresAt = addDays(new Date(), ttlDays).toISOString();
   db.transaction(() => {
