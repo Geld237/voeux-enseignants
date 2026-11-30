@@ -20,6 +20,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { db, nowIso } from '../db/connection.js';
 import { requireAdmin } from '../middleware/requireAdmin.js';
+import { buildFicheRouter } from './teacher.js';
 import * as R from '../lib/responses.js';
 import { inviteTeachers } from '../lib/invitations.js';
 import { equivalentTD, formatWeeks, ROOM_NEEDS } from '../../shared/schemas.js';
@@ -236,6 +237,17 @@ router.post('/teachers/:id/link', (req, res) => {
   db.prepare("INSERT INTO email_log (teacher_id, kind, recipient, subject, status) VALUES (?, 'invitation', '(lien copié)', 'Lien copié par l''équipe programme', 'sent')").run(t.id);
   res.json({ url, expiresAt, teachers: teacherRows(c) });
 });
+
+/* ---------- fiche d'un enseignant ouverte par l'équipe programme ---------- */
+
+const ficheRouter = buildFicheRouter({ asAdmin: true });
+router.use('/fiches/:teacherId', (req, res, next) => {
+  const t = db.prepare('SELECT id FROM teachers WHERE id = ?').get(Number(req.params.teacherId));
+  if (!t) return res.status(404).json({ error: 'not_found' });
+  req.teacherId = t.id;
+  req.campaignId = campaignOf().id;
+  next();
+}, ficheRouter);
 
 /* ---------- tableau de répartition ---------- */
 

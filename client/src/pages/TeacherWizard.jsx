@@ -7,6 +7,7 @@
  *   l'enseignant et à nouveau côté serveur lors de la soumission.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useParams } from 'react-router-dom';
 import { api, formatDate, formatTime } from '../api.js';
 import { normalizeDraft, validateSubmission } from '@shared/schemas.js';
 import { Alert, Button, CenteredPage, Card, IssueList, Spinner } from '../components/ui.jsx';
@@ -29,6 +30,10 @@ export const STEPS = [
 const AUTOSAVE_DELAY = 1200;
 
 export default function TeacherWizard() {
+  // Mode équipe programme : /admin/fiche/:teacherId — même formulaire, routes /api/admin/fiches/:id.
+  const { teacherId: adminTeacherId } = useParams();
+  const adminMode = Boolean(adminTeacherId);
+  const base = adminMode ? `/api/admin/fiches/${adminTeacherId}` : '/api/teacher';
   const [ctx, setCtx] = useState(null); // { teacher, profileComplete, campaign, courses, response }
   const [loadError, setLoadError] = useState(null);
   const [draft, setDraft] = useState(null);
@@ -47,7 +52,7 @@ export default function TeacherWizard() {
   /* ---------- Chargement ---------- */
 
   useEffect(() => {
-    api('GET', '/api/teacher/me')
+    api('GET', `${base}/me`)
       .then((data) => {
         setCtx(data);
         setDraft(normalizeDraft(data.response.draft || {}));
@@ -78,7 +83,7 @@ export default function TeacherWizard() {
     dirty.current = false;
     setSave((s) => ({ ...s, state: 'saving' }));
     try {
-      const r = await api('PUT', '/api/teacher/draft', { ...draftRef.current, baseUpdatedAt: baseRef.current });
+      const r = await api('PUT', `${base}/draft`, { ...draftRef.current, baseUpdatedAt: baseRef.current });
       baseRef.current = r.updatedAt;
       setSave({ state: 'saved', at: r.updatedAt });
       setCtx((c) => ({ ...c, response: { ...c.response, state: r.state, updatedAt: r.updatedAt } }));
@@ -143,19 +148,19 @@ export default function TeacherWizard() {
     goTo(STEPS[stepIndex + 1].key);
   }
 
-  async function submit() {
+  async function submit(forceSubmit = false) {
     setShownErrors(Object.fromEntries(STEPS.map((s) => [s.key, true])));
-    if (validation.errors.length) return;
+    if (validation.errors.length && !forceSubmit) return;
     setSubmitting(true);
     setServerIssues(null);
     try {
       if (!(await flush())) throw new Error('save');
       if (ctx.response.state !== 'draft' && ctx.response.state !== 'submitted') {
         // Rien n'a encore été enregistré (formulaire validé sans modification) : on force un brouillon.
-        const r0 = await api('PUT', '/api/teacher/draft', { ...draftRef.current, baseUpdatedAt: baseRef.current });
+        const r0 = await api('PUT', `${base}/draft`, { ...draftRef.current, baseUpdatedAt: baseRef.current });
         baseRef.current = r0.updatedAt;
       }
-      const r = await api('POST', '/api/teacher/submit');
+      const r = await api('POST', `${base}/submit`, forceSubmit ? { force: true } : undefined);
       baseRef.current = r.submittedAt;
       setCtx((c) => ({ ...c, response: { ...c.response, state: 'submitted', submittedAt: r.submittedAt } }));
       setEditing(false);
@@ -169,6 +174,10 @@ export default function TeacherWizard() {
 
   async function logout() {
     await flush();
+    if (adminMode) {
+      window.location.href = '/admin/enseignants';
+      return;
+    }
     await api('POST', '/api/auth/logout').catch(() => {});
     window.location.href = '/';
   }
@@ -213,13 +222,19 @@ export default function TeacherWizard() {
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <Button variant="ghost" size="sm" onClick={logout}>Quitter</Button>
+            <Button variant="ghost" size="sm" onClick={logout}>{adminMode ? 'Retour' : 'Quitter'}</Button>
           </div>
         </div>
         <Stepper current={step} onSelect={goTo} locked={!ctx.profileComplete} validation={shownErrors} issuesFor={issuesFor} />
       </header>
 
       <main className="mx-auto max-w-4xl space-y-4 px-4 py-6">
+        {adminMode && (
+          <Alert tone="info" title={`Fiche de ${teacher.firstName} ${teacher.lastName} — saisie par l'équipe programme`}>
+            Vous pouvez corriger ou compléter cette fiche (par exemple à partir d&apos;une fiche Excel ou papier). Les coordonnées ne sont pas obligatoires ici.
+            Pensez à « Envoyer » à la fin pour la marquer comme reçue.
+          </Alert>
+        )}
         {closed && (
           <Alert tone="warning" title="La campagne est close">
             Vous pouvez consulter vos réponses, mais plus les modifier. Contactez l&apos;équipe programme si nécessaire.
@@ -263,6 +278,7 @@ export default function TeacherWizard() {
 
         {step === 'profile' && (
           <StepProfile
+            base={base}
             teacher={teacher}
             onSaved={(t) => {
               const first = !ctx.profileComplete;
@@ -298,9 +314,14 @@ export default function TeacherWizard() {
             <Button variant="secondary" onClick={() => goTo(STEPS[stepIndex - 1].key)}>Précédent</Button>
             {step === 'review' ? (
               !readOnly && (
-                <Button size="lg" onClick={submit} disabled={submitting}>
-                  {submitting ? 'Envoi…' : submitted ? 'Envoyer de nouveau' : 'Envoyer mes vœux'}
-                </Button>
+                <div className="flex gap-2">
+                  {adminMode && validation.errors.length > 0 && (
+                    <Button variant="secondary" onClick={() => submit(true)} disabled={submitting}>Marquer reçue (incomplète)</Button>
+                  )}
+                  <Button size="lg" onClick={() => submit()} disabled={submitting}>
+                    {submitting ? 'Envoi…' : adminMode ? 'Marquer comme reçue' : submitted ? 'Envoyer de nouveau' : 'Envoyer mes vœux'}
+                  </Button>
+                </div>
               )
             ) : (
               <div className="flex gap-2">

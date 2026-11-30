@@ -238,3 +238,22 @@ test('calendrier : créneaux incohérents refusés', async () => {
   const ok = await api('PUT', '/api/admin/campaign', { ...body, slots: ['10:15-12:00', '08:30-10:00'] });
   assert.deepEqual(ok.body.campaign.config.slots, ['08:30-10:00', '10:15-12:00']); // triés
 });
+
+test('l’équipe programme consulte, saisit et marque reçue la fiche d’un enseignant', async () => {
+  const t = db.prepare("SELECT id FROM teachers WHERE email = 'marie.dupont@univ.fr'").get();
+  const me = await api('GET', `/api/admin/fiches/${t.id}/me`);
+  assert.equal(me.status, 200);
+  assert.equal(me.body.adminMode, true);
+  assert.equal(me.body.profileComplete, true); // coordonnées non exigées en saisie équipe
+  const course = me.body.courses[0];
+  const saved = await api('PUT', `/api/admin/fiches/${t.id}/draft`, { teacherStatus: 'ec', wishes: [{ courseId: course.id, interventions: [] }] });
+  assert.equal(saved.status, 200);
+  assert.equal((await api('POST', `/api/admin/fiches/${t.id}/submit`)).status, 422); // incomplète
+  const forced = await api('POST', `/api/admin/fiches/${t.id}/submit`, { force: true });
+  assert.equal(forced.body.incomplete, true);
+  assert.equal((await api('GET', '/api/admin/teachers')).body.teachers.find((x) => x.id === t.id).state, 'submitted');
+  const saved2 = cookie;
+  cookie = null;
+  assert.equal((await api('GET', `/api/admin/fiches/${t.id}/me`)).status, 401);
+  cookie = saved2;
+});
