@@ -7,6 +7,7 @@ import { projectRoot } from './db/connection.js';
 import { seedIfEmpty, ensureSetup } from './db/seed.js';
 import { demoMode, isDesktop, appUrl, passwordSource } from './lib/settings.js';
 import { startAutoBackup, backupNow, backupDir } from './lib/backup.js';
+import { startAutoSync, syncSoon } from './lib/online.js';
 export { backupNow, backupDir };
 import { purgeExpiredSessions } from './lib/sessions.js';
 import authRoutes from './routes/auth.js';
@@ -54,6 +55,11 @@ export function createApp() {
   app.use('/api/admin/excel/import', express.json({ limit: '15mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
+  // Formulaire en ligne : toute modification réussie (lien créé, fiche corrigée…) y est publiée peu après.
+  app.use('/api', (req, res, next) => {
+    if (req.method !== 'GET') res.on('finish', () => res.statusCode < 400 && syncSoon());
+    next();
+  });
 
   // Aucune réponse de l'API ne doit être mise en cache (données personnelles).
   app.use('/api', (_req, res, next) => {
@@ -93,6 +99,7 @@ export function startServer({ port = Number(process.env.PORT || 3001), host = is
   purgeExpiredSessions();
   setInterval(purgeExpiredSessions, 3_600_000).unref();
   if (isDesktop()) startAutoBackup();
+  startAutoSync();
   return new Promise((resolve, reject) => {
     const server = createApp().listen(port, host, () => {
       console.log(`Application prête sur http://localhost:${port}`);

@@ -17,6 +17,7 @@ export default function AdminSettings() {
     <>
       <PageTitle title="Réglages" />
       <Feedback state={action} onClose={clear} />
+      <OnlineSection s={s} run={run} onSaved={saved} />
       <AccessSection s={s} run={run} onSaved={saved} />
       {s.desktop && <BackupSection s={s} run={run} onSaved={saved} />}
       <MailSection s={s} run={run} onSaved={saved} />
@@ -75,6 +76,35 @@ function AccessSection({ s, run, onSaved }) {
       <Button onClick={() => run(() => api('PUT', '/api/admin/settings', { appUrl: url.trim() === s.appUrl && !s.appUrlSaved ? '' : url.trim(), tokenTtlDays: ttl }), 'Réglages d\u2019accès enregistrés.').then(onSaved)}>
         Enregistrer
       </Button>
+    </Section>
+  );
+}
+
+function OnlineSection({ s, run, onSaved }) {
+  const [url, setUrl] = useState(s.onlineUrl || '');
+  useEffect(() => setUrl(s.onlineUrl || ''), [s.onlineUrl]);
+  const last = s.onlineLast;
+  return (
+    <Section title="Formulaire en ligne (ordinateur éteint)"
+      footer="Les enseignants remplissent leur fiche sur internet, même quand cet ordinateur est éteint. Leurs fiches arrivent ici à l’ouverture du logiciel, puis toutes les 5 minutes. Les liens envoyés pointent alors vers le formulaire en ligne. L’adresse s’affiche sur GitHub › Actions › « Formulaire en ligne » (résumé de la dernière mise en ligne).">
+      <Field label="Adresse du formulaire en ligne" hint="Exemple : https://voeux-enseignants.voeux-gea-6d9ead.workers.dev">
+        <input className={inputClass(false)} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://….workers.dev" disabled={Boolean(s.onlineUrl)} />
+      </Field>
+      <div className="flex flex-wrap gap-2">
+        {!s.onlineUrl ? (
+          <Button disabled={!url.trim()} onClick={() => run(() => api('PUT', '/api/admin/settings/online', { url: url.trim() }), 'Formulaire en ligne relié : campagne, enseignants et liens publiés.').then(onSaved)}>Relier</Button>
+        ) : (
+          <>
+            <Button onClick={() => run(() => api('POST', '/api/admin/settings/online/sync'), (r) => `Synchronisé : ${r.received} fiche(s) reçue(s) en ligne.`).then(onSaved)}>Synchroniser maintenant</Button>
+            <Button variant="ghost" onClick={() => window.confirm('Ne plus utiliser le formulaire en ligne ?\n\nLes liens déjà envoyés cesseront de fonctionner ; il faudra renvoyer des liens.') && run(() => api('DELETE', '/api/admin/settings/online'), 'Formulaire en ligne délié.').then(onSaved)}>Délier</Button>
+          </>
+        )}
+      </div>
+      {last && (
+        <p className={`text-sm ${last.ok ? 'text-emerald-700' : 'text-red-700'}`}>
+          {last.ok ? `✓ Dernière synchronisation le ${formatDate(last.at, true)}${last.received ? ` — ${last.received} fiche(s) reçue(s)` : ''}` : `Dernière tentative le ${formatDate(last.at, true)} : ${last.error}`}
+        </p>
+      )}
     </Section>
   );
 }

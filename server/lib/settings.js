@@ -44,6 +44,9 @@ export const demoMode = () =>
 
 /** Adresse à laquelle les enseignants ouvrent leur lien. */
 export function appUrl() {
+  // Formulaire en ligne branché : les liens envoyés aux enseignants pointent vers lui (ordinateur éteint compris).
+  const online = getSetting('onlineUrl');
+  if (online && getSetting('onlineSyncKey')) return online.replace(/\/$/, '');
   const saved = getSetting('appUrl');
   if (saved) return saved.replace(/\/$/, '');
   if (isDesktop()) {
