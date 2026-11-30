@@ -34,7 +34,6 @@ import { sendTestEmail } from '../lib/mailer.js';
 import { buildFicheWorkbook, parseFicheWorkbook, norm as normText } from '../lib/excelFiche.js';
 import * as P from '../lib/planner.js';
 import * as B from '../lib/backup.js';
-import * as O from '../lib/online.js';
 import * as U from '../lib/users.js';
 import { dataVersion } from '../lib/changes.js';
 import {
@@ -253,6 +252,22 @@ router.post('/invite', async (req, res) => {
   if (req.body?.mode === 'pending') ids = teacherRows(c).filter((t) => t.state !== 'submitted').map((t) => t.id);
   const r = await inviteTeachers(c, ids);
   res.json({ ...r, teachers: teacherRows(c) });
+});
+
+/** Liens de plusieurs enseignants d'un coup (« Nom Prénom : lien »), à coller dans un e-mail ou un tableau. */
+router.post('/teachers/links', (req, res) => {
+  const c = campaignOf();
+  const rows = teacherRows(c).filter((t) => (req.body?.mode === 'all' ? true : t.state !== 'submitted'));
+  const lines = [];
+  const log = db.prepare("INSERT INTO email_log (teacher_id, kind, recipient, subject, status) VALUES (?, 'invitation', '(lien copié)', 'Lien copié par l''équipe programme', 'sent')");
+  db.transaction(() => {
+    for (const t of rows) {
+      const { url } = issueToken({ teacherId: t.id, campaignId: c.id, revokePrevious: false });
+      log.run(t.id);
+      lines.push({ name: `${t.lastName} ${t.firstName}`, email: t.contactEmail || t.email, url });
+    }
+  })();
+  res.json({ links: lines, teachers: teacherRows(c) });
 });
 
 router.post('/teachers/:id/link', (req, res) => {
@@ -1139,8 +1154,6 @@ function settingsView() {
     passwordSource: passwordSource(),
     outboxCount: db.prepare('SELECT COUNT(*) n FROM dev_outbox').get().n,
     tokenTtlDays: tokenTtlDays(),
-    onlineUrl: O.onlineEnabled() ? O.onlineUrl() : '',
-    onlineLast: O.lastSync(),
     backupDir: B.backupDir(),
     backupLast: B.lastBackup(),
     backups: isDesktop() ? B.listBackups().slice(0, 10) : [],
@@ -1174,7 +1187,7 @@ router.put('/settings', (req, res) => {
 
 // Ni les sessions, ni les comptes, ni les réglages propres à un poste ne sont transférés.
 const NOT_TRANSFERRED = new Set(['sessions', 'user_sessions', 'users', 'rate_limits']);
-const LOCAL_SETTINGS = new Set(['passwordHash', 'onlineUrl', 'onlineSyncKey', 'onlineLast', 'backupDir', 'backupLast', 'appUrl']);
+const LOCAL_SETTINGS = new Set(['passwordHash', 'onlineUrl', 'onlineSyncKey', 'onlineLast', 'backupDir', 'backupLast', 'appUrl', 'smtpPass', 'smtpUser', 'smtpHost', 'smtpPort']);
 const transferTables = () =>
   db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY rowid").all()
     .map((t) => t.name)
@@ -1221,6 +1234,24 @@ router.post('/transfer/import', (req, res) => {
   res.json({ ok: true, counts });
 });
 
+/* ---------- retour en arrière (espace en ligne : historique Cloudflare de 30 jours) ---------- */
+
+router.post('/restore-point', async (req, res) => {
+  if (!isCloud || !globalThis.__voeuxCloud?.restoreTo) return res.status(404).json({ error: 'not_found', message: 'Disponible dans l’espace en ligne.' });
+  const at = new Date(String(req.body?.at || ''));
+  const now = Date.now();
+  if (Number.isNaN(at.getTime()) || at.getTime() > now - 60_000 || at.getTime() < now - 30 * 86_400_000) {
+    return res.status(422).json({ error: 'invalid', message: 'Choisissez une date et une heure dans les 30 derniers jours.' });
+  }
+  try {
+    await globalThis.__voeuxCloud.restoreTo(at);
+  } catch (e) {
+    return res.status(500).json({ error: 'restore', message: `Retour en arrière impossible : ${e.message}` });
+  }
+  res.json({ ok: true });
+  globalThis.__voeuxCloud.restart();
+});
+
 /* ---------- comptes de l'équipe ---------- */
 
 router.get('/users', (req, res) => res.json({ users: U.listUsers(), me: U.userOfSession(req.cookies?.sid) }));
@@ -1263,27 +1294,6 @@ router.put('/users/me/password', (req, res) => {
 /* ---------- travail à plusieurs ---------- */
 
 router.get('/changes', (_req, res) => res.json({ version: dataVersion() }));
-
-/* ---------- formulaire en ligne ---------- */
-
-router.put('/settings/online', async (req, res) => {
-  try {
-    const r = await O.connect(req.body?.url);
-    if (!r.ok) return res.status(502).json({ error: 'sync', message: r.error, ...settingsView() });
-    res.json(settingsView());
-  } catch (e) {
-    res.status(422).json({ error: 'invalid', message: e.message });
-  }
-});
-router.post('/settings/online/sync', async (_req, res) => {
-  const r = await O.sync('manuelle');
-  if (!r.ok) return res.status(502).json({ error: 'sync', message: r.error });
-  res.json({ ...settingsView(), received: r.received });
-});
-router.delete('/settings/online', (_req, res) => {
-  O.disconnect();
-  res.json(settingsView());
-});
 
 /* ---------- sauvegarde (logiciel de bureau seulement : on écrit sur le disque de ce poste) ---------- */
 

@@ -37,6 +37,13 @@ export class VoeuxApp extends DurableObject {
         sql: ctx.storage.sql,
         transactionSync: (fn) => ctx.storage.transactionSync(fn),
         schema,
+        // Retour en arrière : historique de 30 jours tenu par Cloudflare (« point-in-time recovery »).
+        restoreTo: async (date) => {
+          const bookmark = await ctx.storage.getBookmarkForTime(date);
+          await ctx.storage.onNextSessionRestoreBookmark(bookmark);
+        },
+        // Redémarre l'objet (la restauration s'applique au démarrage suivant), après l'envoi de la réponse.
+        restart: () => setTimeout(() => ctx.abort('restauration'), 300),
       };
       const { createApp } = await import('../../server/index.js');
       const { seedIfEmpty } = await import('../../server/db/seed.js');
@@ -59,7 +66,22 @@ export class VoeuxApp extends DurableObject {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname.startsWith('/api/')) return env.APP.get(env.APP.idFromName('principal')).fetch(request);
+    // Données hébergées dans l'Union européenne (RGPD) : l'objet est créé et reste dans la juridiction « eu ».
+    if (url.pathname.startsWith('/api/')) {
+      let ns = env.APP;
+      let region = 'eu';
+      try {
+        ns = env.APP.jurisdiction('eu');
+      } catch (e) {
+        // Simulateur local (wrangler dev) uniquement : les juridictions n'y existent pas.
+        region = 'local';
+        console.warn(e.message);
+      }
+      const res = await ns.get(ns.idFromName('principal')).fetch(request);
+      const out = new Response(res.body, res);
+      out.headers.set('X-Data-Region', region);
+      return out;
+    }
     const page = await env.ASSETS.fetch(request);
     const res = new Response(page.body, page);
     for (const [k, v] of Object.entries(PAGE_HEADERS)) res.headers.set(k, v);

@@ -174,3 +174,17 @@ test('comptes individuels : premier compte, invitation, connexion par e-mail, l�
   assert.equal(me.user.email, 'moi@iut.fr');
   assert.equal(me.accounts, true);
 });
+
+test('liens de tous les enseignants d’un coup ; secours refusé hors logiciel installé', async () => {
+  const ok = await fetch(base + '/api/auth/admin-login', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ email: 'moi@iut.fr', password: 'motdepasse-solide' }) });
+  const ck = ok.headers.get('set-cookie').split(';')[0];
+  const r = await fetch(base + '/api/admin/teachers/links', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base, Cookie: ck }, body: JSON.stringify({ mode: 'all' }) });
+  const d = await r.json();
+  assert.equal(r.status, 200, JSON.stringify(d));
+  assert.equal(d.links.length, db.prepare('SELECT COUNT(*) n FROM teachers').get().n);
+  assert.match(d.links[0].url, /\/acces\//);
+  const rec = await fetch(base + '/api/auth/account-recover', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ email: 'moi@iut.fr', password: 'piratage-123456' }) });
+  assert.equal(rec.status, 403);
+  const exp = await (await fetch(base + '/api/admin/transfer/export.json', { headers: { Cookie: ck } })).json();
+  assert.ok(!exp.tables.settings.some((s) => s.key === 'smtpPass'), 'mot de passe SMTP exporté');
+});

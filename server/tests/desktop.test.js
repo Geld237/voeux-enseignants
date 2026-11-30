@@ -140,3 +140,11 @@ test('sauvegarde dans un dossier choisi (Google Drive) et restauration programm�
   assert.equal((await api('POST', '/api/admin/settings/backup/restore', { name: '../../etc/passwd' })).status, 404);
   fs.rmSync(drive, { recursive: true, force: true });
 });
+
+test('logiciel installé : l’espace équipe refuse les connexions venant du réseau', async () => {
+  const r = await fetch(base + '/api/auth/admin-login', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base, 'X-Forwarded-For': '192.168.1.50' }, body: JSON.stringify({ password: 'motdepasse-solide-1' }) });
+  assert.equal(r.status, 403);
+  assert.equal((await r.json()).error, 'local_only_admin');
+  const a = await fetch(base + '/api/admin/teachers', { headers: { 'X-Forwarded-For': '192.168.1.50' } });
+  assert.equal(a.status, 403);
+});

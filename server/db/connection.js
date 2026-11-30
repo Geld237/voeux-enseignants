@@ -14,6 +14,7 @@ export let dbPath = '';
 export const SCHEMA_VERSION = 3;
 /** Version de la base avant ce démarrage (0 = base neuve). Sert aux migrations ponctuelles. */
 export let previousVersion = SCHEMA_VERSION;
+let depth = 0; // profondeur de transaction (db.transaction réentrant)
 
 if (cloud) {
   const { sql, transactionSync, schema } = cloud;
@@ -35,7 +36,16 @@ if (cloud) {
     exec: (text) => {
       sql.exec(text);
     },
-    transaction: (fn) => (...a) => transactionSync(() => fn(...a)),
+    // Réentrant : une transaction dans une transaction fait partie de la première.
+    transaction: (fn) => (...a) => {
+      if (depth > 0) return fn(...a);
+      depth += 1;
+      try {
+        return transactionSync(() => fn(...a));
+      } finally {
+        depth -= 1;
+      }
+    },
     close() {},
   };
   const hadTables = sql.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='campaigns'").one().n > 0;
@@ -56,6 +66,8 @@ if (cloud) {
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   /** db.transaction(fn) : tout est validé si fn se termine, tout est annulé si elle lève une erreur. */
   db.transaction = (fn) => (...a) => {
+    if (depth > 0) return fn(...a); // réentrant : fait partie de la transaction en cours
+    depth += 1;
     db.exec('BEGIN');
     try {
       const result = fn(...a);
@@ -64,6 +76,8 @@ if (cloud) {
     } catch (err) {
       db.exec('ROLLBACK');
       throw err;
+    } finally {
+      depth -= 1;
     }
   };
   // v1 → v2 : structure incompatible, base recréée à vide ; v2 → v3 : tables ajoutées.

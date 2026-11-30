@@ -18,12 +18,12 @@ export default function AdminSettings() {
       <PageTitle title="Réglages" />
       <Feedback state={action} onClose={clear} />
       <AccountsSection run={run} />
-      {!s.cloud && <TeamSection s={s} />}
       <AccessSection s={s} run={run} onSaved={saved} />
       <TransferSection s={s} run={run} />
       {s.desktop && <BackupSection s={s} run={run} onSaved={saved} />}
-      <MailSection s={s} run={run} onSaved={saved} />
-      <OutboxSection count={s.outboxCount} />
+      {!s.cloud && <MailSection s={s} run={run} onSaved={saved} />}
+      {!s.cloud && <OutboxSection count={s.outboxCount} />}
+      {s.cloud && <RestoreSection run={run} />}
       {!s.accounts && !s.cloud && <PasswordSection s={s} run={run} onSaved={saved} />}
       <AboutSection s={s} />
     </>
@@ -63,7 +63,9 @@ function AccessSection({ s, run, onSaved }) {
         </div>
         <Button size="sm" variant="secondary" onClick={copy}>{copied ? 'Copié' : 'Copier'}</Button>
       </div>
-      <Field label="Adresse d'accès (laisser vide pour la détection automatique)"
+{!s.cloud && (
+        <>
+            <Field label="Adresse d'accès (laisser vide pour la détection automatique)"
         hint={s.lanUrls.length ? `Adresses de cet ordinateur sur le réseau : ${s.lanUrls.join(' · ')}` : undefined}>
         <input className={`${inputClass(false)} font-mono`} value={url} placeholder={s.lanUrls[0] || 'http://192.168.1.20:4310'} onChange={(e) => setUrl(e.target.value)} />
       </Field>
@@ -71,6 +73,8 @@ function AccessSection({ s, run, onSaved }) {
         <div className="flex flex-wrap gap-2">
           {s.lanUrls.map((u) => <Button key={u} size="sm" variant="ghost" onClick={() => setUrl(u)}>Utiliser {u}</Button>)}
         </div>
+      )}
+        </>
       )}
       <Field label="Durée de validité des liens personnels (jours)" hint="S'applique aux liens envoyés ou copiés à partir de maintenant.">
         <input inputMode="numeric" className={`${inputClass(false)} !w-28`} value={ttl} onChange={(e) => setTtl(e.target.value.replace(/\D/g, ''))} />
@@ -82,8 +86,6 @@ function AccessSection({ s, run, onSaved }) {
   );
 }
 
-/** Travail à deux : le collègue ouvre l'espace équipe de CET ordinateur depuis son navigateur. */
-/** Comptes de l'équipe : chacun son e-mail et son mot de passe, mêmes droits pour tous. */
 function AccountsSection({ run }) {
   const [data, setData] = useState(null);
   const [email, setEmail] = useState('');
@@ -154,6 +156,28 @@ function AccountsSection({ run }) {
   );
 }
 
+/** Espace en ligne : revenir à l'état des données à une date donnée (historique Cloudflare, 30 jours). */
+function RestoreSection({ run }) {
+  const [at, setAt] = useState('');
+  const go = () => {
+    const when = new Date(at);
+    if (!window.confirm(`Revenir à l’état des données du ${when.toLocaleString('fr-FR')} ?\n\nTout ce qui a été fait depuis (par vous ou vos collègues) sera perdu. Pensez à « Exporter toutes les données » avant, par précaution.`)) return;
+    run(() => api('POST', '/api/admin/restore-point', { at: when.toISOString() }), 'Retour en arrière effectué : la page va se recharger.')
+      .then((r) => r && setTimeout(() => window.location.reload(), 2500));
+  };
+  return (
+    <Section title="Revenir en arrière"
+      footer="En cas d’erreur (suppression, import malheureux) : choisissez un moment des 30 derniers jours, les données reviennent exactement à leur état d’alors. Cloudflare garde cet historique automatiquement ; pour une copie à vous, utilisez aussi « Exporter toutes les données » de temps en temps.">
+      <div className="flex flex-wrap items-end gap-2">
+        <Field label="Date et heure">
+          <input type="datetime-local" className={inputClass(false)} value={at} onChange={(e) => setAt(e.target.value)} />
+        </Field>
+        <Button variant="danger" disabled={!at} onClick={go}>Revenir à ce moment</Button>
+      </div>
+    </Section>
+  );
+}
+
 /** Passer toutes les données du logiciel installé vers l'espace en ligne (ou l'inverse). */
 function TransferSection({ s, run }) {
   const pick = async (file) => {
@@ -180,59 +204,6 @@ function TransferSection({ s, run }) {
           <input type="file" accept=".json,application/json" className="sr-only" onChange={(e) => { pick(e.target.files[0]); e.target.value = ''; }} />
         </label>
       </div>
-    </Section>
-  );
-}
-
-function TeamSection({ s }) {
-  const urls = (s.lanUrls.length ? s.lanUrls : [s.appUrlSaved || s.appUrl]).map((u) => `${u.replace(/\/$/, '')}/admin`);
-  const [copied, setCopied] = useState('');
-  const copy = async (u) => {
-    await navigator.clipboard?.writeText(u);
-    setCopied(u);
-    setTimeout(() => setCopied(''), 1500);
-  };
-  return (
-    <Section title="Accès partagé de l’équipe programme"
-      footer="Pour travailler à deux sur les mêmes données : envoyez ce lien à votre collègue. Il l’ouvre dans son navigateur (même réseau ou VPN de l’université) et se connecte avec le mot de passe de l’équipe. Fiches, répartition et planning se mettent à jour d’eux-mêmes sur les deux écrans ; une modification faite sur une vue qui n’est plus à jour est refusée au lieu d’écraser celle du collègue. Cet ordinateur doit rester allumé, logiciel ouvert.">
-      {urls.map((u) => (
-        <div key={u} className="flex flex-wrap items-center gap-3">
-          <p className="min-w-0 flex-1 truncate font-mono text-[15px]">{u}</p>
-          <Button size="sm" variant="secondary" onClick={() => copy(u)}>{copied === u ? 'Copié' : 'Copier le lien'}</Button>
-        </div>
-      ))}
-      <p className="text-[13px] text-slate-500">
-        Le logiciel installé chez votre collègue garde ses propres données : pour travailler ensemble, utilisez ce lien plutôt que deux installations séparées.
-      </p>
-    </Section>
-  );
-}
-
-function OnlineSection({ s, run, onSaved }) {
-  const [url, setUrl] = useState(s.onlineUrl || '');
-  useEffect(() => setUrl(s.onlineUrl || ''), [s.onlineUrl]);
-  const last = s.onlineLast;
-  return (
-    <Section title="Formulaire en ligne (ordinateur éteint)"
-      footer="Les enseignants remplissent leur fiche sur internet, même quand cet ordinateur est éteint. Leurs fiches arrivent ici à l’ouverture du logiciel, puis toutes les 5 minutes. Les liens envoyés pointent alors vers le formulaire en ligne. L’adresse s’affiche sur GitHub › Actions › « Formulaire en ligne » (résumé de la dernière mise en ligne).">
-      <Field label="Adresse du formulaire en ligne" hint="Exemple : https://voeux-enseignants.voeux-gea-6d9ead.workers.dev">
-        <input className={inputClass(false)} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://….workers.dev" disabled={Boolean(s.onlineUrl)} />
-      </Field>
-      <div className="flex flex-wrap gap-2">
-        {!s.onlineUrl ? (
-          <Button disabled={!url.trim()} onClick={() => run(() => api('PUT', '/api/admin/settings/online', { url: url.trim() }), 'Formulaire en ligne relié : campagne, enseignants et liens publiés.').then(onSaved)}>Relier</Button>
-        ) : (
-          <>
-            <Button onClick={() => run(() => api('POST', '/api/admin/settings/online/sync'), (r) => `Synchronisé : ${r.received} fiche(s) reçue(s) en ligne.`).then(onSaved)}>Synchroniser maintenant</Button>
-            <Button variant="ghost" onClick={() => window.confirm('Ne plus utiliser le formulaire en ligne ?\n\nLes liens déjà envoyés cesseront de fonctionner ; il faudra renvoyer des liens.') && run(() => api('DELETE', '/api/admin/settings/online'), 'Formulaire en ligne délié.').then(onSaved)}>Délier</Button>
-          </>
-        )}
-      </div>
-      {last && (
-        <p className={`text-sm ${last.ok ? 'text-emerald-700' : 'text-red-700'}`}>
-          {last.ok ? `✓ Dernière synchronisation le ${formatDate(last.at, true)}${last.received ? ` — ${last.received} fiche(s) reçue(s)` : ''}` : `Dernière tentative le ${formatDate(last.at, true)} : ${last.error}`}
-        </p>
-      )}
     </Section>
   );
 }

@@ -14,6 +14,7 @@ import { rateLimit } from '../lib/rateLimit.js';
 import { checkPassword, hashPassword, isDesktop, passwordSource, setSetting } from '../lib/settings.js';
 import { isCloud } from '../db/connection.js';
 import * as U from '../lib/users.js';
+import { isLocal } from '../lib/local.js';
 
 const router = Router();
 
@@ -27,10 +28,6 @@ router.post('/exchange', rateLimit({ windowMs: 15 * 60_000, max: 60, skipSuccess
   res.json({ ok: true, redirect: '/enseignant' });
 });
 
-const LOOPBACK = ['127.0.0.1', '::1', '::ffff:127.0.0.1'];
-/** Requête émise depuis le poste lui-même : socket local, IP locale, et aucun proxy intermédiaire. */
-const isLocal = (req) =>
-  LOOPBACK.includes(req.socket.remoteAddress) && LOOPBACK.includes(req.ip) && !req.headers['x-forwarded-for'] && !req.headers.forwarded;
 const canSetupHere = (req) => isDesktop() && isLocal(req);
 const openAdminSession = (req, res, user = null) => {
   destroySession(req.cookies?.[SESSION_COOKIE]);
@@ -40,6 +37,9 @@ const openAdminSession = (req, res, user = null) => {
 };
 
 router.post('/admin-login', rateLimit({ windowMs: 15 * 60_000, max: 10, skipSuccessful: true }), (req, res) => {
+  // Logiciel installé : l'espace équipe ne s'ouvre que sur ce poste (le réseau local n'est pas chiffré).
+  // Pour travailler à plusieurs : l'espace en ligne.
+  if (isDesktop() && !isLocal(req)) return res.status(403).json({ error: 'local_only_admin', message: 'L’espace équipe du logiciel installé ne s’ouvre que sur son ordinateur. Pour travailler à plusieurs, utilisez l’espace en ligne.' });
   if (U.hasAccounts()) {
     const user = U.authenticate(req.body?.email, req.body?.password);
     if (!user) return res.status(401).json({ error: 'bad_credentials' });
@@ -84,11 +84,33 @@ router.post('/account-setup', rateLimit({ windowMs: 15 * 60_000, max: 10 }), (re
   if (U.hasAccounts()) return res.status(409).json({ error: 'already_configured' });
   const expected = String(process.env.SETUP_CODE || '');
   const given = String(req.body?.code || '').trim();
-  if (!isCloud || expected.length < 16 || given.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected))) {
+  if (!isCloud || !sameCode(given, expected)) {
     return res.status(403).json({ error: 'bad_code', message: 'Code d’installation incorrect.' });
   }
   try {
     const user = U.createAccount(req.body || {});
+    openAdminSession(req, res, user);
+    res.json({ ok: true, user });
+  } catch (e) {
+    res.status(422).json({ error: 'validation', message: e.message });
+  }
+});
+
+/**
+ * Mot de passe oublié.
+ * - Espace en ligne : avec le code de secours (le même que le code d'installation, lisible seulement
+ *   dans le tableau de bord Cloudflare du propriétaire).
+ * - Logiciel installé : depuis l'ordinateur lui-même, sans code.
+ */
+const sameCode = (given, expected) => {
+  const g = String(given || '').trim();
+  return expected.length >= 16 && g.length === expected.length && crypto.timingSafeEqual(Buffer.from(g), Buffer.from(expected));
+};
+router.post('/account-recover', rateLimit({ windowMs: 15 * 60_000, max: 10 }), (req, res) => {
+  const allowed = isCloud ? sameCode(req.body?.code, String(process.env.SETUP_CODE || '')) : isDesktop() && isLocal(req);
+  if (!allowed) return res.status(403).json({ error: 'bad_code', message: isCloud ? 'Code de secours incorrect.' : 'À faire depuis l’ordinateur où le logiciel est installé.' });
+  try {
+    const user = U.recoverAccount(req.body || {});
     openAdminSession(req, res, user);
     res.json({ ok: true, user });
   } catch (e) {

@@ -59,6 +59,11 @@ export default function StepProfile({ teacher, onSaved, locked, base = '/api/tea
         <strong>Protection des données.</strong> Ces informations sont utilisées uniquement par l&apos;équipe programme pour l&apos;élaboration des emplois du temps du semestre.
         Vous pouvez exercer vos droits d&apos;accès et de rectification auprès du secrétariat pédagogique.
       </p>
+      <p className="px-1 text-[12px] leading-relaxed text-slate-500">
+        Données personnelles : vos coordonnées, vœux et disponibilités servent uniquement à préparer les services et les emplois du temps
+        du département. Seule l&apos;équipe programme y a accès ; elles sont conservées le temps de la campagne puis de l&apos;année universitaire.
+        Vous pouvez demander à les consulter, les corriger ou les supprimer auprès de l&apos;équipe programme (règlement général sur la protection des données).
+      </p>
     </form>
   );
 }
