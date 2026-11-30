@@ -208,3 +208,19 @@ Les enseignants remplissent leur fiche sur la même adresse. Plus besoin d'ordin
 - Reprendre les données du logiciel installé : dans le logiciel, Réglages › Transférer les données › Exporter ; dans l'espace en ligne, même endroit › Importer.
 - Pas d'envoi d'e-mails depuis l'espace en ligne : copiez les liens des enseignants (Suivi des réponses).
 - Technique : application Express exécutée dans un Durable Object (SQLite) ; dossier `online/`, mise en ligne par GitHub Actions (`.github/workflows/online.yml`).
+
+
+## Se repérer dans le code
+
+| Dossier | Contenu |
+|---|---|
+| `client/src/pages/` | Écrans : `TeacherWizard.jsx` (fiche enseignant), `admin/` (un fichier par onglet de l'espace équipe) |
+| `client/src/components/` | Éléments d'interface communs (style iOS) et étapes de la fiche (`wizard/`) |
+| `shared/` | Règles communes au navigateur et au serveur : validation de la fiche (`schemas.js`), calendrier, niveaux |
+| `server/routes/admin/` | API de l'espace équipe, **un fichier par onglet** : `teachers.js`, `repartition.js`, `planning.js`, `groups.js`, `rooms.js`, `campaign.js`, `fiches.js` (fiche ouverte par l'équipe + Excel), `exports.js`, `settings.js`, `accounts.js`, `data.js` ; `index.js` les assemble, `common.js` contient les utilitaires |
+| `server/routes/teacher.js`, `auth.js` | Fiche enseignant (brouillon, envoi) et connexions (liens, comptes, invitations) |
+| `server/lib/` | Logique métier : `planner.js` (placement), `excelFiche.js`, `users.js` (comptes), `responses.js` (fiches), `tokens.js` (liens) |
+| `server/db/` | Schéma SQLite, données initiales (catalogue GEA), connexion (Node ou Cloudflare) |
+| `online/` | Espace en ligne Cloudflare (`src/worker.js`) |
+| `electron/` | Logiciel installé (fenêtre, mises à jour) |
+| `server/tests/` | Tests automatiques (`npm test`) |

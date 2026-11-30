@@ -1,0 +1,286 @@
+/** Tableau de répartition : ressources, affectations, propositions depuis les fiches. */
+import { Router } from 'express';
+import { z } from 'zod';
+import { db, nowIso } from '../../db/connection.js';
+import * as R from '../../lib/responses.js';
+import { campaignOf, conflict, isUnique, num, optNum, parse, splitRows, str } from './common.js';
+
+const router = Router();
+
+/* ---------- tableau de répartition ---------- */
+
+export function repartition(c) {
+  const courses = R.getCourses(c.id);
+  const groups = R.getGroups(c.id);
+  const teachers = new Map(db.prepare('SELECT id, last_name, first_name FROM teachers').all().map((t) => [t.id, `${t.last_name} ${t.first_name}`]));
+  const wishRows = db
+    .prepare(
+      `SELECT w.course_id, w.type, w.groups, w.any_groups, w.hours_per_group, w.priority, r.teacher_id, r.state
+         FROM wishes w JOIN responses r ON r.id = w.response_id WHERE r.campaign_id = ?`
+    )
+    .all(c.id);
+  const assignRows = db.prepare('SELECT * FROM assignments WHERE campaign_id = ?').all(c.id);
+
+  return courses.map((course) => {
+    const scope = groups.filter((g) => g.semester === course.semester && (!course.parcours || g.parcours === course.parcours));
+    const td = scope.filter((g) => g.type === 'TD');
+    const tp = scope.filter((g) => g.type === 'TP');
+    const need = {
+      CM: course.pnCm ?? null,
+      TD: course.pnTd != null ? course.pnTd * td.length : null,
+      TP: course.pnTp != null ? course.pnTp * tp.length : null,
+    };
+    const wishes = wishRows
+      .filter((w) => w.course_id === course.id)
+      .map((w) => {
+        const g = JSON.parse(w.groups);
+        const n = w.type === 'CM' ? 1 : g.length || w.any_groups || 0;
+        return {
+          teacherId: w.teacher_id, teacher: teachers.get(w.teacher_id), state: w.state, type: w.type, priority: w.priority,
+          groups: g, anyGroups: w.any_groups, hoursPerGroup: w.hours_per_group, hours: w.hours_per_group * n,
+        };
+      });
+    const requested = { CM: 0, TD: 0, TP: 0 };
+    for (const w of wishes) requested[w.type] += w.hours;
+    const assignments = assignRows
+      .filter((a) => a.course_id === course.id)
+      .map((a) => ({ type: a.type, groupName: a.group_name, teacherId: a.teacher_id, teacher: teachers.get(a.teacher_id), hours: a.hours, updatedAt: a.updated_at }));
+    const assigned = { CM: 0, TD: 0, TP: 0 };
+    for (const a of assignments) assigned[a.type] += a.hours;
+    const known = new Set(scope.map((g) => g.name));
+    const orphanAssignments = assignments.filter((a) => a.type !== 'CM' && !known.has(a.groupName));
+    return { ...course, groupsTD: td.map((g) => g.name), groupsTP: tp.map((g) => g.name), need, requested, assigned, wishes, assignments, orphanAssignments };
+  });
+}
+
+router.get('/courses', (_req, res) => {
+  const c = campaignOf();
+  res.json({
+    courses: repartition(c),
+    teachers: db.prepare('SELECT id, last_name AS lastName, first_name AS firstName FROM teachers ORDER BY last_name').all(),
+    semesters: c.config.allSemesters,
+    parcours: c.config.parcours,
+  });
+});
+
+const courseSchema = z.object({
+  code: str(40).min(1, 'Code obligatoire'),
+  apogee: str(40).nullable().optional(),
+  title: str(200).min(1, 'Intitulé obligatoire'),
+  semester: str(10).min(1),
+  parcours: str(20).nullable().optional(),
+  kind: z.enum(['R', 'SAE']),
+  pnCm: optNum,
+  pnTd: optNum,
+  pnTp: optNum,
+  toConfirm: z.boolean().optional(),
+});
+const courseArgs = (c, d) => [d.code, d.apogee || null, d.title, d.semester, d.parcours || null, d.kind, d.pnCm ?? null, d.pnTd ?? null, d.pnTp ?? null, d.toConfirm ? 1 : 0];
+
+router.post('/courses', (req, res) => {
+  const c = campaignOf();
+  const d = parse(courseSchema, req.body, res);
+  if (!d) return;
+  try {
+    db.prepare(
+      `INSERT INTO courses (code, apogee_code, title, semester, parcours, kind, pn_cm, pn_td, pn_tp, to_confirm, campaign_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(...courseArgs(c, d), c.id);
+  } catch (e) {
+    if (isUnique(e)) return conflict(res, `Le code ${d.code} existe déjà.`);
+    throw e;
+  }
+  res.json({ courses: repartition(c) });
+});
+
+router.put('/courses/:id', (req, res) => {
+  const c = campaignOf();
+  const d = parse(courseSchema, req.body, res);
+  if (!d) return;
+  try {
+    db.prepare(
+      `UPDATE courses SET code = ?, apogee_code = ?, title = ?, semester = ?, parcours = ?, kind = ?, pn_cm = ?, pn_td = ?, pn_tp = ?, to_confirm = ?
+        WHERE id = ? AND campaign_id = ?`
+    ).run(...courseArgs(c, d), Number(req.params.id), c.id);
+  } catch (e) {
+    if (isUnique(e)) return conflict(res, `Le code ${d.code} existe déjà.`);
+    throw e;
+  }
+  res.json({ courses: repartition(c) });
+});
+
+router.delete('/courses/:id', (req, res) => {
+  const c = campaignOf();
+  const id = Number(req.params.id);
+  db.transaction(() => {
+    db.prepare('DELETE FROM courses WHERE id = ? AND campaign_id = ?').run(id, c.id);
+    R.purgeCourseFromResponses(c.id, id); // les fiches ne gardent pas de vœu « fantôme »
+  })();
+  res.json({ courses: repartition(c) });
+});
+
+/**
+ * Import d'un tableau collé : Code ; Code Apogée ; Intitulé ; Semestre ; Parcours ; CM ; TD ; TP
+ * (une ligne d'en-tête est ignorée). Les codes existants sont mis à jour.
+ */
+router.post('/courses/import', (req, res) => {
+  const c = campaignOf();
+  const sems = new Set(c.config.allSemesters.map((s) => s.key));
+  const parcours = new Set(Object.keys(c.config.parcours));
+  let added = 0;
+  let updated = 0;
+  const errors = [];
+  db.transaction(() => {
+    splitRows(req.body?.text).forEach((cols, i) => {
+      const [code, apogee, title, semester, parc, cm, td, tp] = cols;
+      if (!code || /^code/i.test(code)) return;
+      const sem = String(semester || '').toUpperCase().replace(/\s/g, '');
+      if (!title) return errors.push(`Ligne ${i + 1} : intitulé manquant.`);
+      if (!sems.has(sem)) return errors.push(`Ligne ${i + 1} : semestre « ${semester} » inconnu (${[...sems].join(', ')}).`);
+      const p = String(parc || '').toUpperCase().trim();
+      if (p && !parcours.has(p) && !/^(TC|TRONC)/.test(p)) return errors.push(`Ligne ${i + 1} : parcours « ${parc} » inconnu.`);
+      const d = {
+        code, apogee: apogee || null, title, semester: sem, parcours: p && parcours.has(p) ? p : null,
+        kind: /^SA/i.test(code) ? 'SAE' : 'R', pnCm: num(cm), pnTd: num(td), pnTp: num(tp), toConfirm: false,
+      };
+      const existing = db.prepare('SELECT id FROM courses WHERE campaign_id = ? AND code = ?').get(c.id, code);
+      if (existing) {
+        db.prepare(
+          `UPDATE courses SET code = ?, apogee_code = ?, title = ?, semester = ?, parcours = ?, kind = ?, pn_cm = ?, pn_td = ?, pn_tp = ?, to_confirm = ? WHERE id = ?`
+        ).run(...courseArgs(c, d), existing.id);
+        updated += 1;
+      } else {
+        db.prepare(
+          `INSERT INTO courses (code, apogee_code, title, semester, parcours, kind, pn_cm, pn_td, pn_tp, to_confirm, campaign_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).run(...courseArgs(c, d), c.id);
+        added += 1;
+      }
+    });
+  })();
+  res.json({ added, updated, errors, courses: repartition(c) });
+});
+
+const assignmentSchema = z.object({
+  courseId: z.number().int().positive(),
+  type: z.enum(['CM', 'TD', 'TP']),
+  groupName: str(40).default(''),
+  teacherId: z.number().int().positive().nullable(),
+  hours: z.number().min(0).max(500).default(0),
+});
+
+router.put('/assignments', (req, res) => {
+  const c = campaignOf();
+  const a = parse(assignmentSchema, req.body, res);
+  if (!a) return;
+  const groupName = a.type === 'CM' ? '' : a.groupName;
+  // Vue périmée (un collègue a modifié cette affectation entre-temps) : refus plutôt qu'écrasement.
+  if (req.body && 'baseUpdatedAt' in req.body) {
+    const cur = db.prepare('SELECT updated_at FROM assignments WHERE course_id = ? AND type = ? AND group_name = ? AND campaign_id = ?').get(a.courseId, a.type, groupName, c.id);
+    if ((cur?.updated_at ?? null) !== (req.body.baseUpdatedAt ?? null)) {
+      return res.status(409).json({ error: 'conflict', message: 'Cette affectation vient d’être modifiée par un collègue : la page a été actualisée, vérifiez puis recommencez.', course: repartition(c).find((x) => x.id === a.courseId) });
+    }
+  }
+  if (!db.prepare('SELECT 1 FROM courses WHERE id = ? AND campaign_id = ?').get(a.courseId, c.id)) return res.status(404).json({ error: 'not_found', message: 'Ressource introuvable.' });
+  if (a.teacherId !== null && !db.prepare('SELECT 1 FROM teachers WHERE id = ?').get(a.teacherId)) return res.status(404).json({ error: 'not_found', message: 'Enseignant introuvable.' });
+  const prev = db.prepare('SELECT id, teacher_id FROM assignments WHERE course_id = ? AND type = ? AND group_name = ? AND campaign_id = ?').get(a.courseId, a.type, groupName, c.id);
+  // Nouvel enseignant : ses séances non verrouillées sont retirées de l'emploi du temps (à régénérer) ;
+  // les verrouillées restent et apparaissent en conflit si besoin.
+  if (prev && a.teacherId !== null && prev.teacher_id !== a.teacherId) db.prepare('DELETE FROM placements WHERE assignment_id = ? AND locked = 0').run(prev.id);
+  if (a.teacherId === null) {
+    db.prepare('DELETE FROM assignments WHERE course_id = ? AND type = ? AND group_name = ? AND campaign_id = ?').run(a.courseId, a.type, groupName, c.id);
+  } else {
+    db.prepare(
+      `INSERT INTO assignments (campaign_id, course_id, type, group_name, teacher_id, hours, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (course_id, type, group_name) DO UPDATE SET teacher_id = excluded.teacher_id, hours = excluded.hours, updated_at = excluded.updated_at`
+    ).run(c.id, a.courseId, a.type, groupName, a.teacherId, a.hours, nowIso());
+  }
+  res.json({ course: repartition(c).find((x) => x.id === a.courseId) });
+});
+
+/* ---------- propositions d'affectation depuis les fiches reçues ---------- */
+
+/**
+ * Pour chaque CM et chaque groupe encore sans enseignant, propose qui l'a demandé dans une fiche reçue
+ * (état « envoyée »). Les vœux sur des groupes précis passent d'abord ; les vœux « indifférent n »
+ * complètent ensuite les groupes restants. Plusieurs candidats pour le même groupe → « à arbitrer ».
+ * Les fiches encore en brouillon (y compris les imports Excel non validés) ne sont pas utilisées.
+ */
+function proposals(c) {
+  const rows = repartition(c);
+  const active = new Set(c.config.semesters.map((s) => s.key));
+  const drafts = db.prepare("SELECT COUNT(*) AS n FROM responses WHERE campaign_id = ? AND state = 'draft'").get(c.id).n;
+  const items = [];
+  for (const course of rows) {
+    if (!active.has(course.semester)) continue;
+    const received = course.wishes.filter((w) => w.state === 'submitted');
+    if (!received.length) continue;
+    const taken = new Set(course.assignments.map((a) => `${a.type}|${a.groupName}`));
+    for (const type of ['CM', 'TD', 'TP']) {
+      const wishes = received.filter((w) => w.type === type);
+      if (!wishes.length) continue;
+      const slots = type === 'CM' ? [''] : type === 'TD' ? course.groupsTD : course.groupsTP;
+      const pn = type === 'CM' ? course.pnCm : type === 'TD' ? course.pnTd : course.pnTp;
+      const free = slots.filter((g) => !taken.has(`${type}|${g}`));
+      const plan = new Map(free.map((g) => [g, []]));
+      // 1. groupes demandés nommément (le CM compte comme « demandé »)
+      for (const w of wishes) {
+        const named = type === 'CM' ? [''] : w.groups;
+        for (const g of named) if (plan.has(g)) plan.get(g).push({ w, how: 'demandé' });
+      }
+      // 2. « indifférent n » : complète les groupes encore vides, n par enseignant
+      for (const w of wishes.filter((x) => type !== 'CM' && !x.groups.length && x.anyGroups)) {
+        let left = w.anyGroups;
+        for (const g of free) {
+          if (!left) break;
+          if (plan.get(g).length) continue;
+          plan.get(g).push({ w, how: 'indifférent' });
+          left -= 1;
+        }
+      }
+      for (const [g, cands] of plan) {
+        if (!cands.length) continue;
+        const uniq = [...new Map(cands.map((x) => [x.w.teacherId, x])).values()];
+        const best = uniq[0];
+        items.push({
+          courseId: course.id, code: course.code, title: course.title, semester: course.semester, type, group: g,
+          teacherId: best.w.teacherId, teacher: best.w.teacher, how: best.how,
+          hours: best.w.hoursPerGroup || pn || 0, pn,
+          alternatives: uniq.map((x) => ({ teacherId: x.w.teacherId, teacher: x.w.teacher, hours: x.w.hoursPerGroup || pn || 0 })),
+          conflict: uniq.length > 1,
+        });
+      }
+    }
+  }
+  return { items, drafts };
+}
+
+router.get('/repartition/proposals', (_req, res) => res.json(proposals(campaignOf())));
+
+/** Valide les propositions cochées. Une affectation déjà saisie n'est jamais remplacée. */
+router.post('/repartition/apply', (req, res) => {
+  const c = campaignOf();
+  const items = z.array(z.object({
+    courseId: z.number().int().positive(), type: z.enum(['CM', 'TD', 'TP']), group: str(40),
+    teacherId: z.number().int().positive(), hours: z.number().min(0).max(1000),
+  })).max(2000).safeParse(req.body?.items);
+  if (!items.success) return res.status(422).json({ error: 'invalid', message: 'Propositions invalides.' });
+  let created = 0;
+  let skipped = 0;
+  db.transaction(() => {
+    for (const it of items.data) {
+      const groupName = it.type === 'CM' ? '' : it.group;
+      if (!db.prepare('SELECT 1 FROM courses WHERE id = ? AND campaign_id = ?').get(it.courseId, c.id)) { skipped += 1; continue; }
+      if (!db.prepare('SELECT 1 FROM teachers WHERE id = ?').get(it.teacherId)) { skipped += 1; continue; }
+      const r = db.prepare(
+        `INSERT INTO assignments (campaign_id, course_id, type, group_name, teacher_id, hours, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (course_id, type, group_name) DO NOTHING`
+      ).run(c.id, it.courseId, it.type, groupName, it.teacherId, it.hours, nowIso());
+      if (r.changes) created += 1;
+      else skipped += 1;
+    }
+  })();
+  res.json({ created, skipped, courses: repartition(c), ...proposals(c) });
+});
+
+export default router;
