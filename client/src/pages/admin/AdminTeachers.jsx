@@ -129,6 +129,9 @@ export default function AdminTeachers() {
                 {' '}· {t.invitedAt ? `invité le ${formatDate(t.invitedAt)}` : 'jamais invité'}
               </p>
               <div className="flex flex-wrap gap-2">
+                <Link to={`/admin/fiche/${t.id}`} className="inline-flex h-10 items-center rounded-full bg-blue-900/10 px-3.5 text-[14px] font-semibold text-blue-900">
+                  {t.state === 'not_started' ? 'Saisir la fiche' : 'Voir la fiche'}
+                </Link>
                 <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLink(t)}>Copier le lien</Button>
                 {canInvite && <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => invite({ ids: [t.id] }, `à ${t.firstName} ${t.lastName}`)}>{t.invitedAt ? 'Renvoyer' : 'Inviter'}</Button>}
                 <Button size="sm" variant="danger" onClick={() => remove(t)}>Supprimer</Button>
@@ -174,6 +177,9 @@ export default function AdminTeachers() {
                   </td>
                   <td className="px-3 py-2.5 text-xs text-slate-600">{t.invitedAt ? formatDate(t.invitedAt) : <span className="text-red-700">jamais</span>}</td>
                   <td className="px-3 py-2.5 text-right whitespace-nowrap">
+                    <Link to={`/admin/fiche/${t.id}`} className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8">
+                      {t.state === 'not_started' ? 'Saisir la fiche' : 'Voir la fiche'}
+                    </Link>
                     <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => copyLink(t)}>Copier le lien</Button>
                     {canInvite && (
                       <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => invite({ ids: [t.id] }, `à ${t.firstName} ${t.lastName}`)}>

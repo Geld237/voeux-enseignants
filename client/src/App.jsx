@@ -19,6 +19,7 @@ export default function App() {
       <Route path="/acces/:token" element={<MagicLinkLanding />} />
       <Route path="/enseignant" element={<TeacherWizard />} />
       <Route path="/demo/boite" element={<DemoOutbox />} />
+      <Route path="/admin/fiche/:teacherId" element={<TeacherWizard />} />
       <Route path="/admin" element={<AdminLayout />}>
         <Route index element={<Navigate to="enseignants" replace />} />
         <Route path="enseignants" element={<AdminTeachers />} />

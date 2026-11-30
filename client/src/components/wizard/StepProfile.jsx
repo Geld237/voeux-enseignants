@@ -4,7 +4,7 @@ import { api } from '../../api.js';
 import { profileSchema } from '@shared/schemas.js';
 import { Alert, Button, Card, Field, inputClass } from '../ui.jsx';
 
-export default function StepProfile({ teacher, onSaved, locked }) {
+export default function StepProfile({ teacher, onSaved, locked, base = '/api/teacher' }) {
   const [form, setForm] = useState({ contactEmail: teacher.contactEmail || teacher.email || '', phone: teacher.phone || '' });
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
@@ -24,7 +24,7 @@ export default function StepProfile({ teacher, onSaved, locked }) {
     setErrors({});
     setBusy(true);
     try {
-      const r = await api('PUT', '/api/teacher/profile', parsed.data);
+      const r = await api('PUT', `${base}/profile`, parsed.data);
       setSaved(true);
       onSaved(r.teacher);
     } catch (err) {
