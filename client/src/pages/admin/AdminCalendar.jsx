@@ -69,7 +69,9 @@ export default function AdminCalendar() {
       closesAt: new Date(`${form.closesAt}T23:59:59`).toISOString(),
       slots: form.slots.map((s) => s.trim()),
     };
-    const r = await run(() => api('PUT', '/api/admin/campaign', body), 'Calendrier enregistré : il s’applique immédiatement aux fiches des enseignants.');
+    const r = await run(() => api('PUT', '/api/admin/campaign', body), (x) => x.warnings?.length
+      ? `Calendrier enregistré. À vérifier : ${x.warnings.join(' ')}`
+      : 'Calendrier enregistré : il s’applique immédiatement aux fiches des enseignants.');
     if (r) {
       setDirty(false);
       reloadCampaign();
@@ -96,7 +98,7 @@ export default function AdminCalendar() {
         </Field>
         <Field label="Les SAÉ commencent à partir de" hint="Contrôle affiché aux enseignants (avertissement)">
           <Select value={form.saeFromWeek} onChange={(v) => set({ saeFromWeek: v })}
-            options={[{ value: null, label: 'Pas de règle' }, ...form.weeks.filter((w) => w.kind !== 'holiday').map((w) => ({ value: w.week, label: `S${w.week} (${fmt(w.monday)})` }))]} />
+            options={[{ value: null, label: 'Pas de règle' }, ...form.weeks.filter((w) => w.kind !== 'holiday').map((w) => ({ value: w.week, label: `Sem. ${w.week} (${fmt(w.monday)})` }))]} />
         </Field>
       </Card>
 
@@ -152,22 +154,22 @@ export default function AdminCalendar() {
           {Object.entries(WEEK_KINDS).map(([k, l]) => counts[k] > 0 && <span key={k}><strong>{counts[k]}</strong> {l.replace(' (non sélectionnable)', '').toLowerCase()}</span>)}
         </p>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[560px] text-sm">
-            <thead className="text-left text-xs text-slate-500 uppercase">
+          <table className="block w-full text-sm sm:table">
+            <thead className="hidden text-left text-xs text-slate-500 uppercase sm:table-header-group">
               <tr><th className="py-2 pr-3 font-medium">Semaine</th><th className="py-2 pr-3 font-medium">Du lundi</th><th className="py-2 pr-3 font-medium">Nature</th><th className="py-2 font-medium">Libellé (facultatif)</th></tr>
             </thead>
-            <tbody>
+            <tbody className="block space-y-1.5 sm:table-row-group sm:space-y-0">
               {form.weeks.map((w, i) => (
-                <tr key={`${w.year}-${w.week}`} className={KIND_STYLE[w.kind]}>
-                  <td className="py-1 pr-3 pl-2 font-medium">S{w.week} <span className="text-xs font-normal text-slate-400">{w.year}</span></td>
-                  <td className="py-1 pr-3 text-slate-600">{fmt(w.monday)}</td>
-                  <td className="py-1 pr-3">
+                <tr key={`${w.year}-${w.week}`} className={`grid grid-cols-2 gap-1.5 rounded-lg p-2 sm:table-row sm:p-0 ${KIND_STYLE[w.kind]}`}>
+                  <td className="font-medium sm:py-1 sm:pr-3 sm:pl-2">Sem. {w.week} <span className="text-xs font-normal text-slate-400">{w.year}</span></td>
+                  <td className="text-right text-slate-600 sm:py-1 sm:pr-3 sm:text-left">{fmt(w.monday)}</td>
+                  <td className="col-span-2 sm:py-1 sm:pr-3">
                     <select aria-label={`Nature de la semaine ${w.week}`} className="w-full rounded-md border-0 bg-white py-1 pl-2 text-sm ring-1 ring-inset ring-slate-300"
                       value={w.kind} onChange={(e) => setWeek(i, { kind: e.target.value })}>
                       {Object.entries(WEEK_KINDS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
                     </select>
                   </td>
-                  <td className="py-1 pr-2">
+                  <td className="col-span-2 sm:py-1 sm:pr-2">
                     <input aria-label={`Libellé de la semaine ${w.week}`} className="w-full rounded-md border-0 bg-white px-2 py-1 text-sm ring-1 ring-inset ring-slate-300"
                       value={w.label || ''} maxLength={60} placeholder="Ex. Toussaint, contrôles communs…" onChange={(e) => setWeek(i, { label: e.target.value })} />
                   </td>
@@ -182,12 +184,12 @@ export default function AdminCalendar() {
         <Card className="space-y-3 p-5">
           <h2 className="font-semibold">Jours fériés</h2>
           {form.publicHolidays.map((h, i) => (
-            <div key={i} className="flex items-end gap-2">
+            <div key={i} className="flex flex-wrap items-end gap-2 sm:flex-nowrap">
               <Field label={i === 0 ? 'Date' : undefined}>
                 <input type="date" aria-label="Date du jour férié" className={inputClass(false)} value={h.date}
                   onChange={(e) => set({ publicHolidays: form.publicHolidays.map((x, k) => (k === i ? { ...x, date: e.target.value } : x)) })} />
               </Field>
-              <div className="flex-1">
+              <div className="min-w-40 flex-1">
                 <Field label={i === 0 ? 'Libellé' : undefined}>
                   <input aria-label="Libellé du jour férié" className={inputClass(false)} value={h.label} maxLength={80}
                     onChange={(e) => set({ publicHolidays: form.publicHolidays.map((x, k) => (k === i ? { ...x, label: e.target.value } : x)) })} />

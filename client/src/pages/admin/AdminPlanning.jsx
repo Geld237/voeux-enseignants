@@ -2,10 +2,10 @@
  * Onglet « Emploi du temps » : proposition de placement par niveau, vue semaine, séances à placer,
  * déplacements à la main et export Hyperplanning.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '../../api.js';
 import { Alert, Button, Card, Chip, Segmented, Select } from '../../components/ui.jsx';
-import { Feedback, Loading, PageTitle, Stat, useAction } from './common.jsx';
+import { Feedback, Loading, PageTitle, Stat, useAction, useIsPhone } from './common.jsx';
 
 const TYPE_STYLE = {
   CM: 'bg-[#007aff]/12 text-[#004a99] ring-[#007aff]/30',
@@ -26,6 +26,9 @@ export default function AdminPlanning() {
   const [unplaced, setUnplaced] = useState(null);
   const [warnings, setWarnings] = useState([]);
   const [conflict, setConflict] = useState(null); // { messages, retry }
+  const phone = useIsPhone();
+  const [day, setDay] = useState('MON');
+  const gridRef = useRef(null);
 
   const load = (lvl = level, wk = week) => {
     const q = new URLSearchParams();
@@ -85,7 +88,7 @@ export default function AdminPlanning() {
       </PageTitle>
 
       <div className="flex flex-wrap items-center gap-3">
-        <Segmented name="Niveau" value={data.level} onChange={(l) => { setUnplaced(null); setSelected(null); load(l, null); }}
+        <Segmented name="Niveau" value={data.level} onChange={(l) => { setUnplaced(null); setWarnings([]); setSelected(null); setAdding(null); clear(); load(l, null); }}
           options={data.levels.map((l) => ({ value: l.level, label: `${l.level} · ${l.key}` }))} />
         <Button onClick={generate} disabled={action.busy || !data.assignments}>{data.total ? 'Recalculer la proposition' : 'Générer la proposition'}</Button>
         <Button variant="secondary" disabled={action.busy}
@@ -95,7 +98,7 @@ export default function AdminPlanning() {
           Générer tous les niveaux
         </Button>
         {data.total > 0 && (
-          <Button variant="secondary" size="sm" disabled={action.busy}
+          <Button variant="danger" size="sm" disabled={action.busy}
             onClick={() => window.confirm(`Effacer toutes les séances de ${data.level}, y compris les verrouillées ?`) &&
               run(() => api('POST', '/api/admin/planning/clear', { level: data.level }), 'Emploi du temps du niveau effacé.').then(() => load(data.level, null))}>
             Tout effacer
@@ -112,7 +115,7 @@ export default function AdminPlanning() {
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Enseignements" value={data.assignments} />
-        <Stat label="Créneaux placés" value={data.total} tone="green" />
+        <Stat label="Heures placées" value={fmtH(data.hoursPlaced)} tone="green" />
         <Stat label="Enseignements incomplets" value={data.missing.length} tone={data.missing.length ? 'amber' : 'slate'} />
         <Stat label="Semaines de cours" value={data.weeks.length} />
       </div>
@@ -142,7 +145,7 @@ export default function AdminPlanning() {
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="secondary" disabled={wIdx <= 0} onClick={() => goWeek(data.weeks[wIdx - 1].week)} aria-label="Semaine précédente">‹</Button>
             <Select className="max-w-56" value={String(data.week)} onChange={(v) => goWeek(Number(v))}
-              options={data.weeks.map((w) => ({ value: String(w.week), label: `S${w.week} · ${fmtMonday(w.monday)} (${w.count})` }))} />
+              options={data.weeks.map((w) => ({ value: String(w.week), label: `Sem. ${w.week} · ${fmtMonday(w.monday)} (${w.count})` }))} />
             <Button size="sm" variant="secondary" disabled={wIdx >= data.weeks.length - 1} onClick={() => goWeek(data.weeks[wIdx + 1].week)} aria-label="Semaine suivante">›</Button>
             {(selected || adding) && (
               <span className="rounded-full bg-blue-50 px-3 py-1 text-sm text-blue-900">
@@ -151,19 +154,22 @@ export default function AdminPlanning() {
               </span>
             )}
           </div>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[760px] table-fixed border-separate border-spacing-1 text-xs">
+          {phone && (
+            <Segmented name="Jour" value={day} onChange={setDay} options={data.days.map((d) => ({ value: d.key, label: d.short || d.label.slice(0, 3) }))} />
+          )}
+          <div className="overflow-x-auto" ref={gridRef}>
+            <table className={`w-full table-fixed ${phone ? '' : 'min-w-[760px]'} border-separate border-spacing-1 text-xs`}>
               <thead>
                 <tr>
                   <th className="w-20" />
-                  {data.days.map((d) => <th key={d.key} className="py-1 text-[13px] font-semibold text-slate-600">{d.label}</th>)}
+                  {data.days.filter((d) => !phone || d.key === day).map((d) => <th key={d.key} className="py-1 text-[13px] font-semibold text-slate-600">{d.label}</th>)}
                 </tr>
               </thead>
               <tbody>
                 {data.slots.map((s) => (
                   <tr key={s}>
                     <th className="align-top pt-1.5 text-right font-medium text-slate-500">{s.replace('-', ' ')}</th>
-                    {data.days.map((d) => {
+                    {data.days.filter((d) => !phone || d.key === day).map((d) => {
                       const items = byCell.get(`${d.key}|${s}`) || [];
                       const target = selected || adding;
                       return (
@@ -189,7 +195,7 @@ export default function AdminPlanning() {
               </tbody>
             </table>
           </div>
-          {selected && <SessionPanel s={selected} rooms={data.rooms} onClose={() => setSelected(null)}
+          {selected && <SessionPanel s={selected} rooms={data.rooms} days={data.days} onClose={() => setSelected(null)}
             onChange={(body, label) => send((force) => api('PUT', `/api/admin/planning/sessions/${selected.id}`, { ...body, force }), label).then(() => setSelected(null))}
             onDelete={() => run(() => api('DELETE', `/api/admin/planning/sessions/${selected.id}`), 'Séance supprimée.').then(() => { setSelected(null); load(); })} />}
         </Card>
@@ -198,7 +204,7 @@ export default function AdminPlanning() {
       {data.missing.length > 0 && (
         <Card className="space-y-2 p-4">
           <h3 className="font-semibold">À placer ({data.missing.length})</h3>
-          <p className="text-sm text-slate-600">Séances qui n&apos;ont pas trouvé de créneau. Choisissez « Placer », puis cliquez sur un créneau de la semaine affichée.</p>
+          <p className="text-sm text-slate-600">Heures pas encore placées (pas de créneau trouvé, ou séances supprimées). Choisissez « Placer », puis cliquez sur un créneau de la semaine affichée.</p>
           <ul className="divide-y divide-slate-100 text-sm">
             {data.missing.map((m) => {
               const why = unplaced?.find((u) => u.assignmentId === m.assignmentId)?.reason;
@@ -209,7 +215,7 @@ export default function AdminPlanning() {
                   <span className="text-slate-600">{m.group} · {m.teacher}</span>
                   <span className="text-amber-800">{fmtH(m.planned - m.placed)} à placer sur {fmtH(m.planned)}</span>
                   {why && <span className="w-full text-xs text-slate-500">{why}</span>}
-                  <Button size="sm" variant="secondary" className="ml-auto" onClick={() => { setSelected(null); setAdding(m); }}>Placer</Button>
+                  <Button size="sm" variant="secondary" className="ml-auto" onClick={() => { setSelected(null); setAdding(m); gridRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }}>Placer</Button>
                 </li>
               );
             })}
@@ -222,12 +228,14 @@ export default function AdminPlanning() {
   );
 }
 
-function SessionPanel({ s, rooms, onClose, onChange, onDelete }) {
+function SessionPanel({ s, rooms, days, onClose, onChange, onDelete }) {
+  const dayLabel = days.find((d) => d.key === s.day)?.label || s.day;
+  // Feuille fixée en bas de l'écran : visible sans faire défiler, sur ordinateur comme sur téléphone.
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 p-3 text-sm">
+    <div className="fixed inset-x-0 bottom-0 z-50 flex flex-wrap items-center gap-2 border-t border-slate-200 bg-white/95 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] text-sm shadow-[0_-8px_24px_rgb(0_0_0/0.08)] backdrop-blur md:left-auto md:right-4 md:bottom-4 md:max-w-2xl md:rounded-2xl md:border">
       <div className="min-w-0 grow">
         <div className="font-semibold">{s.code} — {s.title}</div>
-        <div className="text-slate-600">{s.type} · {s.group} · {s.teacher} · {s.slot.replace('-', ' – ')}</div>
+        <div className="text-slate-600">{s.type} · {s.group} · {s.teacher} · {dayLabel} {s.slot.replace('-', ' – ')}</div>
         {s.conflicts.length > 0 && <ul className="mt-1 list-disc pl-5 text-red-800">{s.conflicts.map((m) => <li key={m}>{m}</li>)}</ul>}
       </div>
       <Select className="max-w-44" value={s.room || ''} onChange={(v) => onChange({ room: v || null }, 'Changer de salle quand même')}
@@ -243,10 +251,13 @@ function SessionPanel({ s, rooms, onClose, onChange, onDelete }) {
 function ExportSettings({ level }) {
   const [data, setData] = useState(null);
   const [action, run, clear] = useAction();
+  const [dirty, setDirty] = useState(false);
   useEffect(() => { api('GET', '/api/admin/planning/export-config').then(setData).catch(() => {}); }, []);
   if (!data) return null;
   const cfg = data.config;
-  const set = (patch) => setData((d) => ({ ...d, config: { ...d.config, ...patch } }));
+  const set = (patch) => { setDirty(true); setData((d) => ({ ...d, config: { ...d.config, ...patch } })); };
+  const sepKey = { ';': 'semicolon', ',': 'comma', '\t': 'tab' };
+  const url = (lvl) => `/api/admin/planning/hyperplanning.csv?level=${lvl}&columns=${cfg.columns.join(',')}&sep=${sepKey[cfg.separator]}&perSession=${cfg.perSession ? 1 : 0}`;
   const label = Object.fromEntries(data.columns.map((c) => [c.key, c.label]));
   const move = (i, dir) => {
     const cols = [...cfg.columns];
@@ -287,9 +298,10 @@ function ExportSettings({ level }) {
       <Feedback state={action} onClose={clear} />
       <div className="flex flex-wrap gap-2">
         <Button size="sm" disabled={action.busy || !cfg.columns.length}
-          onClick={() => run(() => api('PUT', '/api/admin/planning/export-config', cfg), 'Format d’export enregistré.')}>Enregistrer le format</Button>
-        <a href={`/api/admin/planning/hyperplanning.csv?level=${level}`} className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Télécharger ({level})</a>
-        <a href="/api/admin/planning/hyperplanning.csv?level=all" className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Télécharger (tous niveaux)</a>
+          onClick={() => run(() => api('PUT', '/api/admin/planning/export-config', cfg), 'Format d’export enregistré.').then((r) => r && setDirty(false))}>Enregistrer le format</Button>
+        {dirty && <span className="self-center text-xs text-amber-800">Format modifié, pas encore enregistré (le téléchargement l&apos;utilise déjà)</span>}
+        <a href={url(level)} className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Télécharger ({level})</a>
+        <a href={url('all')} className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Télécharger (tous niveaux)</a>
       </div>
     </Card>
   );

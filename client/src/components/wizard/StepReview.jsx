@@ -125,18 +125,18 @@ function Progression({ wishes, config }) {
   return (
     <Card className="p-5">
       <h2 className="font-semibold">Progression prévisionnelle (heures par semaine)</h2>
-      <p className="mb-3 text-xs text-slate-600">Estimation : les heures de chaque intervention sont réparties sur les semaines choisies.<span className="sm:hidden"> Faites défiler le graphique vers la gauche pour voir tout le semestre.</span></p>
+      <p className="mb-3 text-xs text-slate-600">Estimation : les heures de chaque intervention sont réparties sur les semaines choisies.<span className="sm:hidden"> Faites glisser le graphique pour voir tout le semestre.</span></p>
       <div className="flex items-end gap-1 overflow-x-auto pb-1">
         {config.weeks.map((w) => {
           const h = load[w.week] || 0;
           const holiday = w.kind === 'holiday';
           return (
-            <div key={w.week} className="flex w-9 shrink-0 flex-col items-center gap-1" title={`S${w.week} : ${fmtH(h)}`}>
+            <div key={w.week} className="flex w-9 shrink-0 flex-col items-center gap-1" title={`Semaine ${w.week} : ${fmtH(h)}`}>
               <span className="text-[10px] text-slate-500">{h ? String(h).replace('.', ',') : ''}</span>
               <div className="flex h-24 w-6 items-end rounded bg-slate-100">
                 {!holiday && <div className="w-full rounded bg-blue-900" style={{ height: `${(h / max) * 100}%` }} />}
               </div>
-              <span className={`text-[10px] ${holiday ? 'text-slate-300' : 'text-slate-600'}`}>S{w.week}</span>
+              <span className={`text-[10px] ${holiday ? 'text-slate-300' : 'text-slate-600'}`}>{w.week}</span>
             </div>
           );
         })}

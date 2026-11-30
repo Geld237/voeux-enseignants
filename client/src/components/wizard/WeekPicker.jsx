@@ -55,7 +55,7 @@ export default function WeekPicker({ config, value, onChange, any, onAnyChange, 
             return (
               <span key={w.week} title={w.label}
                 className="grid h-11 w-11 place-items-center rounded-md bg-[repeating-linear-gradient(45deg,#f1f5f9,#f1f5f9_4px,#e2e8f0_4px,#e2e8f0_8px)] text-[10px] leading-tight text-slate-400">
-                S{w.week}
+                {w.week}
               </span>
             );
           }
@@ -64,7 +64,7 @@ export default function WeekPicker({ config, value, onChange, any, onAnyChange, 
           if (early && !on) {
             return (
               <span key={w.week} title={`Avant le début du semestre (${start.split('-').reverse().join('/')})`}
-                className="grid h-11 w-11 place-items-center rounded-md bg-slate-100 text-[10px] text-slate-400">S{w.week}</span>
+                className="grid h-11 w-11 place-items-center rounded-md bg-slate-100 text-[10px] text-slate-400">{w.week}</span>
             );
           }
           const locked = disabled || (examOnly && w.kind === 'intro');
@@ -74,7 +74,7 @@ export default function WeekPicker({ config, value, onChange, any, onAnyChange, 
               className={`flex h-11 w-11 flex-col items-center justify-center rounded-md text-xs ring-1 transition-colors disabled:cursor-not-allowed ${
                 on ? 'bg-blue-900 font-semibold text-white ring-blue-900' : `bg-white text-slate-700 hover:bg-blue-50 ${KIND_STYLE[w.kind]}`
               } ${any ? 'opacity-40' : ''}`}>
-              <span>S{w.week}</span>
+              <span>{w.week}</span>
               <span className={`text-[10px] ${on ? 'text-blue-100' : 'text-slate-400'}`}>{day(w.monday)}</span>
             </button>
           );
@@ -97,7 +97,7 @@ export default function WeekPicker({ config, value, onChange, any, onAnyChange, 
           </label>
         )}
         <span className="text-slate-500">
-          {any ? 'L’équipe programme choisira les semaines.' : value?.length ? `${value.length} sem. : ${formatWeeks(value, config)}` : 'Aucune semaine choisie'}
+          {any ? 'L’équipe programme choisira les semaines.' : value?.length ? `${value.length} semaine${value.length > 1 ? "s" : ""} : ${formatWeeks(value, config)}` : 'Aucune semaine choisie'}
         </span>
       </div>
     </div>

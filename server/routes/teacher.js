@@ -6,6 +6,7 @@
  *   POST /api/teacher/submit    validation finale côté serveur + e-mail de confirmation
  */
 import { Router } from 'express';
+import { db } from '../db/connection.js';
 import { requireTeacher } from '../middleware/requireTeacher.js';
 import { profileSchema, draftSchema, validateSubmission } from '../../shared/schemas.js';
 import * as R from '../lib/responses.js';
@@ -62,6 +63,11 @@ router.put('/draft', (req, res) => {
   }
   // Enseignements supprimés entre-temps du catalogue : ignorés plutôt que bloquants.
   const updatedAt = R.saveDraft(teacher.id, campaign.id, R.sanitizeDraft(parsed.data, campaign.id), campaign.config);
+  // Correction par l'équipe programme d'une fiche déjà reçue : elle reste « reçue ».
+  if (asAdmin && current.state === 'submitted') {
+    db.prepare("UPDATE responses SET state = 'submitted' WHERE teacher_id = ? AND campaign_id = ?").run(teacher.id, campaign.id);
+    return res.json({ ok: true, state: 'submitted', updatedAt });
+  }
   res.json({ ok: true, state: 'draft', updatedAt });
 });
 
@@ -84,8 +90,8 @@ router.post('/submit', async (req, res) => {
     campaign: { label: campaign.label, closes_at: campaign.closesAt },
     summary: R.summarize(response.draft, courses, campaign.config),
   });
-  await sendMail({ teacherId: teacher.id, kind: 'confirmation', to: teacher.contactEmail || teacher.email, ...mail });
-  res.json({ ok: true, state: 'submitted', submittedAt, warnings });
+  const mailed = await sendMail({ teacherId: teacher.id, kind: 'confirmation', to: teacher.contactEmail || teacher.email, ...mail });
+  res.json({ ok: true, state: 'submitted', submittedAt, warnings, mailed: mailed === 'sent' });
 });
 
 return router;

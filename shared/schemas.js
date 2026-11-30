@@ -202,10 +202,10 @@ export const formatWeeks = (weeks, config) => {
       prev = w;
       continue;
     }
-    parts.push(start === prev ? `S${start}` : `S${start}–S${prev}`);
+    parts.push(start === prev ? `${start}` : `${start}–${prev}`);
     start = prev = w;
   }
-  return parts.join(', ');
+  return `sem. ${parts.join(', ')}`;
 };
 
 /**
@@ -319,7 +319,11 @@ export function validateSubmission(data, { config, courses, profile }) {
   /* Vœux */
   const wishes = data.wishes || [];
   const byId = new Map(courses.map((c) => [c.id, c]));
-  if (!wishes.length) err('wishes', 'wishes', 'Ajoutez au moins un enseignement.');
+  if (!wishes.length) {
+    // Catalogue vide (semestres pas encore préparés) : l'enseignant ne doit pas rester bloqué.
+    if (courses?.length) err('wishes', 'wishes', 'Ajoutez au moins un enseignement.');
+    else warn('wishes', 'wishes', 'Aucune ressource n’est encore proposée : vous pourrez compléter vos vœux plus tard.');
+  }
   const seen = new Set();
 
   for (const w of wishes) {

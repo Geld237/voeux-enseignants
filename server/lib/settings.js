@@ -5,7 +5,9 @@
  */
 import crypto from 'node:crypto';
 import os from 'node:os';
-import { db } from '../db/connection.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { db, projectRoot } from '../db/connection.js';
 
 const ENV = {
   appUrl: 'APP_URL',
@@ -47,6 +49,11 @@ export function appUrl() {
   if (isDesktop()) {
     const ip = lanAddresses()[0];
     return `http://${ip || 'localhost'}:${process.env.PORT || 4310}`;
+  }
+  // Version web : si l'interface est construite (client/dist), le serveur la sert lui-même sur son port ;
+  // sinon on est en développement et l'interface tourne sur Vite (5173).
+  if (fs.existsSync(path.join(projectRoot, 'client', 'dist', 'index.html'))) {
+    return `http://${lanAddresses()[0] || 'localhost'}:${process.env.PORT || 3001}`;
   }
   return 'http://localhost:5173';
 }

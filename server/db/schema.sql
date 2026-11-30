@@ -125,7 +125,7 @@ CREATE TABLE IF NOT EXISTS email_log (
   kind         TEXT NOT NULL,
   recipient    TEXT NOT NULL,
   subject      TEXT NOT NULL,
-  status       TEXT NOT NULL CHECK (status IN ('sent','failed')),
+  status       TEXT NOT NULL CHECK (status IN ('sent','queued','failed')),
   error        TEXT,
   sent_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );

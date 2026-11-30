@@ -30,13 +30,12 @@ export default function StepWishes({ draft, update, config, courses, rooms, read
     });
 
   const q = query.trim().toLowerCase();
-  const catalog = courses.filter(
-    (c) =>
-      !selected.has(c.id) &&
+  const matches = (c) =>
       (semester === 'all' || c.semester === semester) &&
       (parcours === 'all' || (parcours === 'common' ? !c.parcours : c.parcours === parcours)) &&
-      (!q || `${c.code} ${c.apogee || ''} ${c.title}`.toLowerCase().includes(q))
-  );
+      (!q || `${c.code} ${c.apogee || ''} ${c.title}`.toLowerCase().includes(q));
+  const catalog = courses.filter((c) => !selected.has(c.id) && matches(c));
+  const alreadyChosen = !catalog.length && courses.some((c) => selected.has(c.id) && matches(c));
 
   return (
     <div className="space-y-5">
@@ -83,7 +82,7 @@ export default function StepWishes({ draft, update, config, courses, rooms, read
             ))}
           </div>
           <Card className="max-h-[28rem] divide-y divide-slate-100 overflow-y-auto">
-            {catalog.length === 0 && <p className="p-4 text-sm text-slate-500">Aucune ressource ne correspond.</p>}
+            {catalog.length === 0 && <p className="p-4 text-sm text-slate-500">{courses.length === 0 ? 'Aucune ressource n’est encore proposée pour ce semestre : passez à l’étape suivante, l’équipe programme vous recontactera.' : alreadyChosen ? 'Déjà dans vos vœux.' : 'Aucune ressource ne correspond.'}</p>}
             {catalog.map((c) => (
               <div key={c.id} className="flex items-center gap-3 px-4 py-3">
                 <div className="min-w-0 flex-1">
