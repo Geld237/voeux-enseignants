@@ -163,3 +163,11 @@ client/src/
 
 Le dépôt ne contient aucune donnée réelle : enseignants et réponses de démonstration sont fictifs.
 Les fiches Excel reçues, la base (`data/`) et le fichier `.env` sont exclus par `.gitignore`.
+
+
+## Sauvegarde sur Google Drive
+
+Réglages › **Sauvegarde (Google Drive)** : choisissez un dossier synchronisé par « Google Drive pour ordinateur »
+(par ex. `Mon Drive/VO-Auto`). Le logiciel y dépose une copie complète de la base à l'ouverture, toutes les 2 heures,
+à la fermeture et sur demande (30 copies gardées). « Restaurer une sauvegarde » remplace les données et redémarre le logiciel
+(une copie de sécurité locale est faite juste avant). Ces fichiers contiennent des données personnelles : dossier privé uniquement.

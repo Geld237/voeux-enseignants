@@ -28,11 +28,12 @@ import { WEEK_KINDS } from '../../shared/calendar.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { projectRoot } from '../db/connection.js';
+import { projectRoot, dbPath } from '../db/connection.js';
 import { issueToken, tokenTtlDays } from '../lib/tokens.js';
 import { sendTestEmail } from '../lib/mailer.js';
 import { buildFicheWorkbook, parseFicheWorkbook, norm as normText } from '../lib/excelFiche.js';
 import * as P from '../lib/planner.js';
+import * as B from '../lib/backup.js';
 import {
   appUrl, getSetting, setSetting, lanAddresses, isDesktop, mailConfigured, passwordSource, checkPassword, hashPassword, demoMode,
 } from '../lib/settings.js';
@@ -1037,6 +1038,9 @@ function settingsView() {
     passwordSource: passwordSource(),
     outboxCount: db.prepare('SELECT COUNT(*) n FROM dev_outbox').get().n,
     tokenTtlDays: tokenTtlDays(),
+    backupDir: B.backupDir(),
+    backupLast: B.lastBackup(),
+    backups: isDesktop() ? B.listBackups().slice(0, 10) : [],
   };
 }
 
@@ -1061,6 +1065,35 @@ router.put('/settings', (req, res) => {
   }
   for (const [k, v] of Object.entries(d)) if (v !== undefined) setSetting(k, k === 'appUrl' ? v.replace(/\/$/, '') : v);
   res.json(settingsView());
+});
+
+/* ---------- sauvegarde (logiciel de bureau seulement : on écrit sur le disque de ce poste) ---------- */
+
+router.put('/settings/backup', (req, res) => {
+  if (!isDesktop()) return res.status(403).json({ error: 'forbidden', message: 'Disponible dans le logiciel de bureau.' });
+  const dir = String(req.body?.dir || '').trim();
+  if (dir) {
+    const bad = B.checkDir(dir);
+    if (bad) return res.status(422).json({ error: 'invalid', message: bad });
+  }
+  setSetting('backupDir', dir);
+  const r = dir ? B.backupNow('premier enregistrement') : { ok: true };
+  if (!r.ok) return res.status(422).json({ error: 'invalid', message: r.error });
+  res.json(settingsView());
+});
+router.post('/settings/backup/now', (_req, res) => {
+  if (!isDesktop()) return res.status(403).json({ error: 'forbidden', message: 'Disponible dans le logiciel de bureau.' });
+  const r = B.backupNow('manuelle');
+  if (!r.ok) return res.status(422).json({ error: 'invalid', message: r.error });
+  res.json(settingsView());
+});
+/** Restauration : programmée pour le prochain démarrage (le logiciel redémarre aussitôt). */
+router.post('/settings/backup/restore', (req, res) => {
+  if (!isDesktop()) return res.status(403).json({ error: 'forbidden', message: 'Disponible dans le logiciel de bureau.' });
+  const name = String(req.body?.name || '');
+  if (!B.listBackups().some((b) => b.name === name)) return res.status(404).json({ error: 'not_found', message: 'Sauvegarde introuvable.' });
+  fs.writeFileSync(`${dbPath}.restaurer`, path.join(B.backupDir(), name));
+  res.json({ ok: true });
 });
 
 router.post('/settings/test-email', async (req, res) => {

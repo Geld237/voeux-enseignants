@@ -76,6 +76,24 @@ function backupDatabase(dbFile) {
   for (const f of files.slice(0, Math.max(0, files.length - 10))) fs.rmSync(path.join(dir, f), { force: true });
 }
 
+/**
+ * Restauration demandée depuis Réglages : la sauvegarde choisie remplace la base avant le démarrage du serveur.
+ * La base actuelle a déjà été copiée juste avant (backupDatabase), on peut donc revenir en arrière.
+ */
+function restorePending(dbFile) {
+  const marker = `${dbFile}.restaurer`;
+  if (!fs.existsSync(marker)) return;
+  const src = fs.readFileSync(marker, 'utf8').trim();
+  fs.rmSync(marker, { force: true });
+  try {
+    if (!fs.existsSync(src)) throw new Error('fichier introuvable');
+    for (const ext of ['-wal', '-shm']) fs.rmSync(dbFile + ext, { force: true });
+    fs.copyFileSync(src, dbFile);
+  } catch (e) {
+    dialog.showErrorBox('Restauration impossible', `${src}\n${e.message}`);
+  }
+}
+
 /** Même origine que le serveur local (comparaison stricte, pas de simple préfixe). */
 const isAppUrl = (url) => {
   try {
@@ -93,18 +111,22 @@ const openExternalSafe = (url) => {
   }
 };
 
+let serverModule = null;
+
 async function boot() {
   const dataDir = app.getPath('userData');
   const dbFile = path.join(dataDir, 'voeux.db');
   fs.mkdirSync(dataDir, { recursive: true });
   backupDatabase(dbFile);
+  restorePending(dbFile);
 
   const port = await freePort(PREFERRED_PORT);
   process.env.APP_MODE = 'desktop';
   process.env.DB_PATH = dbFile;
   process.env.PORT = String(port);
 
-  const { startServer } = await import(pathToFileURL(path.join(__dirname, '..', 'server', 'index.js')).href);
+  serverModule = await import(pathToFileURL(path.join(__dirname, '..', 'server', 'index.js')).href);
+  const { startServer } = serverModule;
   await startServer({ port, host: '0.0.0.0' });
   serverUrl = `http://127.0.0.1:${port}`;
 
@@ -242,5 +264,22 @@ ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process
 ipcMain.handle('update:install', () => autoUpdater?.quitAndInstall());
 ipcMain.handle('update:check', () => checkUpdates(true));
 ipcMain.handle('update:download-page', () => shell.openExternal(RELEASES_URL));
+ipcMain.handle('backup:choose-folder', async () => {
+  const r = await dialog.showOpenDialog({ title: 'Dossier de sauvegarde (par ex. votre dossier Google Drive)', properties: ['openDirectory', 'createDirectory'] });
+  return r.canceled ? null : r.filePaths[0];
+});
+ipcMain.handle('backup:open-folder', (_e, dir) => (typeof dir === 'string' && path.isAbsolute(dir) ? shell.openPath(dir) : null));
+ipcMain.handle('app:relaunch', () => { app.relaunch(); app.exit(0); });
 
 app.on('window-all-closed', () => app.quit());
+// Dernière sauvegarde dans le dossier choisi (Google Drive…) à la fermeture.
+let finalBackupDone = false;
+app.on('before-quit', () => {
+  if (finalBackupDone || !serverModule) return;
+  finalBackupDone = true;
+  try {
+    if (serverModule.backupDir()) serverModule.backupNow('fermeture'); // synchrone : terminée avant la fermeture
+  } catch (e) {
+    console.error('Sauvegarde à la fermeture impossible :', e.message);
+  }
+});

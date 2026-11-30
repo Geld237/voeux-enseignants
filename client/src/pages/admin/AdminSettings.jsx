@@ -18,6 +18,7 @@ export default function AdminSettings() {
       <PageTitle title="Réglages" />
       <Feedback state={action} onClose={clear} />
       <AccessSection s={s} run={run} onSaved={saved} />
+      {s.desktop && <BackupSection s={s} run={run} onSaved={saved} />}
       <MailSection s={s} run={run} onSaved={saved} />
       <OutboxSection count={s.outboxCount} />
       <PasswordSection s={s} run={run} onSaved={saved} />
@@ -74,6 +75,56 @@ function AccessSection({ s, run, onSaved }) {
       <Button onClick={() => run(() => api('PUT', '/api/admin/settings', { appUrl: url.trim() === s.appUrl && !s.appUrlSaved ? '' : url.trim(), tokenTtlDays: ttl }), 'Réglages d\u2019accès enregistrés.').then(onSaved)}>
         Enregistrer
       </Button>
+    </Section>
+  );
+}
+
+function BackupSection({ s, run, onSaved }) {
+  const [dir, setDir] = useState(s.backupDir);
+  useEffect(() => setDir(s.backupDir), [s.backupDir]);
+  const desktop = typeof window !== 'undefined' ? window.desktop : null;
+  const last = s.backupLast;
+  const choose = async () => {
+    const d = await desktop?.chooseFolder?.();
+    if (d) setDir(d);
+  };
+  const restore = (name) => {
+    if (!window.confirm(`Restaurer la sauvegarde « ${name} » ?\n\nLe logiciel va redémarrer et toutes les données actuelles seront remplacées par celles de cette sauvegarde. (Une copie de sécurité des données actuelles est faite juste avant.)`)) return;
+    run(() => api('POST', '/api/admin/settings/backup/restore', { name }), 'Restauration programmée : redémarrage…').then((r) => r && desktop?.relaunch?.());
+  };
+  return (
+    <Section title="Sauvegarde (Google Drive)"
+      footer="Choisissez un dossier synchronisé par « Google Drive pour ordinateur » (par exemple Mon Drive › VO-Auto). Le logiciel y dépose une copie complète des données à l’ouverture, toutes les 2 heures et à la fermeture ; les 30 dernières sont gardées. Sur un autre ordinateur, installez le logiciel, choisissez le même dossier puis « Restaurer ».">
+      <Field label="Dossier de sauvegarde" hint="Exemples : G:\Mon Drive\VO-Auto (Windows) · ~/Library/CloudStorage/GoogleDrive-…/Mon Drive/VO-Auto (Mac)">
+        <div className="flex flex-wrap gap-2">
+          <input className={`${inputClass(false)} min-w-0 flex-1`} value={dir} onChange={(e) => setDir(e.target.value)} placeholder="Aucun dossier : pas de sauvegarde externe" />
+          {desktop?.chooseFolder && <Button variant="secondary" onClick={choose}>Choisir…</Button>}
+        </div>
+      </Field>
+      <div className="flex flex-wrap gap-2">
+        <Button disabled={dir === s.backupDir} onClick={() => run(() => api('PUT', '/api/admin/settings/backup', { dir }), dir ? 'Dossier enregistré, première sauvegarde faite.' : 'Sauvegarde externe désactivée.').then(onSaved)}>Enregistrer</Button>
+        {s.backupDir && <Button variant="secondary" onClick={() => run(() => api('POST', '/api/admin/settings/backup/now'), 'Sauvegarde faite.').then(onSaved)}>Sauvegarder maintenant</Button>}
+        {s.backupDir && desktop?.openFolder && <Button variant="ghost" onClick={() => desktop.openFolder(s.backupDir)}>Ouvrir le dossier</Button>}
+      </div>
+      {last && (
+        <p className={`text-sm ${last.ok ? 'text-emerald-700' : 'text-red-700'}`}>
+          {last.ok ? `✓ Dernière sauvegarde le ${formatDate(last.at, true)} (${last.reason})` : `Dernière tentative le ${formatDate(last.at, true)} : ${last.error}`}
+        </p>
+      )}
+      {s.backups.length > 0 && (
+        <details className="text-sm">
+          <summary className="cursor-pointer font-medium text-blue-900">Restaurer une sauvegarde ({s.backups.length} récentes)</summary>
+          <ul className="mt-2 divide-y divide-slate-100">
+            {s.backups.map((b) => (
+              <li key={b.name} className="flex items-center gap-2 py-1.5">
+                <span className="grow truncate">{b.name.replace('voeux-sauvegarde-', '').replace('.db', '').replace('_', ' à ')}</span>
+                <span className="text-xs text-slate-500">{Math.round(b.size / 1024)} Ko</span>
+                <Button size="sm" variant="ghost" onClick={() => restore(b.name)}>Restaurer</Button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </Section>
   );
 }
