@@ -31,7 +31,7 @@ import path from 'node:path';
 import { projectRoot } from '../db/connection.js';
 import { issueToken, tokenTtlDays } from '../lib/tokens.js';
 import { sendTestEmail } from '../lib/mailer.js';
-import { buildFicheWorkbook, parseFicheWorkbook } from '../lib/excelFiche.js';
+import { buildFicheWorkbook, parseFicheWorkbook, norm as normText } from '../lib/excelFiche.js';
 import * as P from '../lib/planner.js';
 import {
   appUrl, getSetting, setSetting, lanAddresses, isDesktop, mailConfigured, passwordSource, checkPassword, hashPassword, demoMode,
@@ -283,14 +283,21 @@ router.post('/excel/import', async (req, res) => {
     return res.status(422).json({ error: 'invalid', message: e.message });
   }
   const { teacher: tx, teacherIdHint, draft, issues, validation } = parsed;
-  // Qui est l'enseignant ? choix explicite > e-mail > fiche pré-remplie > nom
+  // Qui est l'enseignant ? choix explicite > e-mail > fiche pré-remplie (si le nom concorde) > nom
+  const all = db.prepare('SELECT * FROM teachers').all();
+  const sameName = (x) => tx.lastName && normText(x.last_name) === normText(tx.lastName) && (!tx.firstName || normText(x.first_name) === normText(tx.firstName));
   let t = null;
-  if (req.body?.teacherId) t = db.prepare('SELECT * FROM teachers WHERE id = ?').get(Number(req.body.teacherId));
-  if (!t && tx.email) t = db.prepare('SELECT * FROM teachers WHERE lower(email) = ? OR lower(contact_email) = ?').get(tx.email, tx.email);
-  if (!t && teacherIdHint) t = db.prepare('SELECT * FROM teachers WHERE id = ?').get(teacherIdHint);
+  if (req.body?.teacherId) t = all.find((x) => x.id === Number(req.body.teacherId)) || null;
+  if (!t && tx.email) t = all.find((x) => x.email?.toLowerCase() === tx.email || x.contact_email?.toLowerCase() === tx.email) || null;
+  if (!t && teacherIdHint) {
+    const h = all.find((x) => x.id === teacherIdHint);
+    if (h && (!tx.lastName || sameName(h))) t = h;
+    else if (h) issues.push(`Fiche préparée pour ${h.last_name} ${h.first_name}, mais remplie au nom de ${tx.lastName} ${tx.firstName} : choisissez l’enseignant.`);
+  }
   if (!t && tx.lastName) {
-    const same = db.prepare('SELECT * FROM teachers WHERE lower(last_name) = lower(?) AND (? = \'\' OR lower(first_name) = lower(?))').all(tx.lastName, tx.firstName, tx.firstName);
+    const same = all.filter(sameName);
     if (same.length === 1) [t] = same;
+    else if (same.length > 1) issues.push(`Plusieurs enseignants s’appellent ${tx.lastName} : choisissez le bon.`);
   }
   const current = t ? R.getResponse(t.id, c.id) : null;
   const summary = {
@@ -306,10 +313,21 @@ router.post('/excel/import', async (req, res) => {
     saved: false,
   };
   if (!req.body?.confirm || !t) return res.json(summary);
-  db.transaction(() => {
-    db.prepare('UPDATE teachers SET contact_email = COALESCE(NULLIF(?, \'\'), contact_email), phone = COALESCE(NULLIF(?, \'\'), phone), updated_at = ? WHERE id = ?').run(tx.email, tx.phone, nowIso(), t.id);
-  })();
+  // E-mail de contact : seulement s'il est valide et n'appartient pas à un autre enseignant.
+  const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(tx.email) && !all.some((x) => x.id !== t.id && (x.email?.toLowerCase() === tx.email || x.contact_email?.toLowerCase() === tx.email));
+  db.prepare('UPDATE teachers SET contact_email = COALESCE(?, contact_email), phone = COALESCE(NULLIF(?, \'\'), phone), updated_at = ? WHERE id = ?').run(emailOk ? tx.email : null, tx.phone.slice(0, 30), nowIso(), t.id);
+  // Champs absents du modèle Excel : repris de la fiche existante.
+  const before = current?.draft?.wishes || [];
+  for (const w of draft.wishes) {
+    const old = before.find((x) => x.courseId === w.courseId);
+    if (!old) continue;
+    w.preferredRooms = old.preferredRooms || [];
+    w.afterCourseId = old.afterCourseId ?? null;
+    w.extraHoursReason = old.extraHoursReason || '';
+    if (!w.roomNote) w.roomNote = old.roomNote || '';
+  }
   R.saveDraft(t.id, c.id, draft, c.config);
+  db.prepare('UPDATE responses SET submitted_at = NULL WHERE teacher_id = ? AND campaign_id = ?').run(t.id, c.id);
   res.json({ ...summary, saved: true, teachers: teacherRows(c) });
 });
 
@@ -329,12 +347,16 @@ router.get('/planning', (req, res) => {
   const week = Number(req.query.week) || weeks.find((w) => perWeek[w.week])?.week || weeks[0]?.week || null;
   const sessions = all.filter((p) => p.week === week).map((p) => ({
     id: p.id, week: p.week, day: p.day, slot: p.slot, room: p.room, locked: Boolean(p.locked), ...P.describe(ctx, byId.get(p.assignment_id)),
+    conflicts: P.conflictsFor(ctx, p.id, byId.get(p.assignment_id), p.week, p.day, p.slot, p.room),
   }));
+  // Séances rangées sur une semaine qui n'est plus une semaine de cours du niveau (calendrier modifié)
+  const weekSet = new Set(weeks.map((w) => w.week));
+  const outside = all.filter((p) => !weekSet.has(p.week)).length;
   res.json({
     levels: ctx.levels, level: level.level, semester: level.key, start: level.start,
     weeks: weeks.map((w) => ({ week: w.week, monday: w.monday, count: perWeek[w.week] || 0 })),
     week, days: ctx.cfg.days, slots: ctx.cfg.slots, rooms: ctx.rooms.map((r) => r.name),
-    sessions, total: all.length, missing: P.coverage(ctx, level.level),
+    sessions, total: all.length, outside, missing: P.coverage(ctx, level.level),
     assignments: ctx.assignments.filter((a) => levelIds.has(a.id)).length,
   });
 });
@@ -346,13 +368,15 @@ router.post('/planning/generate', (req, res) => {
     if (level !== 'all') return res.json(P.generate(c.id, level));
     // Tous les niveaux d'un coup : chacun tient compte de ce qui est déjà placé pour les autres
     // (enseignants communs, salles). Les niveaux sont vidés d'abord pour repartir à égalité.
-    const out = { placed: 0, unplaced: [], byLevel: {} };
+    const out = { placed: 0, placedHours: 0, unplaced: [], warnings: [], byLevel: {} };
     const ctx = P.loadContext(c.id);
     db.prepare('DELETE FROM placements WHERE campaign_id = ? AND locked = 0').run(c.id);
     for (const l of ctx.levels) {
       const r = P.generate(c.id, l.level);
       out.placed += r.placed;
       out.unplaced.push(...r.unplaced);
+      out.warnings.push(...r.warnings);
+      out.placedHours += r.placedHours;
       out.byLevel[l.level] = { placed: r.placed, unplaced: r.unplaced.length };
     }
     res.json(out);
@@ -361,13 +385,26 @@ router.post('/planning/generate', (req, res) => {
   }
 });
 
+/** Vérifie semaine, jour, créneau et salle d'une séance saisie à la main. Renvoie un message d'erreur ou null. */
+function checkSlot(ctx, a, { week, day, slot, room }) {
+  const course = ctx.courses.get(a.courseId);
+  const level = ctx.levels.find((l) => l.key === course?.semester);
+  if (!level) return 'Cette ressource n’appartient pas à un semestre actif.';
+  if (!Number.isInteger(week) || !P.levelWeeks(ctx.cfg, level).some((w) => w.week === week)) return `La semaine doit être une semaine de cours de ${level.level}.`;
+  if (!ctx.cfg.days.some((d) => d.key === day) || !ctx.cfg.slots.includes(slot)) return 'Créneau invalide.';
+  if (room && !ctx.rooms.some((r) => r.name === room)) return `La salle ${room} n’existe pas (onglet Salles).`;
+  return null;
+}
+
 /** Ajoute une séance à la main pour une affectation incomplète. */
 router.post('/planning/sessions', (req, res) => {
   const c = campaignOf();
   const { assignmentId, week, day, slot, room = null, force = false } = req.body || {};
   const ctx = P.loadContext(c.id);
   const a = ctx.assignments.find((x) => x.id === Number(assignmentId));
-  if (!a || !ctx.cfg.slots.includes(slot) || !ctx.cfg.days.some((d) => d.key === day)) return res.status(422).json({ error: 'invalid', message: 'Séance invalide.' });
+  if (!a) return res.status(404).json({ error: 'not_found', message: 'Enseignement introuvable.' });
+  const bad = checkSlot(ctx, a, { week: Number(week), day, slot, room });
+  if (bad) return res.status(422).json({ error: 'invalid', message: bad });
   const conflicts = P.conflictsFor(ctx, 0, a, Number(week), day, slot, room);
   if (conflicts.length && !force) return res.status(409).json({ error: 'conflict', conflicts });
   db.prepare('INSERT INTO placements (campaign_id, assignment_id, week, day, slot, room, locked) VALUES (?, ?, ?, ?, ?, ?, 1)').run(c.id, a.id, Number(week), day, slot, room || null);
@@ -385,7 +422,8 @@ router.put('/planning/sessions/:id', (req, res) => {
   const a = ctx.assignments.find((x) => x.id === p.assignment_id);
   const moved = next.week !== p.week || next.day !== p.day || next.slot !== p.slot || next.room !== p.room;
   if (moved) {
-    if (!ctx.cfg.slots.includes(next.slot) || !ctx.cfg.days.some((d) => d.key === next.day)) return res.status(422).json({ error: 'invalid', message: 'Créneau invalide.' });
+    const bad = checkSlot(ctx, a, next);
+    if (bad) return res.status(422).json({ error: 'invalid', message: bad });
     const conflicts = P.conflictsFor(ctx, p.id, a, next.week, next.day, next.slot, next.room);
     if (conflicts.length && !b.force) return res.status(409).json({ error: 'conflict', conflicts });
   }
@@ -428,6 +466,7 @@ router.put('/planning/export-config', (req, res) => {
     perSession: z.boolean(),
   }), req.body, res);
   if (!cfg) return;
+  cfg.columns = [...new Set(cfg.columns)];
   setSetting('hpExport', JSON.stringify(cfg));
   res.json({ config: cfg });
 });
@@ -435,6 +474,7 @@ router.get('/planning/hyperplanning.csv', (req, res) => {
   const c = campaignOf();
   const cfg = hpConfig();
   const level = String(req.query.level || 'all');
+  if (level !== 'all' && !P.loadContext(c.id).levels.some((l) => l.level === level)) return res.status(422).json({ error: 'invalid', message: 'Niveau inconnu.' });
   const rows = P.exportRows(c.id, level, { perSession: cfg.perSession });
   const cols = cfg.columns.map((k) => P.HP_COLUMNS[k]);
   const sep = cfg.separator;
@@ -618,6 +658,10 @@ router.put('/assignments', (req, res) => {
   const groupName = a.type === 'CM' ? '' : a.groupName;
   if (!db.prepare('SELECT 1 FROM courses WHERE id = ? AND campaign_id = ?').get(a.courseId, c.id)) return res.status(404).json({ error: 'not_found', message: 'Ressource introuvable.' });
   if (a.teacherId !== null && !db.prepare('SELECT 1 FROM teachers WHERE id = ?').get(a.teacherId)) return res.status(404).json({ error: 'not_found', message: 'Enseignant introuvable.' });
+  const prev = db.prepare('SELECT id, teacher_id FROM assignments WHERE course_id = ? AND type = ? AND group_name = ? AND campaign_id = ?').get(a.courseId, a.type, groupName, c.id);
+  // Nouvel enseignant : ses séances non verrouillées sont retirées de l'emploi du temps (à régénérer) ;
+  // les verrouillées restent et apparaissent en conflit si besoin.
+  if (prev && a.teacherId !== null && prev.teacher_id !== a.teacherId) db.prepare('DELETE FROM placements WHERE assignment_id = ? AND locked = 0').run(prev.id);
   if (a.teacherId === null) {
     db.prepare('DELETE FROM assignments WHERE course_id = ? AND type = ? AND group_name = ? AND campaign_id = ?').run(a.courseId, a.type, groupName, c.id);
   } else {
@@ -816,10 +860,15 @@ router.put('/rooms/:id', (req, res) => {
   const c = campaignOf();
   const r = parse(roomSchema, req.body, res);
   if (!r) return;
+  const old = db.prepare('SELECT name FROM rooms WHERE id = ? AND campaign_id = ?').get(Number(req.params.id), c.id);
   try {
-    db.prepare('UPDATE rooms SET name = ?, kind = ?, capacity = ?, features = ?, busy = ?, note = ? WHERE id = ? AND campaign_id = ?').run(
-      ...roomArgs(r), Number(req.params.id), c.id
-    );
+    db.transaction(() => {
+      db.prepare('UPDATE rooms SET name = ?, kind = ?, capacity = ?, features = ?, busy = ?, note = ? WHERE id = ? AND campaign_id = ?').run(
+        ...roomArgs(r), Number(req.params.id), c.id
+      );
+      // Les séances déjà placées suivent le nouveau nom de la salle.
+      if (old && old.name !== r.name) db.prepare('UPDATE placements SET room = ? WHERE campaign_id = ? AND room = ?').run(r.name, c.id, old.name);
+    })();
   } catch (e) {
     if (isUnique(e)) return conflict(res, `La salle ${r.name} existe déjà.`);
     throw e;
@@ -829,7 +878,11 @@ router.put('/rooms/:id', (req, res) => {
 
 router.delete('/rooms/:id', (req, res) => {
   const c = campaignOf();
-  db.prepare('DELETE FROM rooms WHERE id = ? AND campaign_id = ?').run(Number(req.params.id), c.id);
+  const old = db.prepare('SELECT name FROM rooms WHERE id = ? AND campaign_id = ?').get(Number(req.params.id), c.id);
+  db.transaction(() => {
+    db.prepare('DELETE FROM rooms WHERE id = ? AND campaign_id = ?').run(Number(req.params.id), c.id);
+    if (old) db.prepare('UPDATE placements SET room = NULL WHERE campaign_id = ? AND room = ?').run(c.id, old.name);
+  })();
   res.json({ rooms: R.getRooms(c.id) });
 });
 

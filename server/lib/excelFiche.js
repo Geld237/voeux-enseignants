@@ -7,7 +7,7 @@
  *   (même format que le formulaire en ligne), avec la liste des points à vérifier.
  */
 import ExcelJS from 'exceljs';
-import { EVALUATION_KINDS, RHYTHMS, ROOM_NEEDS, emptyDraft, normalizeDraft, slotKey, validateSubmission } from '../../shared/schemas.js';
+import { EVALUATION_KINDS, RHYTHMS, ROOM_NEEDS, emptyDraft, normalizeDraft, slotKey, validateSubmission, wishSchema } from '../../shared/schemas.js';
 
 const FORMAT_VERSION = '1';
 const LEVELS = { preferred: 'Préféré', possible: 'Possible', avoid: 'À éviter', unavailable: 'Impossible' };
@@ -113,7 +113,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
   for (const w of draft?.wishes || []) {
     const course = courses.find((c) => c.id === w.courseId);
     if (!course) continue;
-    for (const iv of w.interventions) existing.push({ course, iv, w });
+    w.interventions.forEach((iv, k) => existing.push({ course, iv, w, first: k === 0 }));
   }
   for (let r = 2; r <= WISH_ROWS + 1; r += 1) {
     for (let col = 1; col <= head.length; col += 1) inputFill(V.getCell(r, col));
@@ -124,12 +124,13 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
     V.getCell(r, 8).dataValidation = list(ref('F'));
     const e = existing[r - 2];
     if (e) {
-      const { course, iv, w } = e;
+      const { course, iv, w, first } = e;
+      // Évaluation, salles, co-intervenants et remarque concernent la ressource : écrits une seule fois.
       V.getRow(r).values = [
         courseLabel(course), iv.type, iv.type === 'CM' ? '' : iv.groups.length ? iv.groups.join(', ') : `Indifférent ${iv.anyGroups || 1}`,
         iv.hoursPerGroup, fmtH(iv.sessionLength), iv.anyWeeks ? 'Indifférent' : weeksToText(iv.weeks), RHYTHMS[iv.rhythm],
-        EVALUATION_KINDS[w.evaluation.kind], w.evaluation.duration || '', weeksToText(w.evaluation.weeks),
-        (w.rooms || []).map((k) => ROOM_NEEDS[k]).join(', '), w.coTeachers || '', w.note || '',
+        ...(first ? [EVALUATION_KINDS[w.evaluation.kind], w.evaluation.duration || '', weeksToText(w.evaluation.weeks),
+          (w.rooms || []).map((k) => ROOM_NEEDS[k]).join(', '), w.coTeachers || '', w.note || ''] : []),
       ];
     }
   }
@@ -169,6 +170,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
   };
   field('Je peux commencer à 8h00', draft?.early8h ? 'Oui' : '', list(ref('H')));
   field('Disponible à partir de la semaine (n°)', draft?.availableFromWeek || '');
+  D.getCell(row - 1, 4).numFmt = '@';
   field('Précisions', draft?.availabilityNote || '');
   row += 1;
   ['Absence : du (jj/mm/aaaa)', 'au (jj/mm/aaaa)', 'Motif'].forEach((h, i) => {
@@ -181,6 +183,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
   for (let k = 0; k < 6; k += 1, row += 1) {
     const ex = draft?.exceptions?.[k];
     [1, 2, 3].forEach((col) => inputFill(D.getCell(row, col)));
+    [1, 2].forEach((col) => (D.getCell(row, col).numFmt = 'dd/mm/yyyy'));
     if (ex) D.getRow(row).values = [isoToFr(ex.from), isoToFr(ex.to), ex.note || ''];
   }
 
@@ -205,6 +208,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
     O.getCell(i + 1, 1).font = { bold: true };
     const c = O.getCell(i + 1, 2);
     c.value = value;
+    if (i === 2 || i === 3) c.numFmt = '@';
     inputFill(c);
     if (validation) c.dataValidation = validation;
   });
@@ -222,19 +226,29 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
 
 /* ======================= Lecture d'une fiche renvoyée ======================= */
 
-const text = (cell) => {
-  const v = cell?.value;
+const MAX_TEXT = 1000;
+function textOf(v) {
   if (v === null || v === undefined) return '';
-  if (typeof v === 'object') {
-    if (v.richText) return v.richText.map((t) => t.text).join('').trim();
-    if (v.text) return String(v.text).trim();
-    if (v.result !== undefined) return String(v.result).trim();
-    if (v instanceof Date) return v.toISOString().slice(0, 10);
+  if (v instanceof Date) {
+    // Heure saisie comme heure Excel (date 30/12/1899) → « 09:00 »
+    if (v.getUTCFullYear() < 1901) return v.toISOString().slice(11, 16);
+    return v.toISOString().slice(0, 10);
   }
-  return String(v).trim();
-};
+  if (typeof v === 'object') {
+    if (v.richText) return v.richText.map((t) => t.text).join('');
+    if (v.text !== undefined) return textOf(v.text);
+    if (v.result !== undefined) return textOf(v.result);
+    if (v.hyperlink) return String(v.hyperlink);
+    return '';
+  }
+  return String(v);
+}
+const text = (cell) => textOf(cell?.value).replace(/^mailto:/i, '').trim().slice(0, MAX_TEXT);
 const num = (s) => {
-  const t = String(s).toLowerCase().replace(/\s/g, '').replace(/h$/, '').replace(',', '.');
+  const raw = String(s).toLowerCase().replace(/\s/g, '');
+  const min = raw.match(/^(\d+)(?:min|mn|minutes?)$/);
+  if (min) return Number(min[1]) / 60;
+  const t = raw.replace(/^s(?=\d)/, '').replace(/h$/, '').replace(',', '.');
   if (!t) return null;
   const hm = t.match(/^(\d+)h(\d{1,2})$/);
   if (hm) return Number(hm[1]) + Number(hm[2]) / 60;
@@ -243,6 +257,7 @@ const num = (s) => {
 };
 const norm = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim();
 
+export { norm };
 export function weeksToText(weeks = []) {
   const ws = [...weeks];
   const parts = [];
@@ -255,7 +270,7 @@ export function weeksToText(weeks = []) {
   return parts.join(', ');
 }
 function parseWeeks(s, config) {
-  const t = norm(s);
+  const t = norm(s).replace(/[\u2010-\u2015]/g, '-').replace(/\s*(?:-|\ba\b)\s*/g, '-');
   if (!t) return { weeks: [], any: false };
   if (t.startsWith('indiff') || t === 'au choix') return { weeks: [], any: true };
   const known = config.weeks.map((w) => w.week);
@@ -276,6 +291,9 @@ function parseWeeks(s, config) {
 }
 const frToIso = (s) => {
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  if (/^\d{5}(\.\d+)?$/.test(s) && Number(s) > 30000 && Number(s) < 80000) {
+    return new Date(Date.UTC(1899, 11, 30) + Math.floor(Number(s)) * 86_400_000).toISOString().slice(0, 10);
+  }
   const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
   if (!m) return '';
   const y = m[3].length === 2 ? `20${m[3]}` : m[3];
@@ -285,6 +303,10 @@ function isoToFr(iso) {
   return iso ? iso.split('-').reverse().join('/') : '';
 }
 const hhmm = (s) => {
+  if (/^0?\.\d+$/.test(s)) {
+    const m = Math.round(Number(s) * 24 * 60);
+    return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+  }
   const m = norm(s).match(/^(\d{1,2})\s*[h:]\s*(\d{2})?$/);
   return m ? `${m[1].padStart(2, '0')}:${m[2] || '00'}` : null;
 };
@@ -316,10 +338,12 @@ export async function parseFicheWorkbook(buffer, { campaign, courses }) {
   const st = cfg.statuses.find((s) => norm(s.label) === norm(text(E.getCell('B5'))));
   if (text(E.getCell('B5')) && !st) issues.push(`Statut « ${text(E.getCell('B5'))} » non reconnu.`);
   draft.teacherStatus = st?.value ?? null;
-  draft.mainEmployer = text(E.getCell('B6'));
+  draft.mainEmployer = text(E.getCell('B6')).slice(0, 200);
   draft.otherCommitments = text(E.getCell('B7'));
   const meta = sheet('_meta');
-  const teacherIdHint = meta && text(meta.getCell('A1')) === 'voeux-enseignants' ? Number(text(meta.getCell('A4'))) || null : null;
+  const ours = meta && text(meta.getCell('A1')) === 'voeux-enseignants';
+  const teacherIdHint = ours ? Number(text(meta.getCell('A4'))) || null : null;
+  if (ours && Number(text(meta.getCell('A3'))) !== campaign.id) issues.push('Cette fiche a été préparée pour une autre campagne : vérifiez les ressources et les semaines.');
 
   /* Vœux */
   const byLabel = new Map();
@@ -332,12 +356,14 @@ export async function parseFicheWorkbook(buffer, { campaign, courses }) {
   const evalBy = Object.fromEntries(Object.entries(EVALUATION_KINDS).map(([k, v]) => [norm(v), k]));
   const roomBy = Object.fromEntries(Object.entries(ROOM_NEEDS).map(([k, v]) => [norm(v), k]));
   const wishes = new Map();
-  for (let r = 2; r <= V.rowCount; r += 1) {
+  const lastRow = Math.min(V.actualRowCount ? V.rowCount : 1, WISH_ROWS + 200);
+  if (V.rowCount > WISH_ROWS + 200) issues.push(`Vœux : seules les ${WISH_ROWS + 200} premières lignes sont lues.`);
+  for (let r = 2; r <= lastRow; r += 1) {
     const cells = Array.from({ length: 13 }, (_, i) => text(V.getCell(r, i + 1)));
     if (cells.every((c) => !c)) continue;
     const where = `Vœux, ligne ${r}`;
     const label = cells[0];
-    const course = byLabel.get(norm(label)) || byLabel.get(norm(label.split('—')[0] || ''));
+    const course = byLabel.get(norm(label)) || byLabel.get(norm(label.split(/\s[—–-]\s/)[0] || ''));
     if (!course) {
       issues.push(`${where} : ressource « ${label || '(vide)'} » introuvable dans le catalogue — ligne ignorée.`);
       continue;
@@ -358,17 +384,29 @@ export async function parseFicheWorkbook(buffer, { campaign, courses }) {
     const g = norm(cells[2]);
     if (type !== 'CM' && g) {
       const m = g.match(/^(?:indiff\w*|au choix)\s*(\d+)?$/) || g.match(/^(\d+)\s*(?:groupes?)?\s*(?:au choix|indiff\w*)$/);
-      if (m) anyGroups = Number(m[1] || 1);
+      if (m) anyGroups = Math.min(20, Number(m[1] || 1));
       else {
         const known = new Set(cfg.groupList.filter((x) => x.semester === course.semester && x.type === type).map((x) => x.name));
-        groups = cells[2].split(/[,;/]+/).map((x) => x.trim()).filter(Boolean);
+        groups = [...new Set(cells[2].split(/[,;/]+/).map((x) => x.trim().slice(0, 20)).filter(Boolean))];
+        if (groups.length > 20) {
+          issues.push(`${where} : plus de 20 groupes, seuls les 20 premiers sont gardés.`);
+          groups = groups.slice(0, 20);
+        }
         const unknown = groups.filter((x) => !known.has(x));
         if (unknown.length) issues.push(`${where} : groupe(s) ${unknown.join(', ')} inconnu(s) en ${course.semester} — à vérifier.`);
       }
     }
-    const hours = num(cells[3]);
+    let hours = num(cells[3]);
     if (Number.isNaN(hours)) issues.push(`${where} : heures « ${cells[3]} » illisibles.`);
-    const len = num(cells[4]);
+    else if (hours !== null && (hours < 0 || hours > 500)) {
+      issues.push(`${where} : ${cells[3]} heures, valeur impossible — mise à 0, à corriger.`);
+      hours = 0;
+    }
+    let len = num(cells[4]);
+    if (cells[4] && !(Number.isFinite(len) && len >= 0.5 && len <= 9)) {
+      issues.push(`${where} : durée de séance « ${cells[4]} » non comprise — durée par défaut utilisée.`);
+      len = null;
+    }
     const weeks = parseWeeks(cells[5], cfg);
     if (weeks.error) issues.push(`${where} : ${weeks.error}.`);
     w.interventions.push({
@@ -382,21 +420,37 @@ export async function parseFicheWorkbook(buffer, { campaign, courses }) {
       if (!kind) issues.push(`${where} : évaluation « ${cells[7]} » non reconnue.`);
       else {
         const ew = parseWeeks(cells[9], cfg);
-        w.evaluation = { kind, duration: num(cells[8]) || null, weeks: ew.weeks || [], note: '' };
+        const dur = num(cells[8]);
+        if (cells[8] && !(dur >= 0.5 && dur <= 8)) issues.push(`${where} : durée d'évaluation « ${cells[8]} » non comprise.`);
+        w.evaluation = { kind, duration: dur >= 0.5 && dur <= 8 ? dur : null, weeks: (ew.weeks || []).slice(0, 10), note: '' };
       }
     }
     if (cells[10]) {
       for (const part of cells[10].split(/[,;]+/).map((x) => x.trim()).filter(Boolean)) {
         const k = roomBy[norm(part)];
         if (k && !w.rooms.includes(k)) w.rooms.push(k);
-        else if (!k) w.roomNote = [w.roomNote, part].filter(Boolean).join(', ');
+        else if (!k) w.roomNote = [w.roomNote, part].filter(Boolean).join(', ').slice(0, 200);
       }
     }
-    if (cells[11]) w.coTeachers = cells[11];
-    if (cells[12]) w.note = [w.note, cells[12]].filter(Boolean).join(' · ');
+    if (cells[11]) w.coTeachers = cells[11].slice(0, 200);
+    if (cells[12] && !w.note.includes(cells[12])) w.note = [w.note, cells[12]].filter(Boolean).join(' · ').slice(0, 1000);
+    if (w.interventions.length > 3) {
+      issues.push(`${where} : ${course.code} a plus de 3 lignes, seules CM, TD et TP sont gardées.`);
+      w.interventions = w.interventions.slice(0, 3);
+    }
     wishes.set(course.id, w);
   }
-  draft.wishes = [...wishes.values()];
+  // Dernier filet : une ressource encore invalide est écartée avec un message, au lieu de rejeter tout le fichier.
+  draft.wishes = [];
+  for (const w of wishes.values()) {
+    const p = wishSchema.safeParse(w);
+    if (p.success) draft.wishes.push(p.data);
+    else issues.push(`${courses.find((c) => c.id === w.courseId)?.code} : valeurs hors limites (${p.error.issues.map((i) => i.path.join('.')).join(', ')}) — ressource ignorée, à saisir à la main.`);
+  }
+  if (draft.wishes.length > 30) {
+    issues.push('Plus de 30 ressources : seules les 30 premières sont gardées.');
+    draft.wishes = draft.wishes.slice(0, 30);
+  }
 
   /* Disponibilités */
   const levelBy = Object.fromEntries(Object.entries(LEVELS).map(([k, v]) => [norm(v), k]));
@@ -413,12 +467,13 @@ export async function parseFicheWorkbook(buffer, { campaign, courses }) {
   draft.early8h = norm(text(D.getCell(row, 4))) === 'oui';
   const from = num(text(D.getCell(row + 1, 4)));
   draft.availableFromWeek = Number.isInteger(from) && cfg.weeks.some((w) => w.week === from) ? from : null;
+  if (text(D.getCell(row + 1, 4)) && !draft.availableFromWeek) issues.push(`Disponibilités : semaine de début « ${text(D.getCell(row + 1, 4))} » inconnue du calendrier.`);
   draft.availabilityNote = text(D.getCell(row + 2, 4));
   row += 5;
   for (let k = 0; k < 6; k += 1, row += 1) {
     const f = frToIso(text(D.getCell(row, 1)));
     const t = frToIso(text(D.getCell(row, 2)));
-    if (f) draft.exceptions.push({ from: f, to: t, note: text(D.getCell(row, 3)) });
+    if (f) draft.exceptions.push({ from: f, to: t, note: text(D.getCell(row, 3)).slice(0, 200) });
     else if (text(D.getCell(row, 1))) issues.push(`Disponibilités : date d'absence « ${text(D.getCell(row, 1))} » illisible (format jj/mm/aaaa).`);
   }
 
@@ -433,12 +488,14 @@ export async function parseFicheWorkbook(buffer, { campaign, courses }) {
       sameHalfDay: yes(2),
       earliestStart: hhmm(v(3)),
       latestEnd: hhmm(v(4)),
-      maxSameGroup: num(v(5)) || null,
+      maxSameGroup: num(v(5)) >= 1 && num(v(5)) <= 8 ? num(v(5)) : null,
       lunch: lunchBy[norm(v(6))] || null,
       quarterBreak: yes(7) ? 'yes' : norm(v(7)) === 'non' ? 'no' : null,
       keepLastYear: yes(8),
     };
     draft.comment = v(9);
+    if (v(3) && !draft.organisation.earliestStart) issues.push(`Organisation : heure d'arrivée « ${v(3)} » non comprise (ex. 9h00).`);
+    if (v(4) && !draft.organisation.latestEnd) issues.push(`Organisation : heure de fin « ${v(4)} » non comprise (ex. 16h30).`);
   }
 
   const normalized = normalizeDraft(draft);

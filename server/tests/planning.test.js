@@ -50,7 +50,12 @@ test('génère BUT1 sans conflit enseignant / groupe / salle, puis exporte', asy
   const g = await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
   assert.equal(g.status, 200, JSON.stringify(g.body));
   assert.equal(g.body.unplaced.length, 0, JSON.stringify(g.body.unplaced));
-  assert.equal(g.body.placed, 5 + 10 + 10 + 10);
+  // Heures placées = heures affectées (durée réelle des créneaux, tolérance 15 min, dépassement limité)
+  const hoursOf = (slot) => { const [a, b] = slot.split('-').map((t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; }); return (b - a) / 60; };
+  for (const as of db.prepare('SELECT * FROM assignments').all()) {
+    const h = db.prepare('SELECT slot FROM placements WHERE assignment_id = ?').all(as.id).reduce((s, p) => s + hoursOf(p.slot), 0);
+    assert.ok(h >= as.hours - 0.25 && h <= as.hours + 2, `${as.type} ${as.group_name} : ${h} h placées pour ${as.hours} h`);
+  }
 
   const rows = db.prepare('SELECT p.*, a.teacher_id, a.group_name, a.type FROM placements p JOIN assignments a ON a.id = p.assignment_id').all();
   const seen = new Set();
@@ -85,7 +90,8 @@ test('génère BUT1 sans conflit enseignant / groupe / salle, puis exporte', asy
   await api('PUT', `/api/admin/planning/sessions/${s.id}`, { locked: true });
   await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
   assert.ok(db.prepare('SELECT locked FROM placements WHERE id = ?').get(s.id).locked);
-  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM placements').get().n, 35);
+  const total = db.prepare('SELECT COUNT(*) AS n FROM placements').get().n;
+  assert.equal(g.body.placed, total);
 
   // Export : une ligne par cours régulier, colonnes configurables
   const csv = await api('GET', '/api/admin/planning/hyperplanning.csv?level=BUT1');
@@ -93,7 +99,7 @@ test('génère BUT1 sans conflit enseignant / groupe / salle, puis exporte', asy
   await api('PUT', '/api/admin/planning/export-config', { columns: ['code', 'type', 'jour', 'debut'], separator: ',', perSession: true });
   const csv2 = await api('GET', '/api/admin/planning/hyperplanning.csv?level=BUT1');
   const lines = csv2.body.replace('﻿', '').trim().split('\r\n');
-  assert.equal(lines.length, 36);
+  assert.ok(lines.length >= 20 && lines.length <= total + 1);
   assert.equal(lines[1].split(',').length, 4);
 });
 
@@ -102,5 +108,39 @@ test('génération de tous les niveaux d’un coup', async () => {
   assert.equal(r.status, 200);
   assert.deepEqual(Object.keys(r.body.byLevel), ['BUT1', 'BUT2', 'BUT3']);
   assert.ok(r.body.placed >= 0);
-  assert.ok(db.prepare('SELECT COUNT(*) AS n FROM placements').get().n >= 35);
+  assert.ok(db.prepare('SELECT COUNT(*) AS n FROM placements').get().n >= 20);
+});
+
+test('régressions : groupe inconnu vs CM, début en milieu de semaine, semaine de départ, salles renommées, saisie manuelle', async () => {
+  const camp = db.prepare('SELECT id, config FROM campaigns LIMIT 1').get();
+  const [t3, t4] = db.prepare('SELECT id FROM teachers ORDER BY id LIMIT 2 OFFSET 2').all().map((t) => t.id);
+  const s3 = db.prepare("SELECT id FROM courses WHERE semester = 'S3' ORDER BY id LIMIT 2").all().map((c) => c.id);
+  await api('PUT', '/api/admin/assignments', { courseId: s3[0], type: 'CM', teacherId: t3, hours: 6 });
+  await api('PUT', '/api/admin/assignments', { courseId: s3[1], type: 'TD', groupName: 'TDX', teacherId: t4, hours: 6 });
+  // BUT2 commence un mercredi ; t4 n'est disponible qu'à partir de la semaine 44 (vacances)
+  const cfg = JSON.parse(camp.config);
+  cfg.levels = cfg.levels.map((l) => (l.key === 'BUT2' ? { ...l, startOdd: '2026-09-09' } : l));
+  db.prepare('UPDATE campaigns SET config = ? WHERE id = ?').run(JSON.stringify(cfg), camp.id);
+  db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, ?, 'draft', ?)").run(t4, camp.id, JSON.stringify({ availableFromWeek: 44 }));
+  const g = await api('POST', '/api/admin/planning/generate', { level: 'BUT2' });
+  assert.equal(g.status, 200);
+  const ps = db.prepare(`SELECT p.*, a.type, a.teacher_id FROM placements p JOIN assignments a ON a.id = p.assignment_id
+                          JOIN courses c ON c.id = a.course_id WHERE c.semester = 'S3'`).all();
+  const cm = new Set(ps.filter((p) => p.type === 'CM').map((p) => `${p.week}|${p.day}|${p.slot}`));
+  assert.ok(ps.filter((p) => p.type === 'TD').every((p) => !cm.has(`${p.week}|${p.day}|${p.slot}`)), 'TDX en même temps que le CM');
+  assert.ok(!ps.some((p) => p.week === 37 && (p.day === 'MON' || p.day === 'TUE')), 'séance avant le début du semestre');
+  assert.ok(ps.filter((p) => p.teacher_id === t4).every((p) => p.week >= 45 || p.week < 30), 'semaine de départ ignorée');
+
+  // Renommer une salle : les séances suivent
+  const room = ps.find((p) => p.room)?.room;
+  const r = db.prepare('SELECT * FROM rooms WHERE name = ?').get(room);
+  await api('PUT', `/api/admin/rooms/${r.id}`, { name: `${room}-bis`, kind: r.kind, capacity: r.capacity, features: JSON.parse(r.features), busy: JSON.parse(r.busy), note: r.note || '' });
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM placements WHERE room = ?').get(room).n, 0);
+
+  // Saisie manuelle : semaine hors cours, salle inconnue, valeur absurde
+  const p = ps[0];
+  assert.equal((await api('PUT', `/api/admin/planning/sessions/${p.id}`, { week: 99 })).status, 422);
+  assert.equal((await api('PUT', `/api/admin/planning/sessions/${p.id}`, { week: 'abc' })).status, 422);
+  assert.equal((await api('PUT', `/api/admin/planning/sessions/${p.id}`, { room: 'Salle fantôme' })).status, 422);
+  assert.equal((await api('GET', '/api/admin/planning/hyperplanning.csv?level=BUT1%22x')).status, 422);
 });

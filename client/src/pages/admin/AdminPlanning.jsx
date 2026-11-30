@@ -12,6 +12,7 @@ const TYPE_STYLE = {
   TD: 'bg-[#34c759]/14 text-[#1a6b31] ring-[#34c759]/35',
   TP: 'bg-[#ff9500]/14 text-[#8a4b00] ring-[#ff9500]/35',
 };
+const fmtH = (h) => `${String(Math.round(h * 100) / 100).replace('.', ',')} h`;
 const fmtMonday = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
 
 export default function AdminPlanning() {
@@ -23,6 +24,7 @@ export default function AdminPlanning() {
   const [selected, setSelected] = useState(null); // séance sélectionnée (à déplacer)
   const [adding, setAdding] = useState(null); // affectation incomplète à placer
   const [unplaced, setUnplaced] = useState(null);
+  const [warnings, setWarnings] = useState([]);
   const [conflict, setConflict] = useState(null); // { messages, retry }
 
   const load = (lvl = level, wk = week) => {
@@ -38,8 +40,8 @@ export default function AdminPlanning() {
 
   const generate = () => {
     if (data.total && !window.confirm(`Recalculer la proposition pour ${data.level} ?\n\nLes séances non verrouillées seront replacées. Les séances verrouillées (🔒) et celles déplacées à la main sont conservées.`)) return;
-    run(() => api('POST', '/api/admin/planning/generate', { level: data.level }), (r) => `${r.placed} séance(s) placée(s).${r.unplaced.length ? ` ${r.unplaced.length} enseignement(s) incomplet(s) : voir la liste « À placer ».` : ' Tout est placé.'}`)
-      .then((r) => { if (r) { setUnplaced(r.unplaced); load(data.level, null); } });
+    run(() => api('POST', '/api/admin/planning/generate', { level: data.level }), (r) => `${fmtH(r.placedHours)} placées.${r.unplaced.length ? ` ${r.unplaced.length} enseignement(s) incomplet(s) : voir la liste « À placer ».` : ' Tout est placé.'}`)
+      .then((r) => { if (r) { setUnplaced(r.unplaced); setWarnings(r.warnings); load(data.level, null); } });
   };
 
   // Déplacement / ajout avec gestion des conflits (on peut forcer)
@@ -88,8 +90,8 @@ export default function AdminPlanning() {
         <Button onClick={generate} disabled={action.busy || !data.assignments}>{data.total ? 'Recalculer la proposition' : 'Générer la proposition'}</Button>
         <Button variant="secondary" disabled={action.busy}
           onClick={() => window.confirm('Générer tous les niveaux (BUT1, BUT2, BUT3) d’un coup ?\n\nLes séances non verrouillées de tous les niveaux seront replacées ; les séances verrouillées sont conservées.') &&
-            run(() => api('POST', '/api/admin/planning/generate', { level: 'all' }), (r) => `${r.placed} séance(s) placée(s) : ${Object.entries(r.byLevel).map(([k, v]) => `${k} ${v.placed}${v.unplaced ? ` (${v.unplaced} incomplet·s)` : ''}`).join(' · ')}.`)
-              .then((r) => { if (r) { setUnplaced(r.unplaced); load(data.level, null); } })}>
+            run(() => api('POST', '/api/admin/planning/generate', { level: 'all' }), (r) => `${fmtH(r.placedHours)} placées : ${Object.entries(r.byLevel).map(([k, v]) => `${k}${v.unplaced ? ` (${v.unplaced} incomplet·s)` : ''}`).join(' · ')}.`)
+              .then((r) => { if (r) { setUnplaced(r.unplaced); setWarnings(r.warnings); load(data.level, null); } })}>
           Générer tous les niveaux
         </Button>
         {data.total > 0 && (
@@ -110,12 +112,21 @@ export default function AdminPlanning() {
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Enseignements" value={data.assignments} />
-        <Stat label="Séances placées" value={data.total} tone="green" />
+        <Stat label="Créneaux placés" value={data.total} tone="green" />
         <Stat label="Enseignements incomplets" value={data.missing.length} tone={data.missing.length ? 'amber' : 'slate'} />
         <Stat label="Semaines de cours" value={data.weeks.length} />
       </div>
 
       <Feedback state={action} onClose={clear} />
+      {warnings.length > 0 && (
+        <Alert tone="warning" title="Points à vérifier">
+          <ul className="list-disc pl-5">{warnings.slice(0, 15).map((m) => <li key={m}>{m}</li>)}</ul>
+          {warnings.length > 15 && <p>… et {warnings.length - 15} autre(s).</p>}
+        </Alert>
+      )}
+      {data.outside > 0 && (
+        <Alert tone="warning">{data.outside} séance(s) tombent sur des semaines qui ne sont plus des semaines de cours de {data.level} (calendrier modifié). Recalculez la proposition ou effacez-les.</Alert>
+      )}
       {conflict && (
         <Alert tone="warning" title="Ce créneau pose problème">
           <ul className="list-disc pl-5">{conflict.messages.map((m) => <li key={m}>{m}</li>)}</ul>
@@ -162,9 +173,9 @@ export default function AdminPlanning() {
                             {items.map((x) => (
                               <button key={x.id} type="button"
                                 onClick={(e) => { e.stopPropagation(); setAdding(null); setSelected(selected?.id === x.id ? null : x); }}
-                                className={`block w-full rounded-md px-1.5 py-1 text-left ring-1 ${TYPE_STYLE[x.type]} ${selected?.id === x.id ? 'outline-2 outline-blue-600' : ''}`}
-                                title={`${x.code} ${x.title}\n${x.teacher}\n${x.room || 'sans salle'}`}>
-                                <div className="truncate font-semibold">{x.locked ? '🔒 ' : ''}{x.code} · {x.type}</div>
+                                className={`block w-full rounded-md px-1.5 py-1 text-left ring-1 ${x.conflicts.length ? 'bg-red-50 text-red-900 ring-red-400' : TYPE_STYLE[x.type]} ${selected?.id === x.id ? 'outline-2 outline-blue-600' : ''}`}
+                                title={`${x.code} ${x.title}\n${x.teacher}\n${x.room || 'sans salle'}${x.conflicts.length ? `\n⚠ ${x.conflicts.join('\n⚠ ')}` : ''}`}>
+                                <div className="truncate font-semibold">{x.conflicts.length ? '⚠ ' : ''}{x.locked ? '🔒 ' : ''}{x.code} · {x.type}</div>
                                 <div className="truncate">{x.group} · {x.teacher}</div>
                                 <div className="truncate opacity-80">{x.room || 'sans salle'}</div>
                               </button>
@@ -196,7 +207,7 @@ export default function AdminPlanning() {
                   <span className={`rounded px-1.5 py-0.5 text-xs font-semibold ring-1 ${TYPE_STYLE[m.type]}`}>{m.type}</span>
                   <span className="font-medium">{m.code}</span>
                   <span className="text-slate-600">{m.group} · {m.teacher}</span>
-                  <span className="text-amber-800">{m.planned - m.placed} séance(s) sur {m.planned}</span>
+                  <span className="text-amber-800">{fmtH(m.planned - m.placed)} à placer sur {fmtH(m.planned)}</span>
                   {why && <span className="w-full text-xs text-slate-500">{why}</span>}
                   <Button size="sm" variant="secondary" className="ml-auto" onClick={() => { setSelected(null); setAdding(m); }}>Placer</Button>
                 </li>
@@ -216,7 +227,8 @@ function SessionPanel({ s, rooms, onClose, onChange, onDelete }) {
     <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 p-3 text-sm">
       <div className="min-w-0 grow">
         <div className="font-semibold">{s.code} — {s.title}</div>
-        <div className="text-slate-600">{s.type} · {s.group} · {s.teacher} · {s.day} {s.slot}</div>
+        <div className="text-slate-600">{s.type} · {s.group} · {s.teacher} · {s.slot.replace('-', ' – ')}</div>
+        {s.conflicts.length > 0 && <ul className="mt-1 list-disc pl-5 text-red-800">{s.conflicts.map((m) => <li key={m}>{m}</li>)}</ul>}
       </div>
       <Select className="max-w-44" value={s.room || ''} onChange={(v) => onChange({ room: v || null }, 'Changer de salle quand même')}
         options={[{ value: '', label: 'Sans salle' }, ...rooms.map((r) => ({ value: r, label: r }))]} />
