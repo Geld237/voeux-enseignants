@@ -11,4 +11,7 @@ contextBridge.exposeInMainWorld('desktop', {
   installUpdate: () => ipcRenderer.invoke('update:install'),
   checkUpdates: () => ipcRenderer.invoke('update:check'),
   openDownloadPage: () => ipcRenderer.invoke('update:download-page'),
+  chooseFolder: () => ipcRenderer.invoke('backup:choose-folder'),
+  openFolder: (dir) => ipcRenderer.invoke('backup:open-folder', dir),
+  relaunch: () => ipcRenderer.invoke('app:relaunch'),
 });

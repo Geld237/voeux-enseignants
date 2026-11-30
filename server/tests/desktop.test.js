@@ -116,3 +116,27 @@ test('deux onglets : la version la plus ancienne ne peut pas écraser la plus r�
   assert.equal((await put({ comment: 'onglet A bis', baseUpdatedAt: first.updatedAt })).status, 200);
   assert.equal((await put({ comment: 'onglet B périmé', baseUpdatedAt: first.updatedAt })).status, 409);
 });
+
+test('sauvegarde dans un dossier choisi (Google Drive) et restauration programmée', async () => {
+  // connexion (mot de passe créé par un test précédent ou ici)
+  let login = await api('POST', '/api/auth/admin-login', { password: 'motdepasse-solide-1' });
+  if (login.status !== 200) {
+    await api('POST', '/api/auth/admin-setup', { password: 'motdepasse-solide-1' });
+    login = await api('POST', '/api/auth/admin-login', { password: 'motdepasse-solide-1' });
+  }
+  const drive = fs.mkdtempSync(path.join(os.tmpdir(), 'drive-'));
+  assert.equal((await api('PUT', '/api/admin/settings/backup', { dir: path.join(drive, 'absent') })).status, 422);
+  const r = await api('PUT', '/api/admin/settings/backup', { dir: drive });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.backupLast.ok, true);
+  const files = fs.readdirSync(drive).filter((f) => f.endsWith('.db'));
+  assert.equal(files.length, 1);
+  const { DatabaseSync } = await import('node:sqlite');
+  const copy = new DatabaseSync(path.join(drive, files[0]), { readOnly: true });
+  assert.ok(copy.prepare('SELECT COUNT(*) n FROM courses').get().n > 50);
+  copy.close();
+  assert.equal((await api('POST', '/api/admin/settings/backup/restore', { name: files[0] })).status, 200);
+  assert.ok(fs.existsSync(`${process.env.DB_PATH}.restaurer`));
+  assert.equal((await api('POST', '/api/admin/settings/backup/restore', { name: '../../etc/passwd' })).status, 404);
+  fs.rmSync(drive, { recursive: true, force: true });
+});

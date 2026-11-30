@@ -6,6 +6,8 @@ import path from 'node:path';
 import { projectRoot } from './db/connection.js';
 import { seedIfEmpty, ensureSetup } from './db/seed.js';
 import { demoMode, isDesktop, appUrl, passwordSource } from './lib/settings.js';
+import { startAutoBackup, backupNow, backupDir } from './lib/backup.js';
+export { backupNow, backupDir };
 import { purgeExpiredSessions } from './lib/sessions.js';
 import authRoutes from './routes/auth.js';
 import teacherRoutes from './routes/teacher.js';
@@ -90,6 +92,7 @@ export function startServer({ port = Number(process.env.PORT || 3001), host = is
   ensureSetup();
   purgeExpiredSessions();
   setInterval(purgeExpiredSessions, 3_600_000).unref();
+  if (isDesktop()) startAutoBackup();
   return new Promise((resolve, reject) => {
     const server = createApp().listen(port, host, () => {
       console.log(`Application prête sur http://localhost:${port}`);
