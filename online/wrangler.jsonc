@@ -1,21 +1,20 @@
 {
-  // Formulaire de vœux en ligne. La mise en ligne se fait depuis GitHub (Actions › « Formulaire en ligne »).
+  // Espace en ligne : équipe programme + formulaire enseignants. Mise en ligne : GitHub › Actions › « Formulaire en ligne ».
   "name": "voeux-enseignants",
   "main": "src/worker.js",
-  "compatibility_date": "2026-11-01",
+  "compatibility_date": "2025-11-01",
+  "compatibility_flags": ["nodejs_compat"],
   "workers_dev": true,
   "assets": {
     "directory": "../client/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": true
+    "run_worker_first": ["/api/*"]
   },
-  "d1_databases": [
-    {
-      "binding": "DB",
-      "database_name": "voeux-enseignants",
-      "database_id": "00000000-0000-0000-0000-000000000000"
-    }
-  ],
+  "durable_objects": { "bindings": [{ "name": "APP", "class_name": "VoeuxApp" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VoeuxApp"] }],
+  "alias": { "nodemailer": "./src/stub-nodemailer.js" },
+  "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
+  "vars": { "PUBLIC_URL": "https://voeux-enseignants.voeux-gea-6d9ead.workers.dev" },
   "observability": { "enabled": true }
 }

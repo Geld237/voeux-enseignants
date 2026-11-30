@@ -17,13 +17,14 @@ export default function AdminSettings() {
     <>
       <PageTitle title="Réglages" />
       <Feedback state={action} onClose={clear} />
-      <TeamSection s={s} />
-      <OnlineSection s={s} run={run} onSaved={saved} />
+      <AccountsSection run={run} />
+      {!s.cloud && <TeamSection s={s} />}
       <AccessSection s={s} run={run} onSaved={saved} />
+      <TransferSection s={s} run={run} />
       {s.desktop && <BackupSection s={s} run={run} onSaved={saved} />}
       <MailSection s={s} run={run} onSaved={saved} />
       <OutboxSection count={s.outboxCount} />
-      <PasswordSection s={s} run={run} onSaved={saved} />
+      {!s.accounts && !s.cloud && <PasswordSection s={s} run={run} onSaved={saved} />}
       <AboutSection s={s} />
     </>
   );
@@ -82,6 +83,107 @@ function AccessSection({ s, run, onSaved }) {
 }
 
 /** Travail à deux : le collègue ouvre l'espace équipe de CET ordinateur depuis son navigateur. */
+/** Comptes de l'équipe : chacun son e-mail et son mot de passe, mêmes droits pour tous. */
+function AccountsSection({ run }) {
+  const [data, setData] = useState(null);
+  const [email, setEmail] = useState('');
+  const [name, setName] = useState('');
+  const [pw, setPw] = useState('');
+  const [link, setLink] = useState(null);
+  const [pwForm, setPwForm] = useState({ current: '', next: '' });
+  useEffect(() => { api('GET', '/api/admin/users').then(setData).catch(() => {}); }, []);
+  if (!data) return null;
+  const first = !data.users.some((u) => u.active);
+  const add = () => run(() => api('POST', '/api/admin/users', first ? { email, name, password: pw } : { email, name }),
+    first ? 'Votre compte est créé : connectez-vous désormais avec votre adresse e-mail.' : 'Invitation créée : envoyez le lien à votre collègue.')
+    .then((r) => { if (r) { setData((d) => ({ ...d, users: r.users, me: r.me || d.me })); setLink(r.link || null); setEmail(''); setName(''); setPw(''); } });
+  return (
+    <Section title="Comptes de l’équipe programme"
+      footer={first
+        ? 'Créez d’abord votre compte (adresse e-mail + mot de passe), puis invitez vos collègues : chacun aura son propre mot de passe et les mêmes droits. Le mot de passe unique actuel ne servira plus.'
+        : 'Chaque membre se connecte avec son adresse e-mail et son mot de passe ; tous ont les mêmes droits. Pour inviter un collègue : saisissez son adresse, puis envoyez-lui le lien obtenu (valable 7 jours) ; il y choisira son mot de passe.'}>
+      {data.users.length > 0 && (
+        <ul className="divide-y divide-slate-100">
+          {data.users.map((u) => (
+            <li key={u.id} className="flex flex-wrap items-center gap-2 py-2 text-[15px]">
+              <span className="min-w-0 flex-1 truncate">{u.name ? `${u.name} · ` : ''}<span className="text-slate-500">{u.email}</span></span>
+              {data.me?.id === u.id ? <span className="text-[13px] text-slate-500">vous</span> : !u.active ? <span className="text-[13px] text-amber-700">invitation envoyée</span> : null}
+              {data.me?.id !== u.id && (
+                <Button size="sm" variant="ghost" onClick={() => window.confirm(`Supprimer le compte de ${u.name || u.email} ?`) &&
+                  run(() => api('DELETE', `/api/admin/users/${u.id}`), 'Compte supprimé.').then((r) => r && setData((d) => ({ ...d, users: r.users })))}>Supprimer</Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label={first ? 'Votre adresse e-mail' : 'Adresse e-mail du collègue'}>
+          <input type="email" className={inputClass(false)} value={email} onChange={(e) => setEmail(e.target.value)} autoComplete={first ? 'username' : 'off'} />
+        </Field>
+        <Field label={first ? 'Votre nom' : 'Son nom'}>
+          <input className={inputClass(false)} value={name} onChange={(e) => setName(e.target.value)} />
+        </Field>
+        {first && (
+          <Field label="Votre mot de passe (10 caractères minimum)">
+            <input type="password" autoComplete="new-password" className={inputClass(false)} value={pw} onChange={(e) => setPw(e.target.value)} />
+          </Field>
+        )}
+      </div>
+      <Button disabled={!email || (first && !pw)} onClick={add}>{first ? 'Créer mon compte' : 'Inviter'}</Button>
+      {link && (
+        <div className="rounded-xl bg-emerald-50 p-3 text-sm">
+          <p className="font-medium text-emerald-900">Lien d’invitation à envoyer (valable 7 jours) :</p>
+          <div className="mt-1 flex flex-wrap items-center gap-2">
+            <span className="min-w-0 flex-1 truncate font-mono">{link}</span>
+            <Button size="sm" variant="secondary" onClick={() => navigator.clipboard?.writeText(link)}>Copier</Button>
+          </div>
+        </div>
+      )}
+      {data.me && (
+        <details className="text-sm">
+          <summary className="cursor-pointer font-medium text-blue-900">Changer mon mot de passe</summary>
+          <div className="mt-2 grid gap-3 sm:grid-cols-2">
+            <input type="password" placeholder="Mot de passe actuel" autoComplete="current-password" className={inputClass(false)} value={pwForm.current} onChange={(e) => setPwForm((f) => ({ ...f, current: e.target.value }))} />
+            <input type="password" placeholder="Nouveau (10 caractères minimum)" autoComplete="new-password" className={inputClass(false)} value={pwForm.next} onChange={(e) => setPwForm((f) => ({ ...f, next: e.target.value }))} />
+          </div>
+          <Button size="sm" className="mt-2" disabled={!pwForm.current || !pwForm.next}
+            onClick={() => run(() => api('PUT', '/api/admin/users/me/password', pwForm), 'Mot de passe changé : reconnectez-vous.').then((r) => r && setTimeout(() => window.location.reload(), 1200))}>Enregistrer</Button>
+        </details>
+      )}
+    </Section>
+  );
+}
+
+/** Passer toutes les données du logiciel installé vers l'espace en ligne (ou l'inverse). */
+function TransferSection({ s, run }) {
+  const pick = async (file) => {
+    if (!file) return;
+    let dump;
+    try {
+      dump = JSON.parse(await file.text());
+    } catch {
+      return run(() => Promise.reject(new Error('Fichier illisible : choisissez le fichier .json exporté par le logiciel.')));
+    }
+    if (!window.confirm('Remplacer TOUTES les données d’ici (enseignants, fiches, répartition, calendrier, groupes, salles, planning) par celles de ce fichier ?\n\nLes comptes de l’équipe ne sont pas touchés.')) return;
+    run(() => api('POST', '/api/admin/transfer/import', dump), (r) => `Données importées : ${r.counts.teachers ?? 0} enseignant(s), ${r.counts.responses ?? 0} fiche(s), ${r.counts.assignments ?? 0} affectation(s).`)
+      .then((r) => r && setTimeout(() => window.location.reload(), 1500));
+  };
+  return (
+    <Section title="Transférer les données"
+      footer={s.cloud
+        ? 'Pour reprendre ce qui a été saisi dans le logiciel installé : dans le logiciel, Réglages › Transférer les données › « Exporter », puis importez ici le fichier obtenu.'
+        : 'Pour passer à l’espace en ligne : « Exporter » ici, puis dans l’espace en ligne, Réglages › Transférer les données › « Importer ».'}>
+      <div className="flex flex-wrap gap-2">
+        <a href="/api/admin/transfer/export.json" className="inline-flex h-10 items-center rounded-full bg-blue-900/10 px-4 text-[15px] font-semibold text-blue-900 hover:bg-blue-900/15">Exporter toutes les données</a>
+        <label className="inline-flex h-10 cursor-pointer items-center rounded-full px-4 text-[15px] font-semibold text-blue-900 ring-1 ring-blue-900/20 hover:bg-blue-900/5">
+          Importer un export…
+          <input type="file" accept=".json,application/json" className="sr-only" onChange={(e) => { pick(e.target.files[0]); e.target.value = ''; }} />
+        </label>
+      </div>
+    </Section>
+  );
+}
+
 function TeamSection({ s }) {
   const urls = (s.lanUrls.length ? s.lanUrls : [s.appUrlSaved || s.appUrl]).map((u) => `${u.replace(/\/$/, '')}/admin`);
   const [copied, setCopied] = useState('');

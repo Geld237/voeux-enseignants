@@ -189,3 +189,15 @@ logiciel ouvert (Windows peut demander d'autoriser le logiciel dans le pare-feu 
    quart d'heure entre deux cours, nombre de jours de présence maximum, durée maximale d'affilée avec un même groupe,
    semaines choisies et rythme (une semaine sur deux strict). Le regroupement sur une demi-journée est une préférence.
    Évaluations, co-interventions, besoins de salle particuliers et ordre entre ressources sont signalés pour arbitrage.
+
+## Espace en ligne (version 1.3) — recommandé
+
+Tout le logiciel tourne aussi en ligne, gratuitement, sur Cloudflare : **https://voeux-enseignants.voeux-gea-6d9ead.workers.dev/admin**.
+Une seule base de données pour toute l'équipe ; chacun se connecte avec **son adresse e-mail et son mot de passe**, mêmes droits pour tous.
+Les enseignants remplissent leur fiche sur la même adresse. Plus besoin d'ordinateur allumé ni de réseau commun.
+
+- Premier compte : code d'installation à lire dans Cloudflare › Compute › Workers › voeux-enseignants › Settings › Variables (`SETUP_CODE`).
+- Collègues : Réglages › Comptes de l'équipe programme › Inviter → envoyer le lien (valable 7 jours).
+- Reprendre les données du logiciel installé : dans le logiciel, Réglages › Transférer les données › Exporter ; dans l'espace en ligne, même endroit › Importer.
+- Pas d'envoi d'e-mails depuis l'espace en ligne : copiez les liens des enseignants (Suivi des réponses).
+- Technique : application Express exécutée dans un Durable Object (SQLite) ; dossier `online/`, mise en ligne par GitHub Actions (`.github/workflows/online.yml`).

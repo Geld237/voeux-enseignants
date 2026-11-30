@@ -209,7 +209,7 @@ export function reset() {
 }
 
 // Exécution directe : node server/db/seed.js [--reset]
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv?.[1] && import.meta.url?.startsWith('file:') && process.argv[1] === fileURLToPath(import.meta.url)) {
   if (process.argv.includes('--reset')) {
     reset();
     console.log('Base vidée.');

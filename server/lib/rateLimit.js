@@ -7,7 +7,7 @@ export function rateLimit({ windowMs, max, skipSuccessful = false }) {
   setInterval(() => {
     const now = Date.now();
     for (const [k, e] of hits) if (now - e.start > windowMs) hits.delete(k);
-  }, windowMs).unref();
+  }, windowMs).unref?.();
   return (req, res, next) => {
     const now = Date.now();
     const key = req.ip;

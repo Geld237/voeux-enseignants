@@ -10,6 +10,7 @@ import AdminRepartition from './pages/admin/AdminRepartition.jsx';
 import AdminCalendar from './pages/admin/AdminCalendar.jsx';
 import AdminGroups from './pages/admin/AdminGroups.jsx';
 import AdminPlanning from './pages/admin/AdminPlanning.jsx';
+import AdminInvitation from './pages/admin/AdminInvitation.jsx';
 import AdminRooms from './pages/admin/AdminRooms.jsx';
 import AdminSettings from './pages/admin/AdminSettings.jsx';
 
@@ -20,6 +21,7 @@ export default function App() {
       <Route path="/acces/:token" element={<MagicLinkLanding />} />
       <Route path="/enseignant" element={<TeacherWizard />} />
       <Route path="/demo/boite" element={<DemoOutbox />} />
+      <Route path="/admin/invitation/:token" element={<AdminInvitation />} />
       <Route path="/admin/fiche/:teacherId" element={<TeacherWizard />} />
       <Route path="/admin" element={<AdminLayout />}>
         <Route index element={<Navigate to="enseignants" replace />} />
