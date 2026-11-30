@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
-import { db, projectRoot } from '../db/connection.js';
+import { db, projectRoot, isCloud } from '../db/connection.js';
 
 const ENV = {
   appUrl: 'APP_URL',
@@ -40,7 +40,10 @@ export const mailConfigured = () => Boolean(getSetting('smtpHost'));
  * créé dans l'application), en version bureau, ou explicitement avec DEMO_MODE=false.
  */
 export const demoMode = () =>
-  process.env.DEMO_MODE !== 'false' && !isDesktop() && !mailConfigured() && !process.env.ADMIN_PASSWORD && !getSetting('passwordHash');
+  process.env.DEMO_MODE !== 'false' && !isCloud && !isDesktop() && !mailConfigured() && !process.env.ADMIN_PASSWORD && !getSetting('passwordHash') && !accountsExist();
+
+/** Des comptes individuels (e-mail + mot de passe) existent : ils remplacent le mot de passe unique. */
+export const accountsExist = () => Boolean(db.prepare('SELECT 1 FROM users WHERE password_hash IS NOT NULL LIMIT 1').get());
 
 /** Adresse à laquelle les enseignants ouvrent leur lien. */
 export function appUrl() {
@@ -49,6 +52,7 @@ export function appUrl() {
   if (online && getSetting('onlineSyncKey')) return online.replace(/\/$/, '');
   const saved = getSetting('appUrl');
   if (saved) return saved.replace(/\/$/, '');
+  if (isCloud) return (process.env.PUBLIC_URL || '').replace(/\/$/, '');
   if (isDesktop()) {
     const ip = lanAddresses()[0];
     return `http://${ip || 'localhost'}:${process.env.PORT || 4310}`;
@@ -63,6 +67,7 @@ export function appUrl() {
 
 /** Adresses IPv4 du poste sur le réseau local (pour que les enseignants puissent se connecter). */
 export function lanAddresses() {
+  if (isCloud) return [];
   return Object.values(os.networkInterfaces())
     .flat()
     .filter((i) => i && i.family === 'IPv4' && !i.internal)
@@ -85,6 +90,7 @@ function verifyHash(password, stored) {
 
 /** 'hash' | 'env' | 'demo' | null (aucun mot de passe : à créer au premier lancement). */
 export function passwordSource() {
+  if (accountsExist()) return 'accounts';
   if (getSetting('passwordHash')) return 'hash';
   if (process.env.ADMIN_PASSWORD) return 'env';
   if (demoMode()) return 'demo';

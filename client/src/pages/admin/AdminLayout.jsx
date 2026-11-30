@@ -110,6 +110,7 @@ export default function AdminLayout() {
           ))}
         </nav>
         <div className="mt-auto space-y-1 px-3">
+          {auth.user && <p className="truncate text-[13px] text-slate-500" title={auth.user.email}>Connecté : {auth.user.name || auth.user.email}</p>}
           <Link to="/" className="block text-[13px] text-blue-900 hover:underline">Page d&apos;accueil enseignants</Link>
           <button type="button" onClick={logout} className="text-[13px] text-red-600 hover:underline">Se déconnecter</button>
         </div>
@@ -177,11 +178,16 @@ function UpdateBanner() {
 }
 
 function AdminLogin({ auth, onLogged }) {
+  const [email, setEmail] = useState('');
+  const [name, setName] = useState('');
+  const [code, setCode] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const setup = auth.needsSetup;
+  const cloudSetup = setup && auth.cloud; // premier compte de l'espace en ligne (code d'installation)
+  const withEmail = auth.accounts || cloudSetup;
 
   async function submit(e) {
     e.preventDefault();
@@ -189,12 +195,13 @@ function AdminLogin({ auth, onLogged }) {
     if (setup && password !== confirm) return setError('Les deux mots de passe ne correspondent pas.');
     setBusy(true);
     try {
-      await api('POST', setup ? '/api/auth/admin-setup' : '/api/auth/admin-login', { password });
+      if (cloudSetup) await api('POST', '/api/auth/account-setup', { code, name, email, password });
+      else await api('POST', setup ? '/api/auth/admin-setup' : '/api/auth/admin-login', withEmail ? { email, password } : { password });
       onLogged();
     } catch (err) {
-      const code = err.body?.error;
-      setError(code === 'bad_password' ? 'Mot de passe incorrect.' : code === 'local_only'
-        ? 'Le mot de passe doit être créé depuis l’ordinateur où le logiciel est installé.' : errorMessage(err));
+      const c = err.body?.error;
+      setError(c === 'bad_password' ? 'Mot de passe incorrect.' : c === 'bad_credentials' ? 'Adresse e-mail ou mot de passe incorrect.'
+        : c === 'local_only' ? 'Le mot de passe doit être créé depuis l’ordinateur où le logiciel est installé.' : errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -206,21 +213,37 @@ function AdminLogin({ auth, onLogged }) {
         <img src="/apple-touch-icon.png" alt="" className="mx-auto mb-4 size-20 rounded-[18px] shadow-md" />
         <h1 className="text-[28px] font-bold tracking-tight">{setup ? 'Bienvenue' : 'Équipe programme'}</h1>
         <p className="mt-1 text-[15px] text-slate-500">
-          {setup ? 'Créez le mot de passe qui protégera l’espace de gestion.' : 'Répartition, calendrier, groupes, salles et suivi des fiches.'}
+          {cloudSetup ? 'Créez le premier compte de l’équipe. Vous inviterez ensuite vos collègues depuis Réglages.'
+            : setup ? 'Créez le mot de passe qui protégera l’espace de gestion.' : 'Répartition, calendrier, groupes, salles et suivi des fiches.'}
         </p>
       </div>
-      {setup && !auth.canSetup ? (
+      {setup && !auth.canSetup && !cloudSetup ? (
         <Alert tone="warning" title={auth.desktop ? 'Configuration à terminer sur le poste principal' : 'Mot de passe à définir sur le serveur'}>
           {auth.desktop
-            ? 'Ouvrez le logiciel sur l\u2019ordinateur où il est installé pour créer le mot de passe.'
+            ? 'Ouvrez le logiciel sur l’ordinateur où il est installé pour créer le mot de passe.'
             : 'Définissez la variable ADMIN_PASSWORD dans le fichier .env du serveur, puis redémarrez-le.'}
         </Alert>
       ) : (
         <Card className="p-5">
           <form onSubmit={submit} className="space-y-4">
-            <Field label={setup ? 'Nouveau mot de passe (8 caractères minimum)' : 'Mot de passe'}>
+            {cloudSetup && (
+              <>
+                <Field label="Code d’installation" hint="Affiché sur GitHub › Actions › « Formulaire en ligne » (résumé de la dernière mise en ligne).">
+                  <input className={`${inputClass(!!error)} font-mono`} value={code} onChange={(e) => setCode(e.target.value)} autoComplete="off" autoFocus />
+                </Field>
+                <Field label="Votre nom">
+                  <input className={inputClass(false)} value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />
+                </Field>
+              </>
+            )}
+            {withEmail && (
+              <Field label="Adresse e-mail">
+                <input type="email" autoComplete="username" className={inputClass(!!error)} value={email} onChange={(e) => setEmail(e.target.value)} autoFocus={!cloudSetup} />
+              </Field>
+            )}
+            <Field label={setup ? `Nouveau mot de passe (${cloudSetup ? 10 : 8} caractères minimum)` : 'Mot de passe'}>
               <input type="password" autoComplete={setup ? 'new-password' : 'current-password'} className={inputClass(!!error)} value={password}
-                onChange={(e) => setPassword(e.target.value)} autoFocus />
+                onChange={(e) => setPassword(e.target.value)} autoFocus={!withEmail} />
             </Field>
             {setup && (
               <Field label="Confirmer le mot de passe">
@@ -229,7 +252,7 @@ function AdminLogin({ auth, onLogged }) {
             )}
             {error && <Alert tone="error">{error}</Alert>}
             {auth.demoPassword && <Alert tone="warning">Mode démonstration : le mot de passe est <strong>demo</strong>.</Alert>}
-            <Button type="submit" size="lg" disabled={busy || !password} className="w-full">
+            <Button type="submit" size="lg" disabled={busy || !password || (withEmail && !email) || (cloudSetup && !code)} className="w-full">
               {busy ? 'Un instant…' : setup ? 'Créer et continuer' : 'Se connecter'}
             </Button>
           </form>

@@ -1,64 +1,96 @@
-import 'dotenv/config';
-import { DatabaseSync } from 'node:sqlite'; // SQLite intégré à Node.js (≥ 22.13) : rien à compiler
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-export const projectRoot = path.resolve(here, '..', '..');
-
-export const dbPath = path.resolve(projectRoot, process.env.DB_PATH || './data/app.db');
-fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-
-export const db = new DatabaseSync(dbPath);
-db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
-
 /**
- * db.transaction(fn) renvoie une fonction qui exécute fn dans une transaction :
- * tout est validé si fn se termine, tout est annulé si elle lève une erreur.
+ * Base de données.
+ * - Logiciel de bureau / serveur Node : SQLite intégré à Node.js (node:sqlite, ≥ 22.13), fichier data/app.db.
+ * - Espace en ligne (Cloudflare) : SQLite d'un « Durable Object », fourni avant le chargement de ce module
+ *   par cloud/src/index.js (globalThis.__voeuxCloud = { sql, transactionSync, schema }).
+ * Les deux exposent la même interface : db.prepare(sql).get/all/run, db.exec, db.transaction(fn).
  */
-db.transaction = (fn) => (...args) => {
-  db.exec('BEGIN');
-  try {
-    const result = fn(...args);
-    db.exec('COMMIT');
-    return result;
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
-};
+const cloud = globalThis.__voeuxCloud || null;
+export const isCloud = Boolean(cloud);
 
-/**
- * Version du schéma.
- * - v1 → v2 (fiche de vœux détaillée) : structure incompatible, la base v1 (prototype) est recréée à vide.
- * - v2 → v3 (groupes et salles) : ajout de tables, les données sont conservées.
- */
+export let db;
+export let projectRoot = '/';
+export let dbPath = '';
 export const SCHEMA_VERSION = 3;
-const currentVersion = db.prepare('PRAGMA user_version').get().user_version;
 /** Version de la base avant ce démarrage (0 = base neuve). Sert aux migrations ponctuelles. */
-export const previousVersion = currentVersion;
-const hasTables = db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='campaigns'").get().n > 0;
-if (hasTables && currentVersion < 2) {
-  console.warn(`Base de données au format v${currentVersion} (prototype) : recréée au format v${SCHEMA_VERSION}.`);
-  db.exec('PRAGMA foreign_keys = OFF');
-  for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()) {
-    db.exec(`DROP TABLE IF EXISTS "${name}"`);
-  }
-  db.exec('PRAGMA foreign_keys = ON');
-}
-db.exec(fs.readFileSync(path.join(here, 'schema.sql'), 'utf8'));
-db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+export let previousVersion = SCHEMA_VERSION;
 
-// Correctif : le journal des e-mails doit accepter « queued » (e-mail non configuré → boîte d'envoi).
-const logSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='email_log'").get()?.sql || '';
-if (logSql && !logSql.includes("'queued'")) {
-  db.exec(`BEGIN;
-    ALTER TABLE email_log RENAME TO email_log_old;
-    ${fs.readFileSync(path.join(here, 'schema.sql'), 'utf8').match(/CREATE TABLE IF NOT EXISTS email_log \([\s\S]*?\n\);/)[0]}
-    INSERT INTO email_log SELECT * FROM email_log_old;
-    DROP TABLE email_log_old;
-    COMMIT;`);
+if (cloud) {
+  const { sql, transactionSync, schema } = cloud;
+  const args = (p) => p.map((v) => (v === undefined ? null : typeof v === 'boolean' ? Number(v) : v));
+  db = {
+    prepare(text) {
+      return {
+        get: (...p) => sql.exec(text, ...args(p)).toArray()[0],
+        all: (...p) => sql.exec(text, ...args(p)).toArray(),
+        run: (...p) => {
+          const cur = sql.exec(text, ...args(p));
+          cur.toArray();
+          const changes = cur.rowsWritten;
+          const lastInsertRowid = sql.exec('SELECT last_insert_rowid() AS id').one().id;
+          return { changes, lastInsertRowid };
+        },
+      };
+    },
+    exec: (text) => {
+      sql.exec(text);
+    },
+    transaction: (fn) => (...a) => transactionSync(() => fn(...a)),
+    close() {},
+  };
+  const hadTables = sql.exec("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='campaigns'").one().n > 0;
+  previousVersion = hadTables ? SCHEMA_VERSION : 0;
+  sql.exec(schema);
+} else {
+  await import('dotenv/config');
+  const { DatabaseSync } = await import('node:sqlite'); // rien à compiler
+  const fs = (await import('node:fs')).default;
+  const path = (await import('node:path')).default;
+  const { fileURLToPath } = await import('node:url');
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  projectRoot = path.resolve(here, '..', '..');
+  dbPath = path.resolve(projectRoot, process.env.DB_PATH || './data/app.db');
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+
+  db = new DatabaseSync(dbPath);
+  db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
+  /** db.transaction(fn) : tout est validé si fn se termine, tout est annulé si elle lève une erreur. */
+  db.transaction = (fn) => (...a) => {
+    db.exec('BEGIN');
+    try {
+      const result = fn(...a);
+      db.exec('COMMIT');
+      return result;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  };
+  // v1 → v2 : structure incompatible, base recréée à vide ; v2 → v3 : tables ajoutées.
+  const currentVersion = db.prepare('PRAGMA user_version').get().user_version;
+  previousVersion = currentVersion;
+  const hasTables = db.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table' AND name='campaigns'").get().n > 0;
+  if (hasTables && currentVersion < 2) {
+    console.warn(`Base de données au format v${currentVersion} (prototype) : recréée au format v${SCHEMA_VERSION}.`);
+    db.exec('PRAGMA foreign_keys = OFF');
+    for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all()) {
+      db.exec(`DROP TABLE IF EXISTS "${name}"`);
+    }
+    db.exec('PRAGMA foreign_keys = ON');
+  }
+  const schema = fs.readFileSync(path.join(here, 'schema.sql'), 'utf8');
+  db.exec(schema);
+  db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+  // Correctif : le journal des e-mails doit accepter « queued » (e-mail non configuré → boîte d'envoi).
+  const logSql = db.prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='email_log'").get()?.sql || '';
+  if (logSql && !logSql.includes("'queued'")) {
+    db.exec(`BEGIN;
+      ALTER TABLE email_log RENAME TO email_log_old;
+      ${schema.match(/CREATE TABLE IF NOT EXISTS email_log \([\s\S]*?\n\);/)[0]}
+      INSERT INTO email_log SELECT * FROM email_log_old;
+      DROP TABLE email_log_old;
+      COMMIT;`);
+  }
 }
 
 export const nowIso = () => new Date().toISOString();

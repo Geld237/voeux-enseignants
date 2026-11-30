@@ -152,3 +152,25 @@ test('travail à deux : version des données et refus d’une vue périmée', as
   const base2 = r2.body.course.assignments.find((a) => a.groupName === 'TD2').updatedAt;
   assert.equal((await moi('PUT', '/api/admin/assignments', { courseId: course, type: 'TD', groupName: 'TD2', teacherId: t2, hours: 10, baseUpdatedAt: base2 })).status, 200);
 });
+
+test('comptes individuels : premier compte, invitation, connexion par e-mail, l’ancien mot de passe ne sert plus', async () => {
+  const post = async (url, body, ck = cookie) => {
+    const r = await fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base, ...(ck ? { Cookie: ck } : {}) }, body: JSON.stringify(body) });
+    return { status: r.status, body: await r.json().catch(() => ({})), ck: r.headers.get('set-cookie')?.split(';')[0] };
+  };
+  const first = await post('/api/admin/users', { email: 'Moi@IUT.fr', name: 'Moi', password: 'motdepasse-solide' });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const inv = await post('/api/admin/users', { email: 'george@iut.fr', name: 'George' });
+  const token = inv.body.link.split('/admin/invitation/')[1];
+  assert.equal((await post(`/api/auth/invitation/${token}`, { password: 'court' }, null)).status, 422);
+  const acc = await post(`/api/auth/invitation/${token}`, { password: 'george-motdepasse' }, null);
+  assert.equal(acc.status, 200);
+  assert.equal((await post(`/api/auth/invitation/${token}`, { password: 'george-motdepasse' }, null)).status, 410, 'invitation réutilisable');
+  assert.equal((await post('/api/auth/admin-login', { password: 'secret-test' }, null)).status, 401, 'ancien mot de passe encore accepté');
+  assert.equal((await post('/api/auth/admin-login', { email: 'moi@iut.fr', password: 'faux-faux-faux' }, null)).status, 401);
+  const ok = await post('/api/auth/admin-login', { email: 'moi@iut.fr', password: 'motdepasse-solide' }, null);
+  assert.equal(ok.status, 200);
+  const me = await (await fetch(base + '/api/auth/admin', { headers: { Cookie: ok.ck } })).json();
+  assert.equal(me.user.email, 'moi@iut.fr');
+  assert.equal(me.accounts, true);
+});

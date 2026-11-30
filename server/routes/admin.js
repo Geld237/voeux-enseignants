@@ -28,13 +28,14 @@ import { WEEK_KINDS } from '../../shared/calendar.js';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { projectRoot, dbPath } from '../db/connection.js';
+import { projectRoot, dbPath, isCloud } from '../db/connection.js';
 import { issueToken, tokenTtlDays } from '../lib/tokens.js';
 import { sendTestEmail } from '../lib/mailer.js';
 import { buildFicheWorkbook, parseFicheWorkbook, norm as normText } from '../lib/excelFiche.js';
 import * as P from '../lib/planner.js';
 import * as B from '../lib/backup.js';
 import * as O from '../lib/online.js';
+import * as U from '../lib/users.js';
 import { dataVersion } from '../lib/changes.js';
 import {
   appUrl, getSetting, setSetting, lanAddresses, isDesktop, mailConfigured, passwordSource, checkPassword, hashPassword, demoMode,
@@ -1116,13 +1117,15 @@ router.get('/export.json', (_req, res) => {
 
 /* ---------- réglages ---------- */
 
-const version = () => JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8')).version;
+const version = () => (isCloud ? process.env.APP_VERSION || '' : JSON.parse(fs.readFileSync(path.join(projectRoot, 'package.json'), 'utf8')).version);
 const port = () => Number(process.env.PORT || (isDesktop() ? 4310 : 3001));
 
 function settingsView() {
   return {
     version: version(),
     desktop: isDesktop(),
+    cloud: isCloud,
+    accounts: passwordSource() === 'accounts',
     appUrl: appUrl(),
     appUrlSaved: getSetting('appUrl') || '',
     lanUrls: lanAddresses().map((ip) => `http://${ip}:${port()}`),
@@ -1165,6 +1168,96 @@ router.put('/settings', (req, res) => {
   }
   for (const [k, v] of Object.entries(d)) if (v !== undefined) setSetting(k, k === 'appUrl' ? v.replace(/\/$/, '') : v);
   res.json(settingsView());
+});
+
+/* ---------- transfert complet des données (logiciel installé ↔ espace en ligne) ---------- */
+
+// Ni les sessions, ni les comptes, ni les réglages propres à un poste ne sont transférés.
+const NOT_TRANSFERRED = new Set(['sessions', 'user_sessions', 'users', 'rate_limits']);
+const LOCAL_SETTINGS = new Set(['passwordHash', 'onlineUrl', 'onlineSyncKey', 'onlineLast', 'backupDir', 'backupLast', 'appUrl']);
+const transferTables = () =>
+  db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY rowid").all()
+    .map((t) => t.name)
+    .filter((n) => !NOT_TRANSFERRED.has(n) && !n.startsWith('_'));
+
+router.get('/transfer/export.json', (_req, res) => {
+  const tables = {};
+  for (const t of transferTables()) {
+    let rows = db.prepare(`SELECT * FROM "${t}"`).all().map((r) => ({ ...r }));
+    if (t === 'settings') rows = rows.filter((r) => !LOCAL_SETTINGS.has(r.key));
+    tables[t] = rows;
+  }
+  res.set('Content-Disposition', `attachment; filename="voeux-donnees-${new Date().toISOString().slice(0, 10)}.json"`);
+  res.json({ format: 'voeux-enseignants', version: 1, exportedAt: nowIso(), tables });
+});
+
+/** Remplace toutes les données (sauf comptes et réglages du poste) par celles d'un export. */
+router.post('/transfer/import', (req, res) => {
+  const dump = req.body;
+  if (dump?.format !== 'voeux-enseignants' || typeof dump.tables !== 'object') return res.status(422).json({ error: 'invalid', message: 'Ce fichier n’est pas un export du logiciel.' });
+  const known = transferTables();
+  const counts = {};
+  try {
+    db.transaction(() => {
+      for (const t of [...known].reverse()) {
+        if (t === 'settings') db.prepare(`DELETE FROM settings WHERE key NOT IN (${[...LOCAL_SETTINGS].map(() => '?').join(',')})`).run(...LOCAL_SETTINGS);
+        else db.prepare(`DELETE FROM "${t}"`).run();
+      }
+      for (const t of known) {
+        const rows = Array.isArray(dump.tables[t]) ? dump.tables[t] : [];
+        counts[t] = 0;
+        for (const r of rows) {
+          if (t === 'settings' && LOCAL_SETTINGS.has(r.key)) continue;
+          const cols = Object.keys(r).filter((k) => /^[a-z_][a-z0-9_]*$/i.test(k));
+          if (!cols.length) continue;
+          db.prepare(`INSERT INTO "${t}" (${cols.map((c) => `"${c}"`).join(',')}) VALUES (${cols.map(() => '?').join(',')})`).run(...cols.map((c) => r[c]));
+          counts[t] += 1;
+        }
+      }
+    })();
+  } catch (e) {
+    return res.status(422).json({ error: 'invalid', message: `Import impossible : ${e.message}` });
+  }
+  res.json({ ok: true, counts });
+});
+
+/* ---------- comptes de l'équipe ---------- */
+
+router.get('/users', (req, res) => res.json({ users: U.listUsers(), me: U.userOfSession(req.cookies?.sid) }));
+
+/** Invite un collègue (ou crée le premier compte, en version installée, à partir de la session actuelle). */
+router.post('/users', (req, res) => {
+  try {
+    if (!U.hasAccounts()) {
+      // Premier compte : l'auteur de la demande choisit son mot de passe tout de suite.
+      const user = U.createAccount(req.body || {});
+      U.linkSession(req.cookies?.sid, user.id);
+      return res.json({ users: U.listUsers(), me: user, created: true });
+    }
+    const { token, expires } = U.invite(req.body || {});
+    res.json({ users: U.listUsers(), link: `${appUrl()}/admin/invitation/${token}`, expires });
+  } catch (e) {
+    res.status(422).json({ error: 'validation', message: e.message });
+  }
+});
+router.delete('/users/:id', (req, res) => {
+  const me = U.userOfSession(req.cookies?.sid);
+  const id = Number(req.params.id);
+  if (me?.id === id) return res.status(422).json({ error: 'validation', message: 'Vous ne pouvez pas supprimer votre propre compte.' });
+  if (U.listUsers().filter((u) => u.active && u.id !== id).length === 0) return res.status(422).json({ error: 'validation', message: 'Il doit rester au moins un compte actif.' });
+  U.removeUser(id);
+  res.json({ users: U.listUsers() });
+});
+router.put('/users/me/password', (req, res) => {
+  const me = U.userOfSession(req.cookies?.sid);
+  if (!me) return res.status(409).json({ error: 'validation', message: 'Session sans compte : reconnectez-vous avec votre adresse e-mail.' });
+  try {
+    U.changePassword(me.id, req.body?.current, req.body?.next);
+    // la session actuelle a été fermée avec les autres : on la rouvre
+    res.json({ ok: true, relogin: true });
+  } catch (e) {
+    res.status(422).json({ error: 'validation', message: e.message });
+  }
 });
 
 /* ---------- travail à plusieurs ---------- */

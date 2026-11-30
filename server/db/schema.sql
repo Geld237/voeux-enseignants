@@ -204,3 +204,20 @@ CREATE TABLE IF NOT EXISTS placements (
   locked         INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS placements_campaign ON placements (campaign_id, week);
+
+-- Comptes de l'équipe programme (adresse e-mail + mot de passe individuel, mêmes droits pour tous)
+CREATE TABLE IF NOT EXISTS users (
+  id             INTEGER PRIMARY KEY,
+  email          TEXT NOT NULL UNIQUE,
+  name           TEXT NOT NULL DEFAULT '',
+  password_hash  TEXT,                         -- NULL tant que l'invitation n'est pas acceptée
+  invite_hash    TEXT,
+  invite_expires TEXT,
+  created_at     TEXT NOT NULL,
+  last_login_at  TEXT
+);
+-- Qui est connecté derrière une session d'équipe (pour « mon compte »)
+CREATE TABLE IF NOT EXISTS user_sessions (
+  session_hash  TEXT PRIMARY KEY,
+  user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
+);

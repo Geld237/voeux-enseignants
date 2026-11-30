@@ -17,7 +17,7 @@ import adminRoutes from './routes/admin.js';
 import demoRoutes from './routes/demo.js';
 
 // Le logiciel de bureau ne lit pas de fichier .env (réglages dans l'application) ; la version serveur, si.
-if (process.env.APP_MODE !== 'desktop') dotenv.config({ quiet: true });
+if (process.env.APP_MODE !== 'desktop' && !globalThis.__voeuxCloud) dotenv.config({ quiet: true });
 
 /** En-têtes de sécurité (équivalent minimal de helmet). */
 function securityHeaders(_req, res, next) {
@@ -54,6 +54,7 @@ export function createApp() {
   app.use(securityHeaders);
   app.use('/api', sameOrigin);
   app.use('/api/admin/excel/import', express.json({ limit: '15mb' }));
+  app.use('/api/admin/transfer/import', express.json({ limit: '40mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
   // Formulaire en ligne : toute modification réussie (lien créé, fiche corrigée…) y est publiée peu après.
@@ -102,7 +103,7 @@ export function startServer({ port = Number(process.env.PORT || 3001), host = is
   if (seedIfEmpty({ withTeachers: demoMode() })) console.log('Base vide : campagne initiale créée.');
   ensureSetup();
   purgeExpiredSessions();
-  setInterval(purgeExpiredSessions, 3_600_000).unref();
+  setInterval(purgeExpiredSessions, 3_600_000).unref?.();
   if (isDesktop()) startAutoBackup();
   startAutoSync();
   return new Promise((resolve, reject) => {
