@@ -12,7 +12,7 @@ export { backupNow, backupDir };
 import { purgeExpiredSessions } from './lib/sessions.js';
 import authRoutes from './routes/auth.js';
 import teacherRoutes from './routes/teacher.js';
-import adminRoutes from './routes/admin.js';
+import adminRoutes from './routes/admin/index.js';
 import demoRoutes from './routes/demo.js';
 
 // Le logiciel de bureau ne lit pas de fichier .env (réglages dans l'application) ; la version serveur, si.

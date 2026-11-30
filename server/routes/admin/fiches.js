@@ -1,0 +1,103 @@
+/** Fiche d’un enseignant ouverte par l’équipe, et fiches de vœux Excel (modèle, import). */
+import { Router } from 'express';
+import { db, nowIso } from '../../db/connection.js';
+import { buildFicheRouter } from '../teacher.js';
+import * as R from '../../lib/responses.js';
+import { buildFicheWorkbook, parseFicheWorkbook, norm as normText } from '../../lib/excelFiche.js';
+import { campaignOf } from './common.js';
+import { teacherRows } from './teachers.js';
+
+const router = Router();
+
+/* ---------- fiche d'un enseignant ouverte par l'équipe programme ---------- */
+
+const ficheRouter = buildFicheRouter({ asAdmin: true });
+router.use('/fiches/:teacherId', (req, res, next) => {
+  const t = db.prepare('SELECT id FROM teachers WHERE id = ?').get(Number(req.params.teacherId));
+  if (!t) return res.status(404).json({ error: 'not_found' });
+  req.teacherId = t.id;
+  req.campaignId = campaignOf().id;
+  next();
+}, ficheRouter);
+
+/* ---------- fiche de vœux Excel ---------- */
+
+router.get('/excel/fiche.xlsx', async (req, res) => {
+  const c = campaignOf();
+  const courses = R.getCourses(c.id, { activeOnly: true });
+  let teacher = null;
+  let draft = null;
+  if (req.query.teacherId) {
+    const t = db.prepare('SELECT * FROM teachers WHERE id = ?').get(Number(req.query.teacherId));
+    if (!t) return res.status(404).json({ error: 'not_found' });
+    teacher = { id: t.id, lastName: t.last_name, firstName: t.first_name, email: t.email, contactEmail: t.contact_email, phone: t.phone };
+    draft = R.getResponse(t.id, c.id).draft;
+  }
+  const buf = await buildFicheWorkbook({ campaign: c, courses, teacher, draft });
+  const name = teacher ? `Fiche de voeux - ${teacher.lastName} ${teacher.firstName}` : 'Fiche de voeux';
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${name.normalize('NFD').replace(/[^\w .-]/g, '')}.xlsx"`);
+  res.send(Buffer.from(buf));
+});
+
+/** Import : { file: base64, filename, teacherId?, confirm? }. Sans confirm → aperçu seulement. */
+router.post('/excel/import', async (req, res) => {
+  const c = campaignOf();
+  const b64 = String(req.body?.file || '');
+  if (!b64 || b64.length > 14_000_000) return res.status(422).json({ error: 'invalid', message: 'Fichier absent ou trop volumineux (10 Mo maximum).' });
+  let parsed;
+  try {
+    parsed = await parseFicheWorkbook(Buffer.from(b64, 'base64'), { campaign: c, courses: R.getCourses(c.id, { activeOnly: true }) });
+  } catch (e) {
+    return res.status(422).json({ error: 'invalid', message: e.message });
+  }
+  const { teacher: tx, teacherIdHint, draft, issues, validation } = parsed;
+  // Qui est l'enseignant ? choix explicite > e-mail > fiche pré-remplie (si le nom concorde) > nom
+  const all = db.prepare('SELECT * FROM teachers').all();
+  const sameName = (x) => tx.lastName && normText(x.last_name) === normText(tx.lastName) && (!tx.firstName || normText(x.first_name) === normText(tx.firstName));
+  let t = null;
+  if (req.body?.teacherId) t = all.find((x) => x.id === Number(req.body.teacherId)) || null;
+  if (!t && tx.email) t = all.find((x) => x.email?.toLowerCase() === tx.email || x.contact_email?.toLowerCase() === tx.email) || null;
+  if (!t && teacherIdHint) {
+    const h = all.find((x) => x.id === teacherIdHint);
+    if (h && (!tx.lastName || sameName(h))) t = h;
+    else if (h) issues.push(`Fiche préparée pour ${h.last_name} ${h.first_name}, mais remplie au nom de ${tx.lastName} ${tx.firstName} : choisissez l’enseignant.`);
+  }
+  if (!t && tx.lastName) {
+    const same = all.filter(sameName);
+    if (same.length === 1) [t] = same;
+    else if (same.length > 1) issues.push(`Plusieurs enseignants s’appellent ${tx.lastName} : choisissez le bon.`);
+  }
+  const current = t ? R.getResponse(t.id, c.id) : null;
+  const summary = {
+    filename: String(req.body?.filename || ''),
+    teacher: t ? { id: t.id, name: `${t.last_name} ${t.first_name}`, state: current.state } : null,
+    found: tx,
+    wishes: draft.wishes.length,
+    interventions: draft.wishes.reduce((n, w) => n + w.interventions.length, 0),
+    slots: Object.keys(draft.availability).length,
+    issues,
+    errors: validation.errors.map((e) => e.message),
+    warnings: validation.warnings.map((e) => e.message),
+    saved: false,
+  };
+  if (!req.body?.confirm || !t) return res.json(summary);
+  // E-mail de contact : seulement s'il est valide et n'appartient pas à un autre enseignant.
+  const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(tx.email) && !all.some((x) => x.id !== t.id && (x.email?.toLowerCase() === tx.email || x.contact_email?.toLowerCase() === tx.email));
+  db.prepare('UPDATE teachers SET contact_email = COALESCE(?, contact_email), phone = COALESCE(NULLIF(?, \'\'), phone), updated_at = ? WHERE id = ?').run(emailOk ? tx.email : null, tx.phone.slice(0, 30), nowIso(), t.id);
+  // Champs absents du modèle Excel : repris de la fiche existante.
+  const before = current?.draft?.wishes || [];
+  for (const w of draft.wishes) {
+    const old = before.find((x) => x.courseId === w.courseId);
+    if (!old) continue;
+    w.preferredRooms = old.preferredRooms || [];
+    w.afterCourseId = old.afterCourseId ?? null;
+    w.extraHoursReason = old.extraHoursReason || '';
+    if (!w.roomNote) w.roomNote = old.roomNote || '';
+  }
+  R.saveDraft(t.id, c.id, draft, c.config);
+  db.prepare('UPDATE responses SET submitted_at = NULL WHERE teacher_id = ? AND campaign_id = ?').run(t.id, c.id);
+  res.json({ ...summary, saved: true, teachers: teacherRows(c) });
+});
+
+export default router;

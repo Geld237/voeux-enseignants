@@ -1,0 +1,161 @@
+/** Groupes TD / TP (onglet Groupes). */
+import { Router } from 'express';
+import { z } from 'zod';
+import { db } from '../../db/connection.js';
+import * as R from '../../lib/responses.js';
+import { campaignOf, conflict, isUnique, parse, str } from './common.js';
+
+const router = Router();
+
+/* ---------- groupes ---------- */
+
+const groupSchema = z.object({
+  semester: str(10).min(1),
+  name: str(40).min(1, 'Nom obligatoire'),
+  type: z.enum(['TD', 'TP']),
+  parcours: str(20).nullable().optional(),
+  parentId: z.number().int().positive().nullable().optional(),
+  size: z.number().int().min(0).max(1000).nullable().optional(),
+  sort: z.number().int().min(0).max(10000).optional(),
+});
+
+router.get('/groups', (_req, res) => {
+  const c = campaignOf();
+  res.json({ groups: R.getGroups(c.id), semesters: c.config.allSemesters, parcours: c.config.parcours });
+});
+
+router.post('/groups', (req, res) => {
+  const c = campaignOf();
+  const g = parse(groupSchema, req.body, res);
+  if (!g) return;
+  const sort = g.sort ?? (db.prepare('SELECT COALESCE(MAX(sort), 0) + 1 AS n FROM groups WHERE campaign_id = ?').get(c.id).n);
+  try {
+    db.prepare('INSERT INTO groups (campaign_id, semester, name, type, parcours, parent_id, size, sort) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+      c.id, g.semester, g.name, g.type, g.parcours || null, g.type === 'TP' ? g.parentId ?? null : null, g.size ?? null, sort
+    );
+  } catch (e) {
+    if (isUnique(e)) return conflict(res, `Le groupe ${g.name} existe déjà en ${g.semester}.`);
+    throw e;
+  }
+  res.json({ groups: R.getGroups(c.id) });
+});
+
+router.put('/groups/:id', (req, res) => {
+  const c = campaignOf();
+  const g = parse(groupSchema, req.body, res);
+  if (!g) return;
+  const old = db.prepare('SELECT * FROM groups WHERE id = ? AND campaign_id = ?').get(Number(req.params.id), c.id);
+  if (!old) return res.status(404).json({ error: 'not_found' });
+  try {
+    db.transaction(() => {
+      db.prepare('UPDATE groups SET semester = ?, name = ?, type = ?, parcours = ?, parent_id = ?, size = ?, sort = ? WHERE id = ?').run(
+        g.semester, g.name, g.type, g.parcours || null, g.type === 'TP' ? g.parentId ?? null : null, g.size ?? null, g.sort ?? old.sort, old.id
+      );
+      // Un renommage suit dans les affectations et les fiches, uniquement pour les ressources du même semestre.
+      if (old.name !== g.name) renameGroupEverywhere(c.id, old.semester, old.name, g.name);
+      // Le parcours d'un TD s'applique à ses TP.
+      if (g.type === 'TD' && (old.parcours || null) !== (g.parcours || null)) {
+        db.prepare('UPDATE groups SET parcours = ? WHERE parent_id = ?').run(g.parcours || null, old.id);
+      }
+    })();
+  } catch (e) {
+    if (isUnique(e)) return conflict(res, `Le groupe ${g.name} existe déjà en ${g.semester}.`);
+    throw e;
+  }
+  res.json({ groups: R.getGroups(c.id) });
+});
+
+router.delete('/groups/:id', (req, res) => {
+  const c = campaignOf();
+  const g = db.prepare('SELECT * FROM groups WHERE id = ? AND campaign_id = ?').get(Number(req.params.id), c.id);
+  if (!g) return res.status(404).json({ error: 'not_found' });
+  let removed = 0;
+  db.transaction(() => {
+    removed = db.prepare(
+      `DELETE FROM assignments WHERE campaign_id = ? AND group_name = ?
+         AND course_id IN (SELECT id FROM courses WHERE campaign_id = ? AND semester = ?)`
+    ).run(c.id, g.name, c.id, g.semester).changes;
+    db.prepare('DELETE FROM groups WHERE id = ?').run(g.id);
+  })();
+  res.json({ groups: R.getGroups(c.id), removedAssignments: removed });
+});
+
+/** Groupes (et TP) touchés par la suppression d'un groupe : pour la confirmation. */
+router.get('/groups/:id/impact', (req, res) => {
+  const c = campaignOf();
+  const g = db.prepare('SELECT * FROM groups WHERE id = ? AND campaign_id = ?').get(Number(req.params.id), c.id);
+  if (!g) return res.status(404).json({ error: 'not_found' });
+  const assignments = db.prepare(
+    `SELECT COUNT(*) n FROM assignments WHERE campaign_id = ? AND group_name = ?
+       AND course_id IN (SELECT id FROM courses WHERE campaign_id = ? AND semester = ?)`
+  ).get(c.id, g.name, c.id, g.semester).n;
+  const tps = db.prepare('SELECT COUNT(*) n FROM groups WHERE parent_id = ?').get(g.id).n;
+  res.json({ assignments, tps });
+});
+
+/** Création d'une série de TD (et de leurs TP) en une seule opération ; les noms existants sont ignorés. */
+router.post('/groups/generate', (req, res) => {
+  const c = campaignOf();
+  const p = parse(z.object({
+    semester: str(10).min(1), prefix: str(20).min(1), count: z.number().int().min(1).max(30),
+    tpPerTd: z.number().int().min(0).max(5), size: z.number().int().min(0).max(1000).nullable().optional(), parcours: str(20).nullable().optional(),
+  }), req.body, res);
+  if (!p) return;
+  const created = [];
+  const skipped = [];
+  const exists = (name) => db.prepare('SELECT id FROM groups WHERE campaign_id = ? AND semester = ? AND name = ?').get(c.id, p.semester, name);
+  let sort = db.prepare('SELECT COALESCE(MAX(sort), 0) AS n FROM groups WHERE campaign_id = ?').get(c.id).n;
+  const ins = db.prepare('INSERT INTO groups (campaign_id, semester, name, type, parcours, parent_id, size, sort) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  db.transaction(() => {
+    for (let i = 1; i <= p.count; i += 1) {
+      const name = `${p.prefix}${i}`;
+      let td = exists(name);
+      if (td) skipped.push(name);
+      else {
+        td = { id: ins.run(c.id, p.semester, name, 'TD', p.parcours || null, null, p.size || null, (sort += 1)).lastInsertRowid };
+        created.push(name);
+      }
+      for (let k = 0; k < p.tpPerTd; k += 1) {
+        const base = p.prefix.replace(/^TD/i, 'TP');
+        const tpName = base === p.prefix ? `${name}-${'ABCDE'[k]}` : `${base}${i}${'ABCDE'[k]}`;
+        if (exists(tpName)) skipped.push(tpName);
+        else {
+          ins.run(c.id, p.semester, tpName, 'TP', p.parcours || null, td.id, p.size ? Math.ceil(p.size / p.tpPerTd) : null, (sort += 1));
+          created.push(tpName);
+        }
+      }
+    }
+  })();
+  res.json({ created, skipped, groups: R.getGroups(c.id) });
+});
+
+function renameGroupEverywhere(campaignId, semester, oldName, newName) {
+  db.prepare(
+    `UPDATE assignments SET group_name = ? WHERE campaign_id = ? AND group_name = ?
+       AND course_id IN (SELECT id FROM courses WHERE campaign_id = ? AND semester = ?)`
+  ).run(newName, campaignId, oldName, campaignId, semester);
+  const courseIds = new Set(db.prepare('SELECT id FROM courses WHERE campaign_id = ? AND semester = ?').all(campaignId, semester).map((x) => x.id));
+  for (const r of db.prepare('SELECT id, data FROM responses WHERE campaign_id = ?').all(campaignId)) {
+    const d = JSON.parse(r.data || '{}');
+    let changed = false;
+    for (const w of d.wishes || []) {
+      if (!courseIds.has(w.courseId)) continue;
+      for (const iv of w.interventions || []) {
+        if (iv.groups?.includes(oldName)) {
+          iv.groups = iv.groups.map((x) => (x === oldName ? newName : x));
+          changed = true;
+        }
+      }
+    }
+    if (changed) db.prepare('UPDATE responses SET data = ? WHERE id = ?').run(JSON.stringify(d), r.id);
+    // la vue « à plat » suit
+    if (changed) {
+      for (const w of db.prepare('SELECT id, groups FROM wishes WHERE response_id = ? AND course_id IN (' + [...courseIds].join(',') + ')').all(r.id)) {
+        const gs = JSON.parse(w.groups).map((x) => (x === oldName ? newName : x));
+        db.prepare('UPDATE wishes SET groups = ? WHERE id = ?').run(JSON.stringify(gs), w.id);
+      }
+    }
+  }
+}
+
+export default router;
