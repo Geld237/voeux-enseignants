@@ -1,0 +1,447 @@
+/**
+ * Fiche de vœux au format Excel.
+ *
+ * - buildFicheWorkbook : modèle à envoyer aux enseignants qui préfèrent Excel (listes déroulantes
+ *   pour les ressources, types, durées, disponibilités…), éventuellement pré-rempli à leur nom.
+ * - parseFicheWorkbook : relit une fiche renvoyée et la transforme en fiche de l'application
+ *   (même format que le formulaire en ligne), avec la liste des points à vérifier.
+ */
+import ExcelJS from 'exceljs';
+import { EVALUATION_KINDS, RHYTHMS, ROOM_NEEDS, emptyDraft, normalizeDraft, slotKey, validateSubmission } from '../../shared/schemas.js';
+
+const FORMAT_VERSION = '1';
+const LEVELS = { preferred: 'Préféré', possible: 'Possible', avoid: 'À éviter', unavailable: 'Impossible' };
+const YES_NO = ['Oui', 'Non'];
+const fmtH = (h) => (Number.isInteger(h) ? `${h}h` : `${Math.floor(h)}h${String(Math.round((h % 1) * 60)).padStart(2, '0')}`);
+const courseLabel = (c) => `${c.code} — ${c.title}`;
+const WISH_ROWS = 40;
+
+const BLUE = 'FF0066D6';
+const GREY = 'FFF2F2F7';
+const headerStyle = (cell) => {
+  cell.font = { bold: true, color: { argb: 'FFFFFFFF' } };
+  cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: BLUE } };
+  cell.alignment = { vertical: 'middle', wrapText: true };
+};
+const inputFill = (cell) => {
+  cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFFFFF' } };
+  cell.border = { top: { style: 'thin', color: { argb: 'FFC7C7CC' } }, bottom: { style: 'thin', color: { argb: 'FFC7C7CC' } }, left: { style: 'thin', color: { argb: 'FFC7C7CC' } }, right: { style: 'thin', color: { argb: 'FFC7C7CC' } } };
+};
+const list = (ref) => ({ type: 'list', allowBlank: true, showErrorMessage: true, errorTitle: 'Valeur non prévue', error: 'Choisissez une valeur dans la liste.', formulae: [ref] });
+
+export async function buildFicheWorkbook({ campaign, courses, teacher = null, draft = null }) {
+  const cfg = campaign.config;
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Vœux enseignants';
+
+  /* --- Listes (cachées) --- */
+  const L = wb.addWorksheet('Listes', { state: 'veryHidden' });
+  const columns = {
+    A: courses.map(courseLabel),
+    B: cfg.statuses.map((s) => s.label),
+    C: ['CM', 'TD', 'TP'],
+    D: cfg.sessionLengths.map(fmtH),
+    E: Object.values(RHYTHMS),
+    F: Object.values(EVALUATION_KINDS),
+    G: Object.values(LEVELS),
+    H: YES_NO,
+    I: ['Indifférent', '1', '2', '3', '4', '5'],
+    J: ['Indifférent', 'Pas nécessaire', '30 min', '45 min', '1 h'],
+  };
+  for (const [col, values] of Object.entries(columns)) values.forEach((v, i) => (L.getCell(`${col}${i + 1}`).value = v));
+  const ref = (col) => `Listes!$${col}$1:$${col}$${Math.max(1, columns[col].length)}`;
+
+  /* --- Mode d'emploi --- */
+  const A = wb.addWorksheet('Mode d’emploi', { properties: { tabColor: { argb: BLUE } } });
+  A.getColumn(1).width = 110;
+  [
+    [`Fiche de vœux — ${campaign.label}`, { bold: true, size: 16 }],
+    [`Date limite de réponse : ${new Date(campaign.closesAt).toLocaleDateString('fr-FR')}`, { bold: true }],
+    [''],
+    ['1. Onglet « Enseignant » : vos coordonnées et votre statut.'],
+    ['2. Onglet « Vœux » : une ligne par intervention. Pour une ressource en CM et en TD, faites deux lignes avec le même code.'],
+    ['   • Ressource : choisissez dans la liste (code — intitulé).'],
+    ['   • Groupes : par exemple « TD1, TD2 », ou « Indifférent 2 » pour deux groupes au choix. Laissez vide pour un CM.'],
+    ['   • Semaines : par exemple « 37-43, 45 », ou « Indifférent ».'],
+    ['3. Onglet « Disponibilités » : choisissez un niveau pour chaque case (Préféré, Possible, À éviter, Impossible). Toutes les cases doivent être remplies.'],
+    ['4. Onglet « Organisation » : vos préférences (facultatif).'],
+    [''],
+    ['Renvoyez ensuite ce fichier à l’équipe programme : il sera importé directement dans le logiciel.'],
+    ['Ne modifiez pas le nom des onglets ni l’ordre des colonnes.', { italic: true, color: { argb: 'FF6E6E73' } }],
+  ].forEach(([text, font], i) => {
+    const c = A.getCell(`A${i + 1}`);
+    c.value = text;
+    if (font) c.font = font;
+  });
+
+  /* --- Enseignant --- */
+  const E = wb.addWorksheet('Enseignant');
+  E.getColumn(1).width = 34;
+  E.getColumn(2).width = 60;
+  const status = cfg.statuses.find((s) => s.value === draft?.teacherStatus);
+  const rowsE = [
+    ['Nom', teacher?.lastName || ''],
+    ['Prénom', teacher?.firstName || ''],
+    ['E-mail', teacher?.contactEmail || teacher?.email || ''],
+    ['Téléphone', teacher?.phone || ''],
+    ['Statut', status?.label || ''],
+    ['Employeur / activité principale (vacataires)', draft?.mainEmployer || ''],
+    ['Autres engagements', draft?.otherCommitments || ''],
+  ];
+  rowsE.forEach(([k, v], i) => {
+    E.getCell(`A${i + 1}`).value = k;
+    E.getCell(`A${i + 1}`).font = { bold: true };
+    const c = E.getCell(`B${i + 1}`);
+    c.value = v;
+    inputFill(c);
+  });
+  E.getCell('B5').dataValidation = list(ref('B'));
+
+  /* --- Vœux --- */
+  const V = wb.addWorksheet('Vœux', { views: [{ state: 'frozen', ySplit: 1 }] });
+  const head = ['Ressource / SAÉ', 'Type', 'Groupes', 'Heures par groupe', 'Durée d’une séance', 'Semaines', 'Rythme',
+    'Évaluation', 'Durée évaluation (h)', 'Semaine(s) évaluation', 'Besoins de salle', 'Co-intervenant(s)', 'Remarque'];
+  const widths = [52, 8, 18, 12, 12, 18, 26, 34, 12, 14, 26, 22, 36];
+  head.forEach((h, i) => {
+    const c = V.getCell(1, i + 1);
+    c.value = h;
+    headerStyle(c);
+    V.getColumn(i + 1).width = widths[i];
+  });
+  V.getRow(1).height = 32;
+  const existing = [];
+  for (const w of draft?.wishes || []) {
+    const course = courses.find((c) => c.id === w.courseId);
+    if (!course) continue;
+    for (const iv of w.interventions) existing.push({ course, iv, w });
+  }
+  for (let r = 2; r <= WISH_ROWS + 1; r += 1) {
+    for (let col = 1; col <= head.length; col += 1) inputFill(V.getCell(r, col));
+    V.getCell(r, 1).dataValidation = list(ref('A'));
+    V.getCell(r, 2).dataValidation = list(ref('C'));
+    V.getCell(r, 5).dataValidation = list(ref('D'));
+    V.getCell(r, 7).dataValidation = list(ref('E'));
+    V.getCell(r, 8).dataValidation = list(ref('F'));
+    const e = existing[r - 2];
+    if (e) {
+      const { course, iv, w } = e;
+      V.getRow(r).values = [
+        courseLabel(course), iv.type, iv.type === 'CM' ? '' : iv.groups.length ? iv.groups.join(', ') : `Indifférent ${iv.anyGroups || 1}`,
+        iv.hoursPerGroup, fmtH(iv.sessionLength), iv.anyWeeks ? 'Indifférent' : weeksToText(iv.weeks), RHYTHMS[iv.rhythm],
+        EVALUATION_KINDS[w.evaluation.kind], w.evaluation.duration || '', weeksToText(w.evaluation.weeks),
+        (w.rooms || []).map((k) => ROOM_NEEDS[k]).join(', '), w.coTeachers || '', w.note || '',
+      ];
+    }
+  }
+
+  /* --- Disponibilités --- */
+  const D = wb.addWorksheet('Disponibilités');
+  D.getColumn(1).width = 16;
+  cfg.days.forEach((d, i) => {
+    const c = D.getCell(1, i + 2);
+    c.value = d.label;
+    headerStyle(c);
+    D.getColumn(i + 2).width = 14;
+  });
+  headerStyle(D.getCell(1, 1));
+  D.getCell(1, 1).value = 'Créneau';
+  cfg.slots.forEach((s, j) => {
+    D.getCell(j + 2, 1).value = s.replace('-', ' – ').replaceAll(':', 'h');
+    D.getCell(j + 2, 1).font = { bold: true };
+    cfg.days.forEach((d, i) => {
+      const c = D.getCell(j + 2, i + 2);
+      inputFill(c);
+      c.dataValidation = list(ref('G'));
+      const lvl = draft?.availability?.[slotKey(d.key, s)];
+      if (lvl) c.value = LEVELS[lvl];
+    });
+  });
+  let row = cfg.slots.length + 3;
+  const field = (label, value, validation) => {
+    D.getCell(row, 1).value = label;
+    D.getCell(row, 1).font = { bold: true };
+    D.mergeCells(row, 1, row, 3);
+    const c = D.getCell(row, 4);
+    c.value = value ?? '';
+    inputFill(c);
+    if (validation) c.dataValidation = validation;
+    row += 1;
+  };
+  field('Je peux commencer à 8h00', draft?.early8h ? 'Oui' : '', list(ref('H')));
+  field('Disponible à partir de la semaine (n°)', draft?.availableFromWeek || '');
+  field('Précisions', draft?.availabilityNote || '');
+  row += 1;
+  ['Absence : du (jj/mm/aaaa)', 'au (jj/mm/aaaa)', 'Motif'].forEach((h, i) => {
+    const c = D.getCell(row, i + 1);
+    c.value = h;
+    headerStyle(c);
+  });
+  D.getColumn(3).width = 16;
+  row += 1;
+  for (let k = 0; k < 6; k += 1, row += 1) {
+    const ex = draft?.exceptions?.[k];
+    [1, 2, 3].forEach((col) => inputFill(D.getCell(row, col)));
+    if (ex) D.getRow(row).values = [isoToFr(ex.from), isoToFr(ex.to), ex.note || ''];
+  }
+
+  /* --- Organisation --- */
+  const O = wb.addWorksheet('Organisation');
+  O.getColumn(1).width = 52;
+  O.getColumn(2).width = 40;
+  const o = draft?.organisation || {};
+  const lunchLabel = { none: 'Pas nécessaire', 30: '30 min', 45: '45 min', 60: '1 h' };
+  [
+    ['Nombre de jours de présence maximum', o.maxDays || '', list(ref('I'))],
+    ['Regrouper mes groupes sur une même demi-journée', o.sameHalfDay ? 'Oui' : '', list(ref('H'))],
+    ['Arriver au plus tôt à (ex. 9h00)', o.earliestStart?.replace(':', 'h') || ''],
+    ['Finir au plus tard à (ex. 16h30)', o.latestEnd?.replace(':', 'h') || ''],
+    ['Durée maximale d’affilée avec un même groupe (h)', o.maxSameGroup || ''],
+    ['Pause déjeuner', o.lunch ? lunchLabel[o.lunch] : '', list(ref('J'))],
+    ['Quart d’heure de pause entre deux cours nécessaire', o.quarterBreak === 'yes' ? 'Oui' : o.quarterBreak === 'no' ? 'Non' : '', list(ref('H'))],
+    ['Reprendre l’organisation de l’an dernier', o.keepLastYear ? 'Oui' : '', list(ref('H'))],
+    ['Autres précisions', draft?.comment || ''],
+  ].forEach(([label, value, validation], i) => {
+    O.getCell(i + 1, 1).value = label;
+    O.getCell(i + 1, 1).font = { bold: true };
+    const c = O.getCell(i + 1, 2);
+    c.value = value;
+    inputFill(c);
+    if (validation) c.dataValidation = validation;
+  });
+
+  /* --- Métadonnées (cachées) --- */
+  const M = wb.addWorksheet('_meta', { state: 'veryHidden' });
+  M.getCell('A1').value = 'voeux-enseignants';
+  M.getCell('A2').value = FORMAT_VERSION;
+  M.getCell('A3').value = campaign.id;
+  M.getCell('A4').value = teacher?.id ?? '';
+
+  wb.views = [{ activeTab: 1 }];
+  return wb.xlsx.writeBuffer();
+}
+
+/* ======================= Lecture d'une fiche renvoyée ======================= */
+
+const text = (cell) => {
+  const v = cell?.value;
+  if (v === null || v === undefined) return '';
+  if (typeof v === 'object') {
+    if (v.richText) return v.richText.map((t) => t.text).join('').trim();
+    if (v.text) return String(v.text).trim();
+    if (v.result !== undefined) return String(v.result).trim();
+    if (v instanceof Date) return v.toISOString().slice(0, 10);
+  }
+  return String(v).trim();
+};
+const num = (s) => {
+  const t = String(s).toLowerCase().replace(/\s/g, '').replace(/h$/, '').replace(',', '.');
+  if (!t) return null;
+  const hm = t.match(/^(\d+)h(\d{1,2})$/);
+  if (hm) return Number(hm[1]) + Number(hm[2]) / 60;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : NaN;
+};
+const norm = (s) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim();
+
+export function weeksToText(weeks = []) {
+  const ws = [...weeks];
+  const parts = [];
+  for (let i = 0; i < ws.length; i += 1) {
+    let j = i;
+    while (j + 1 < ws.length && ws[j + 1] === ws[j] + 1) j += 1;
+    parts.push(i === j ? String(ws[i]) : `${ws[i]}-${ws[j]}`);
+    i = j;
+  }
+  return parts.join(', ');
+}
+function parseWeeks(s, config) {
+  const t = norm(s);
+  if (!t) return { weeks: [], any: false };
+  if (t.startsWith('indiff') || t === 'au choix') return { weeks: [], any: true };
+  const known = config.weeks.map((w) => w.week);
+  const out = new Set();
+  for (const part of t.replace(/s/g, '').split(/[,;/ ]+/).filter(Boolean)) {
+    const m = part.match(/^(\d{1,2})(?:-|a|à)(\d{1,2})$/);
+    if (m) {
+      // plage dans l'ordre du calendrier (gère S45-S2 par-dessus le Nouvel An)
+      const a = known.indexOf(Number(m[1]));
+      const b = known.indexOf(Number(m[2]));
+      if (a >= 0 && b >= a) known.slice(a, b + 1).forEach((w) => out.add(w));
+      else return { error: `semaines « ${s} » non comprises` };
+    } else if (/^\d{1,2}$/.test(part)) out.add(Number(part));
+    else return { error: `semaines « ${s} » non comprises` };
+  }
+  const selectable = new Set(config.weeks.filter((w) => w.kind !== 'holiday').map((w) => w.week));
+  return { weeks: [...out].filter((w) => selectable.has(w)), any: false };
+}
+const frToIso = (s) => {
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  const m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+  if (!m) return '';
+  const y = m[3].length === 2 ? `20${m[3]}` : m[3];
+  return `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+};
+function isoToFr(iso) {
+  return iso ? iso.split('-').reverse().join('/') : '';
+}
+const hhmm = (s) => {
+  const m = norm(s).match(/^(\d{1,2})\s*[h:]\s*(\d{2})?$/);
+  return m ? `${m[1].padStart(2, '0')}:${m[2] || '00'}` : null;
+};
+
+/**
+ * @returns {{ teacher: {lastName, firstName, email, phone}, teacherIdHint, draft, issues: string[], validation }}
+ */
+export async function parseFicheWorkbook(buffer, { campaign, courses }) {
+  const cfg = campaign.config;
+  const wb = new ExcelJS.Workbook();
+  try {
+    await wb.xlsx.load(buffer);
+  } catch {
+    throw new Error('Ce fichier n’est pas un classeur Excel (.xlsx) lisible.');
+  }
+  const sheet = (name) => wb.worksheets.find((w) => norm(w.name) === norm(name));
+  const E = sheet('Enseignant');
+  const V = sheet('Vœux') || sheet('Voeux');
+  const D = sheet('Disponibilités');
+  const O = sheet('Organisation');
+  if (!E || !V || !D) throw new Error('Ce fichier ne suit pas le modèle de fiche de vœux (onglets « Enseignant », « Vœux », « Disponibilités » introuvables).');
+  const issues = [];
+  const draft = emptyDraft();
+
+  /* Enseignant */
+  const teacher = {
+    lastName: text(E.getCell('B1')), firstName: text(E.getCell('B2')), email: text(E.getCell('B3')).toLowerCase(), phone: text(E.getCell('B4')),
+  };
+  const st = cfg.statuses.find((s) => norm(s.label) === norm(text(E.getCell('B5'))));
+  if (text(E.getCell('B5')) && !st) issues.push(`Statut « ${text(E.getCell('B5'))} » non reconnu.`);
+  draft.teacherStatus = st?.value ?? null;
+  draft.mainEmployer = text(E.getCell('B6'));
+  draft.otherCommitments = text(E.getCell('B7'));
+  const meta = sheet('_meta');
+  const teacherIdHint = meta && text(meta.getCell('A1')) === 'voeux-enseignants' ? Number(text(meta.getCell('A4'))) || null : null;
+
+  /* Vœux */
+  const byLabel = new Map();
+  for (const c of courses) {
+    byLabel.set(norm(courseLabel(c)), c);
+    byLabel.set(norm(c.code), c);
+    if (c.apogee) byLabel.set(norm(c.apogee), c);
+  }
+  const rhythmBy = Object.fromEntries(Object.entries(RHYTHMS).map(([k, v]) => [norm(v), k]));
+  const evalBy = Object.fromEntries(Object.entries(EVALUATION_KINDS).map(([k, v]) => [norm(v), k]));
+  const roomBy = Object.fromEntries(Object.entries(ROOM_NEEDS).map(([k, v]) => [norm(v), k]));
+  const wishes = new Map();
+  for (let r = 2; r <= V.rowCount; r += 1) {
+    const cells = Array.from({ length: 13 }, (_, i) => text(V.getCell(r, i + 1)));
+    if (cells.every((c) => !c)) continue;
+    const where = `Vœux, ligne ${r}`;
+    const label = cells[0];
+    const course = byLabel.get(norm(label)) || byLabel.get(norm(label.split('—')[0] || ''));
+    if (!course) {
+      issues.push(`${where} : ressource « ${label || '(vide)'} » introuvable dans le catalogue — ligne ignorée.`);
+      continue;
+    }
+    const type = cells[1].toUpperCase();
+    if (!['CM', 'TD', 'TP'].includes(type)) {
+      issues.push(`${where} : type « ${cells[1]} » invalide (CM, TD ou TP) — ligne ignorée.`);
+      continue;
+    }
+    const w = wishes.get(course.id) || normalizeDraft({ wishes: [{ courseId: course.id }] }).wishes[0];
+    if (w.interventions.some((iv) => iv.type === type)) {
+      issues.push(`${where} : ${course.code} ${type} apparaît deux fois — seule la première ligne est gardée.`);
+      continue;
+    }
+    // groupes
+    let groups = [];
+    let anyGroups = null;
+    const g = norm(cells[2]);
+    if (type !== 'CM' && g) {
+      const m = g.match(/^(?:indiff\w*|au choix)\s*(\d+)?$/) || g.match(/^(\d+)\s*(?:groupes?)?\s*(?:au choix|indiff\w*)$/);
+      if (m) anyGroups = Number(m[1] || 1);
+      else {
+        const known = new Set(cfg.groupList.filter((x) => x.semester === course.semester && x.type === type).map((x) => x.name));
+        groups = cells[2].split(/[,;/]+/).map((x) => x.trim()).filter(Boolean);
+        const unknown = groups.filter((x) => !known.has(x));
+        if (unknown.length) issues.push(`${where} : groupe(s) ${unknown.join(', ')} inconnu(s) en ${course.semester} — à vérifier.`);
+      }
+    }
+    const hours = num(cells[3]);
+    if (Number.isNaN(hours)) issues.push(`${where} : heures « ${cells[3]} » illisibles.`);
+    const len = num(cells[4]);
+    const weeks = parseWeeks(cells[5], cfg);
+    if (weeks.error) issues.push(`${where} : ${weeks.error}.`);
+    w.interventions.push({
+      type, groups, anyGroups, hoursPerGroup: Number.isFinite(hours) ? hours : 0,
+      sessionLength: Number.isFinite(len) && len >= 0.5 ? len : type === 'CM' ? 2 : 1.5,
+      rhythm: rhythmBy[norm(cells[6])] || 'weekly', weeks: weeks.weeks || [], anyWeeks: Boolean(weeks.any),
+    });
+    // éléments du module (première ligne renseignée l'emporte)
+    if (cells[7] && w.evaluation.kind === 'none') {
+      const kind = evalBy[norm(cells[7])];
+      if (!kind) issues.push(`${where} : évaluation « ${cells[7]} » non reconnue.`);
+      else {
+        const ew = parseWeeks(cells[9], cfg);
+        w.evaluation = { kind, duration: num(cells[8]) || null, weeks: ew.weeks || [], note: '' };
+      }
+    }
+    if (cells[10]) {
+      for (const part of cells[10].split(/[,;]+/).map((x) => x.trim()).filter(Boolean)) {
+        const k = roomBy[norm(part)];
+        if (k && !w.rooms.includes(k)) w.rooms.push(k);
+        else if (!k) w.roomNote = [w.roomNote, part].filter(Boolean).join(', ');
+      }
+    }
+    if (cells[11]) w.coTeachers = cells[11];
+    if (cells[12]) w.note = [w.note, cells[12]].filter(Boolean).join(' · ');
+    wishes.set(course.id, w);
+  }
+  draft.wishes = [...wishes.values()];
+
+  /* Disponibilités */
+  const levelBy = Object.fromEntries(Object.entries(LEVELS).map(([k, v]) => [norm(v), k]));
+  cfg.slots.forEach((s, j) => {
+    cfg.days.forEach((d, i) => {
+      const v = norm(text(D.getCell(j + 2, i + 2)));
+      if (!v) return;
+      const lvl = levelBy[v] || (v.startsWith('pref') ? 'preferred' : v.startsWith('poss') || v === 'oui' || v === 'dispo' ? 'possible' : v.startsWith('evit') || v.startsWith('a evit') ? 'avoid' : v.startsWith('imposs') || v === 'non' || v.startsWith('indispo') ? 'unavailable' : null);
+      if (lvl) draft.availability[slotKey(d.key, s)] = lvl;
+      else issues.push(`Disponibilités : « ${text(D.getCell(j + 2, i + 2))} » (${d.label} ${s}) non reconnu.`);
+    });
+  });
+  let row = cfg.slots.length + 3;
+  draft.early8h = norm(text(D.getCell(row, 4))) === 'oui';
+  const from = num(text(D.getCell(row + 1, 4)));
+  draft.availableFromWeek = Number.isInteger(from) && cfg.weeks.some((w) => w.week === from) ? from : null;
+  draft.availabilityNote = text(D.getCell(row + 2, 4));
+  row += 5;
+  for (let k = 0; k < 6; k += 1, row += 1) {
+    const f = frToIso(text(D.getCell(row, 1)));
+    const t = frToIso(text(D.getCell(row, 2)));
+    if (f) draft.exceptions.push({ from: f, to: t, note: text(D.getCell(row, 3)) });
+    else if (text(D.getCell(row, 1))) issues.push(`Disponibilités : date d'absence « ${text(D.getCell(row, 1))} » illisible (format jj/mm/aaaa).`);
+  }
+
+  /* Organisation */
+  if (O) {
+    const v = (r) => text(O.getCell(r, 2));
+    const yes = (r) => norm(v(r)) === 'oui';
+    const md = Number(v(1));
+    const lunchBy = { 'pas necessaire': 'none', '30 min': '30', '45 min': '45', '1 h': '60', '1h': '60' };
+    draft.organisation = {
+      maxDays: md >= 1 && md <= 5 ? md : null,
+      sameHalfDay: yes(2),
+      earliestStart: hhmm(v(3)),
+      latestEnd: hhmm(v(4)),
+      maxSameGroup: num(v(5)) || null,
+      lunch: lunchBy[norm(v(6))] || null,
+      quarterBreak: yes(7) ? 'yes' : norm(v(7)) === 'non' ? 'no' : null,
+      keepLastYear: yes(8),
+    };
+    draft.comment = v(9);
+  }
+
+  const normalized = normalizeDraft(draft);
+  const validation = validateSubmission(normalized, { config: cfg, courses, profile: null });
+  return { teacher, teacherIdHint, draft: normalized, issues, validation };
+}

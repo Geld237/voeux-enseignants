@@ -49,6 +49,7 @@ export function createApp() {
   app.disable('x-powered-by');
   app.use(securityHeaders);
   app.use('/api', sameOrigin);
+  app.use('/api/admin/excel/import', express.json({ limit: '15mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
 
