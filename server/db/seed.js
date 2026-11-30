@@ -92,6 +92,13 @@ export function seedRooms(campaignId, config) {
 export const defaultCampaignConfig = {
   version: 2,
   program: 'BUT GEA — formation initiale',
+  parity: 'odd',
+  // Date de début de chaque niveau (impair / pair) — modifiable dans l'onglet Calendrier.
+  levels: [
+    { key: 'BUT1', label: 'BUT 1', odd: 'S1', even: 'S2', startOdd: '2026-08-31', startEven: '2027-01-18' },
+    { key: 'BUT2', label: 'BUT 2', odd: 'S3', even: 'S4', startOdd: '2026-09-07', startEven: '2027-01-18' },
+    { key: 'BUT3', label: 'BUT 3', odd: 'S5', even: 'S6', startOdd: '2026-09-07', startEven: '2027-01-18' },
+  ],
   semesters: [
     { key: 'S1', label: 'S1 · BUT1', promotion: 'BUT1' },
     { key: 'S3', label: 'S3 · BUT2', promotion: 'BUT2' },

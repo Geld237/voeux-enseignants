@@ -1,3 +1,4 @@
+import { activeSemesters, allSemesters, levelsOf, parityOf } from '../../shared/levels.js';
 /**
  * Lecture / écriture des réponses enseignants.
  * Le format échangé avec le navigateur est celui de emptyDraft() (shared/schemas.js).
@@ -14,6 +15,11 @@ export function getCampaign(id) {
   if (!row) return null;
   const now = nowIso();
   const config = JSON.parse(row.config);
+  // Niveaux et parité : les semestres actifs (et leur date de début) en sont déduits.
+  config.levels = levelsOf(config);
+  config.parity = parityOf(config);
+  config.semesters = activeSemesters(config);
+  config.allSemesters = allSemesters(config);
   // Les groupes sont gérés dans leur propre table (onglet « Groupes ») et injectés ici.
   config.groupList = getGroups(row.id);
   return {
@@ -51,7 +57,12 @@ export function getCurrentCampaign() {
   return row ? getCampaign(row.id) : null;
 }
 
-export function getCourses(campaignId) {
+/** Ressources de la campagne ; activeOnly : seulement celles des semestres de la parité active. */
+export function getCourses(campaignId, { activeOnly = false } = {}) {
+  if (activeOnly) {
+    const active = new Set(getCampaign(campaignId).config.semesters.map((x) => x.key));
+    return getCourses(campaignId).filter((c) => active.has(c.semester));
+  }
   return db
     .prepare(
       `SELECT id, code, apogee_code AS apogee, title, semester, parcours, kind,

@@ -28,7 +28,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { projectRoot } from '../db/connection.js';
-import { issueToken } from '../lib/tokens.js';
+import { issueToken, tokenTtlDays } from '../lib/tokens.js';
 import { sendTestEmail } from '../lib/mailer.js';
 import {
   appUrl, getSetting, setSetting, lanAddresses, isDesktop, mailConfigured, passwordSource, checkPassword, hashPassword, demoMode,
@@ -96,6 +96,12 @@ const campaignSchema = z.object({
     .refine((xs) => new Set(xs).size === xs.length, 'Deux créneaux sont identiques')
     .refine((xs) => [...xs].sort().every((x, i, a) => i === 0 || a[i - 1].slice(6) <= x.slice(0, 5)), 'Deux créneaux se chevauchent'),
   saeFromWeek: z.number().int().min(1).max(53).nullable(),
+  parity: z.enum(['odd', 'even']).optional(),
+  levels: z.array(z.object({
+    key: str(20).min(1), label: str(40).min(1), odd: str(10).min(1), even: str(10).min(1),
+    startOdd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    startEven: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  })).min(1).max(6).optional(),
 });
 
 router.put('/campaign', (req, res) => {
@@ -109,7 +115,11 @@ router.put('/campaign', (req, res) => {
   if (new Set(data.publicHolidays.map((h) => h.date)).size !== data.publicHolidays.length) return conflict(res, 'Un même jour férié est déclaré deux fois.');
   data.slots = [...data.slots].sort();
   const row = db.prepare('SELECT config FROM campaigns WHERE id = ?').get(c.id);
-  const config = { ...JSON.parse(row.config), weeks: data.weeks, publicHolidays: data.publicHolidays, slots: data.slots, saeFromWeek: data.saeFromWeek };
+  const config = {
+    ...JSON.parse(row.config), weeks: data.weeks, publicHolidays: data.publicHolidays, slots: data.slots, saeFromWeek: data.saeFromWeek,
+    ...(data.parity ? { parity: data.parity } : {}), ...(data.levels ? { levels: data.levels } : {}),
+  };
+  delete config.semesters; // déduits des niveaux et de la parité
   db.prepare('UPDATE campaigns SET label = ?, opens_at = ?, closes_at = ?, config = ? WHERE id = ?').run(
     data.label, new Date(data.opensAt).toISOString(), new Date(data.closesAt).toISOString(), JSON.stringify(config), c.id
   );
@@ -278,7 +288,7 @@ router.get('/courses', (_req, res) => {
   res.json({
     courses: repartition(c),
     teachers: db.prepare('SELECT id, last_name AS lastName, first_name AS firstName FROM teachers ORDER BY last_name').all(),
-    semesters: c.config.semesters,
+    semesters: c.config.allSemesters,
     parcours: c.config.parcours,
   });
 });
@@ -345,7 +355,7 @@ router.delete('/courses/:id', (req, res) => {
  */
 router.post('/courses/import', (req, res) => {
   const c = campaignOf();
-  const sems = new Set(c.config.semesters.map((s) => s.key));
+  const sems = new Set(c.config.allSemesters.map((s) => s.key));
   const parcours = new Set(Object.keys(c.config.parcours));
   let added = 0;
   let updated = 0;
@@ -421,7 +431,7 @@ const groupSchema = z.object({
 
 router.get('/groups', (_req, res) => {
   const c = campaignOf();
-  res.json({ groups: R.getGroups(c.id), semesters: c.config.semesters, parcours: c.config.parcours });
+  res.json({ groups: R.getGroups(c.id), semesters: c.config.allSemesters, parcours: c.config.parcours });
 });
 
 router.post('/groups', (req, res) => {
@@ -734,6 +744,7 @@ function settingsView() {
     demo: demoMode(),
     passwordSource: passwordSource(),
     outboxCount: db.prepare('SELECT COUNT(*) n FROM dev_outbox').get().n,
+    tokenTtlDays: tokenTtlDays(),
   };
 }
 
@@ -746,6 +757,7 @@ const settingsSchema = z.object({
   smtpUser: str(200).optional(),
   smtpPass: z.string().max(200).optional(), // absent = inchangé, '' = effacé
   mailFrom: str(200).optional(),
+  tokenTtlDays: z.string().regex(/^\d{1,3}$/, 'Nombre de jours invalide').refine((v) => Number(v) >= 1 && Number(v) <= 365, 'Entre 1 et 365 jours').optional(),
 });
 
 router.put('/settings', (req, res) => {

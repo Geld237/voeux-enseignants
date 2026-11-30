@@ -24,7 +24,7 @@ router.get('/me', (req, res) => {
     teacher,
     profileComplete: R.isProfileComplete(teacher),
     campaign,
-    courses: R.getCourses(campaign.id),
+    courses: R.getCourses(campaign.id, { activeOnly: true }),
     // Salles : on ne transmet que ce qui sert à la proposition (pas de notes internes).
     rooms: R.getRooms(campaign.id).map(({ note, ...r }) => r),
     response: R.getResponse(teacher.id, campaign.id),
@@ -61,7 +61,7 @@ router.post('/submit', async (req, res) => {
   if (!campaign.isOpen) return res.status(403).json({ error: 'campaign_closed' });
   const response = R.getResponse(teacher.id, campaign.id);
   if (!response.draft) return res.status(422).json({ error: 'validation', errors: [{ step: 'wishes', message: 'Formulaire vide.' }] });
-  const courses = R.getCourses(campaign.id);
+  const courses = R.getCourses(campaign.id, { activeOnly: true });
   const { errors, warnings } = validateSubmission(response.draft, {
     config: campaign.config,
     courses,

@@ -303,7 +303,14 @@ export default function TeacherWizard() {
                 </Button>
               )
             ) : (
-              <Button onClick={next}>Suivant</Button>
+              <div className="flex gap-2">
+                {!readOnly && (
+                  <Button variant="secondary" onClick={async () => { dirty.current = true; await flush(); }} disabled={save.state === 'saving'}>
+                    <span className="sm:hidden">Brouillon</span><span className="hidden sm:inline">Enregistrer le brouillon</span>
+                  </Button>
+                )}
+                <Button onClick={next}>Suivant</Button>
+              </div>
             )}
           </div>
         </nav>
