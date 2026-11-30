@@ -8,6 +8,7 @@ import { seedIfEmpty, ensureSetup } from './db/seed.js';
 import { demoMode, isDesktop, appUrl, passwordSource } from './lib/settings.js';
 import { startAutoBackup, backupNow, backupDir } from './lib/backup.js';
 import { startAutoSync, syncSoon } from './lib/online.js';
+import { bump, dataVersion } from './lib/changes.js';
 export { backupNow, backupDir };
 import { purgeExpiredSessions } from './lib/sessions.js';
 import authRoutes from './routes/auth.js';
@@ -57,7 +58,11 @@ export function createApp() {
   app.use(cookieParser());
   // Formulaire en ligne : toute modification réussie (lien créé, fiche corrigée…) y est publiée peu après.
   app.use('/api', (req, res, next) => {
-    if (req.method !== 'GET') res.on('finish', () => res.statusCode < 400 && syncSoon());
+    if (req.method !== 'GET') {
+      bump();
+      res.on('finish', () => res.statusCode < 400 && syncSoon());
+    }
+    res.setHeader('X-Data-Version', String(dataVersion()));
     next();
   });
 

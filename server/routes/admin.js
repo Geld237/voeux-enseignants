@@ -35,6 +35,7 @@ import { buildFicheWorkbook, parseFicheWorkbook, norm as normText } from '../lib
 import * as P from '../lib/planner.js';
 import * as B from '../lib/backup.js';
 import * as O from '../lib/online.js';
+import { dataVersion } from '../lib/changes.js';
 import {
   appUrl, getSetting, setSetting, lanAddresses, isDesktop, mailConfigured, passwordSource, checkPassword, hashPassword, demoMode,
 } from '../lib/settings.js';
@@ -443,6 +444,10 @@ router.put('/planning/sessions/:id', (req, res) => {
   const next = { week: Number(b.week ?? p.week), day: b.day ?? p.day, slot: b.slot ?? p.slot, room: b.room === undefined ? p.room : b.room || null };
   const ctx = P.loadContext(c.id);
   const a = ctx.assignments.find((x) => x.id === p.assignment_id);
+  // Vue périmée : la séance a été déplacée par un collègue depuis l'affichage.
+  if (b.from && (b.from.week !== p.week || b.from.day !== p.day || b.from.slot !== p.slot)) {
+    return res.status(409).json({ error: 'stale', message: 'Cette séance vient d’être déplacée par un collègue : la page a été actualisée.' });
+  }
   const moved = next.week !== p.week || next.day !== p.day || next.slot !== p.slot || next.room !== p.room;
   if (moved) {
     const bad = checkSlot(ctx, a, next);
@@ -555,7 +560,7 @@ function repartition(c) {
     for (const w of wishes) requested[w.type] += w.hours;
     const assignments = assignRows
       .filter((a) => a.course_id === course.id)
-      .map((a) => ({ type: a.type, groupName: a.group_name, teacherId: a.teacher_id, teacher: teachers.get(a.teacher_id), hours: a.hours }));
+      .map((a) => ({ type: a.type, groupName: a.group_name, teacherId: a.teacher_id, teacher: teachers.get(a.teacher_id), hours: a.hours, updatedAt: a.updated_at }));
     const assigned = { CM: 0, TD: 0, TP: 0 };
     for (const a of assignments) assigned[a.type] += a.hours;
     const known = new Set(scope.map((g) => g.name));
@@ -685,6 +690,13 @@ router.put('/assignments', (req, res) => {
   const a = parse(assignmentSchema, req.body, res);
   if (!a) return;
   const groupName = a.type === 'CM' ? '' : a.groupName;
+  // Vue périmée (un collègue a modifié cette affectation entre-temps) : refus plutôt qu'écrasement.
+  if (req.body && 'baseUpdatedAt' in req.body) {
+    const cur = db.prepare('SELECT updated_at FROM assignments WHERE course_id = ? AND type = ? AND group_name = ? AND campaign_id = ?').get(a.courseId, a.type, groupName, c.id);
+    if ((cur?.updated_at ?? null) !== (req.body.baseUpdatedAt ?? null)) {
+      return res.status(409).json({ error: 'conflict', message: 'Cette affectation vient d’être modifiée par un collègue : la page a été actualisée, vérifiez puis recommencez.', course: repartition(c).find((x) => x.id === a.courseId) });
+    }
+  }
   if (!db.prepare('SELECT 1 FROM courses WHERE id = ? AND campaign_id = ?').get(a.courseId, c.id)) return res.status(404).json({ error: 'not_found', message: 'Ressource introuvable.' });
   if (a.teacherId !== null && !db.prepare('SELECT 1 FROM teachers WHERE id = ?').get(a.teacherId)) return res.status(404).json({ error: 'not_found', message: 'Enseignant introuvable.' });
   const prev = db.prepare('SELECT id, teacher_id FROM assignments WHERE course_id = ? AND type = ? AND group_name = ? AND campaign_id = ?').get(a.courseId, a.type, groupName, c.id);
@@ -700,6 +712,91 @@ router.put('/assignments', (req, res) => {
     ).run(c.id, a.courseId, a.type, groupName, a.teacherId, a.hours, nowIso());
   }
   res.json({ course: repartition(c).find((x) => x.id === a.courseId) });
+});
+
+/* ---------- propositions d'affectation depuis les fiches reçues ---------- */
+
+/**
+ * Pour chaque CM et chaque groupe encore sans enseignant, propose qui l'a demandé dans une fiche reçue
+ * (état « envoyée »). Les vœux sur des groupes précis passent d'abord ; les vœux « indifférent n »
+ * complètent ensuite les groupes restants. Plusieurs candidats pour le même groupe → « à arbitrer ».
+ * Les fiches encore en brouillon (y compris les imports Excel non validés) ne sont pas utilisées.
+ */
+function proposals(c) {
+  const rows = repartition(c);
+  const active = new Set(c.config.semesters.map((s) => s.key));
+  const drafts = db.prepare("SELECT COUNT(*) AS n FROM responses WHERE campaign_id = ? AND state = 'draft'").get(c.id).n;
+  const items = [];
+  for (const course of rows) {
+    if (!active.has(course.semester)) continue;
+    const received = course.wishes.filter((w) => w.state === 'submitted');
+    if (!received.length) continue;
+    const taken = new Set(course.assignments.map((a) => `${a.type}|${a.groupName}`));
+    for (const type of ['CM', 'TD', 'TP']) {
+      const wishes = received.filter((w) => w.type === type);
+      if (!wishes.length) continue;
+      const slots = type === 'CM' ? [''] : type === 'TD' ? course.groupsTD : course.groupsTP;
+      const pn = type === 'CM' ? course.pnCm : type === 'TD' ? course.pnTd : course.pnTp;
+      const free = slots.filter((g) => !taken.has(`${type}|${g}`));
+      const plan = new Map(free.map((g) => [g, []]));
+      // 1. groupes demandés nommément (le CM compte comme « demandé »)
+      for (const w of wishes) {
+        const named = type === 'CM' ? [''] : w.groups;
+        for (const g of named) if (plan.has(g)) plan.get(g).push({ w, how: 'demandé' });
+      }
+      // 2. « indifférent n » : complète les groupes encore vides, n par enseignant
+      for (const w of wishes.filter((x) => type !== 'CM' && !x.groups.length && x.anyGroups)) {
+        let left = w.anyGroups;
+        for (const g of free) {
+          if (!left) break;
+          if (plan.get(g).length) continue;
+          plan.get(g).push({ w, how: 'indifférent' });
+          left -= 1;
+        }
+      }
+      for (const [g, cands] of plan) {
+        if (!cands.length) continue;
+        const uniq = [...new Map(cands.map((x) => [x.w.teacherId, x])).values()];
+        const best = uniq[0];
+        items.push({
+          courseId: course.id, code: course.code, title: course.title, semester: course.semester, type, group: g,
+          teacherId: best.w.teacherId, teacher: best.w.teacher, how: best.how,
+          hours: best.w.hoursPerGroup || pn || 0, pn,
+          alternatives: uniq.map((x) => ({ teacherId: x.w.teacherId, teacher: x.w.teacher, hours: x.w.hoursPerGroup || pn || 0 })),
+          conflict: uniq.length > 1,
+        });
+      }
+    }
+  }
+  return { items, drafts };
+}
+
+router.get('/repartition/proposals', (_req, res) => res.json(proposals(campaignOf())));
+
+/** Valide les propositions cochées. Une affectation déjà saisie n'est jamais remplacée. */
+router.post('/repartition/apply', (req, res) => {
+  const c = campaignOf();
+  const items = z.array(z.object({
+    courseId: z.number().int().positive(), type: z.enum(['CM', 'TD', 'TP']), group: str(40),
+    teacherId: z.number().int().positive(), hours: z.number().min(0).max(1000),
+  })).max(2000).safeParse(req.body?.items);
+  if (!items.success) return res.status(422).json({ error: 'invalid', message: 'Propositions invalides.' });
+  let created = 0;
+  let skipped = 0;
+  db.transaction(() => {
+    for (const it of items.data) {
+      const groupName = it.type === 'CM' ? '' : it.group;
+      if (!db.prepare('SELECT 1 FROM courses WHERE id = ? AND campaign_id = ?').get(it.courseId, c.id)) { skipped += 1; continue; }
+      if (!db.prepare('SELECT 1 FROM teachers WHERE id = ?').get(it.teacherId)) { skipped += 1; continue; }
+      const r = db.prepare(
+        `INSERT INTO assignments (campaign_id, course_id, type, group_name, teacher_id, hours, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (course_id, type, group_name) DO NOTHING`
+      ).run(c.id, it.courseId, it.type, groupName, it.teacherId, it.hours, nowIso());
+      if (r.changes) created += 1;
+      else skipped += 1;
+    }
+  })();
+  res.json({ created, skipped, courses: repartition(c), ...proposals(c) });
 });
 
 /* ---------- groupes ---------- */
@@ -1069,6 +1166,10 @@ router.put('/settings', (req, res) => {
   for (const [k, v] of Object.entries(d)) if (v !== undefined) setSetting(k, k === 'appUrl' ? v.replace(/\/$/, '') : v);
   res.json(settingsView());
 });
+
+/* ---------- travail à plusieurs ---------- */
+
+router.get('/changes', (_req, res) => res.json({ version: dataVersion() }));
 
 /* ---------- formulaire en ligne ---------- */
 

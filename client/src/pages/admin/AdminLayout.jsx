@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
-import { api, errorMessage } from '../../api.js';
+import { api, errorMessage, getSeenVersion, REMOTE_CHANGE } from '../../api.js';
 import { Alert, Button, Card, CenteredPage, Field, Spinner, inputClass } from '../../components/ui.jsx';
 import { Icon } from './icons.jsx';
 
@@ -51,6 +51,26 @@ export default function AdminLayout() {
   useEffect(() => {
     if (auth?.admin) loadCampaign();
   }, [auth, loadCampaign]);
+
+  // Travail à plusieurs sur la même instance : toutes les 10 s, on regarde si un collègue a modifié
+  // quelque chose ; si oui, les écrans se rechargent (sauf modifications en cours ici : bandeau).
+  const [remote, setRemote] = useState(false);
+  useEffect(() => {
+    if (!auth?.admin) return undefined;
+    const tick = async () => {
+      if (document.hidden) return;
+      const before = getSeenVersion();
+      const r = await api('GET', '/api/admin/changes').catch(() => null);
+      if (!r || !before || r.version <= before) return;
+      if (dirty) setRemote(true);
+      else {
+        window.dispatchEvent(new Event(REMOTE_CHANGE));
+        loadCampaign();
+      }
+    };
+    const id = setInterval(tick, 10_000);
+    return () => clearInterval(id);
+  }, [auth, dirty, loadCampaign]);
   useEffect(() => {
     window.scrollTo(0, 0);
   }, [location.pathname]);
@@ -105,6 +125,12 @@ export default function AdminLayout() {
         </header>
         <UpdateBanner />
         <main className="mx-auto max-w-6xl space-y-5 px-4 pt-6 md:px-8 md:pt-10">
+          {remote && (
+            <Alert tone="info" title="Un collègue a modifié des données">
+              Enregistrez ou abandonnez vos modifications en cours, puis actualisez pour voir les siennes.
+              <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => { setRemote(false); window.dispatchEvent(new Event(REMOTE_CHANGE)); loadCampaign(); }}>Actualiser</Button></div>
+            </Alert>
+          )}
           <Outlet context={{ campaign, reloadCampaign: loadCampaign, setDirty, confirmLeave }} />
         </main>
       </div>

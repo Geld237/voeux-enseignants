@@ -1,6 +1,6 @@
 /** Briques partagées par les onglets de l'espace équipe programme. */
 import { useCallback, useEffect, useState } from 'react';
-import { api, errorMessage } from '../../api.js';
+import { api, errorMessage, REMOTE_CHANGE } from '../../api.js';
 import { Alert, Spinner } from '../../components/ui.jsx';
 
 /** Vrai sur un écran de téléphone (moins de 768 px) ; suit le redimensionnement. */
@@ -27,6 +27,12 @@ export function useLoad(url) {
   useEffect(() => {
     reload();
   }, [reload]);
+  // Un collègue a modifié les données sur la même instance : on recharge sans perdre l'état de l'écran.
+  useEffect(() => {
+    const on = () => api('GET', url).then(setData).catch(() => {});
+    window.addEventListener(REMOTE_CHANGE, on);
+    return () => window.removeEventListener(REMOTE_CHANGE, on);
+  }, [url]);
   return [data, setData, { loading: !data && !error, error, reload }];
 }
 

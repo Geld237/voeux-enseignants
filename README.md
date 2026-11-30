@@ -171,3 +171,21 @@ Réglages › **Sauvegarde (Google Drive)** : choisissez un dossier synchronisé
 (par ex. `Mon Drive/VO-Auto`). Le logiciel y dépose une copie complète de la base à l'ouverture, toutes les 2 heures,
 à la fermeture et sur demande (30 copies gardées). « Restaurer une sauvegarde » remplace les données et redémarre le logiciel
 (une copie de sécurité locale est faite juste avant). Ces fichiers contiennent des données personnelles : dossier privé uniquement.
+
+## Travailler à deux (version 1.2)
+
+Réglages › **Accès partagé de l'équipe programme** : copiez le lien (`http://<adresse-du-poste>:4310/admin`) et envoyez-le
+à votre collègue. Il l'ouvre dans son navigateur (même réseau ou VPN) et se connecte avec le mot de passe de l'équipe :
+vous travaillez tous les deux sur la même base. Les écrans se rechargent d'eux-mêmes quand l'autre modifie quelque chose,
+et une modification faite depuis une vue périmée est refusée au lieu d'écraser celle du collègue. Le poste hôte reste allumé,
+logiciel ouvert (Windows peut demander d'autoriser le logiciel dans le pare-feu la première fois).
+
+## Des fiches au planning
+
+1. Répartition › **Proposer depuis les fiches** : pour chaque CM et groupe libre, qui l'a demandé dans une fiche **reçue**
+   (les brouillons, y compris les imports Excel non validés, sont exclus). Cochez, arbitrez les groupes demandés par
+   plusieurs enseignants, validez : les affectations déjà saisies ne sont jamais remplacées.
+2. Emploi du temps › Générer. Le placement respecte la fiche « Organisation » : pause déjeuner (libre entre 11h30 et 14h),
+   quart d'heure entre deux cours, nombre de jours de présence maximum, durée maximale d'affilée avec un même groupe,
+   semaines choisies et rythme (une semaine sur deux strict). Le regroupement sur une demi-journée est une préférence.
+   Évaluations, co-interventions, besoins de salle particuliers et ordre entre ressources sont signalés pour arbitrage.
