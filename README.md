@@ -15,8 +15,8 @@ La fiche de vœux est en **version 2**, refondue à partir de l'analyse des fich
    - Windows : `Voeux-enseignants-x.y.z-win-x64.exe` (installation sans droits administrateur)
    - macOS : `Voeux-enseignants-x.y.z-mac-universal.dmg`
 2. Au premier lancement, créez le mot de passe de l'espace équipe programme.
-3. Dans **Réglages**, vérifiez l'adresse d'accès des enseignants et, si possible, configurez l'e-mail
-   (serveur SMTP de l'université). Sans e-mail, utilisez « Copier le lien » pour chaque enseignant.
+3. Dans **Réglages**, vérifiez l'adresse d'accès des enseignants. L'application n'envoie aucun e-mail : l'onglet
+   **Messages** prépare les e-mails complets, à copier dans votre messagerie.
 
 **Accès des enseignants.** Le logiciel fait tourner l'application sur l'ordinateur de l'équipe programme
 (port 4310). Les enseignants ouvrent leur lien personnel dans leur navigateur, depuis le même réseau
@@ -61,10 +61,9 @@ npm run dev
 
 Ouvrez http://localhost:5173 puis :
 
-1. Cliquez sur **Envoyer les invitations** (6 enseignants fictifs).
-2. Dans la **boîte de démo**, ouvrez un e-mail et cliquez sur **Ouvrir le formulaire**.
-3. Remplissez le formulaire comme un enseignant, puis envoyez-le : l'e-mail de confirmation
-   apparaît dans la boîte de démo.
+1. Ouvrez la **boîte de démo** : une invitation est préparée pour chacun des 6 enseignants fictifs.
+2. Ouvrez un message et cliquez sur **Ouvrir le formulaire**.
+3. Remplissez le formulaire comme un enseignant, puis envoyez-le et suivez-le dans l'espace équipe.
 
 Autres commandes :
 
@@ -93,7 +92,7 @@ demandé, capacité suffisante pour les groupes choisis, créneaux libres là o�
 
 ## Fonctionnement des liens uniques
 
-1. Le serveur génère un token aléatoire de 256 bits, l'envoie par e-mail et **ne stocke que son hash**
+1. Le serveur génère un token aléatoire de 256 bits (placé dans le message préparé que l'équipe envoie) et **ne stocke que son hash**
    SHA-256 : une fuite de la base ne permet pas de se connecter.
 2. L'enseignant ouvre `/acces/<token>`. Le navigateur échange le token contre un **cookie de session**
    httpOnly (12 h), puis le retire de la barre d'adresse.
@@ -109,7 +108,7 @@ demandé, capacité suffisante pour les groupes choisis, créneaux libres là o�
 | 3. Vœux | Catalogue BUT GEA S1/S3/S5 (code R, code Apogée, semestre, parcours). Par ressource : CM / TD / TP, groupes réels (TD1–TD5, TP1A…, GC2F1, GC2F2, CG2P, GPRH, GEMA) ou « indifférent », heures par groupe, durée de séance → **nombre de séances calculé**, rythme, **frise des semaines** S36 → S2, évaluation (type, durée, semaine), besoins de salle, co-intervenants, « à placer après » |
 | 4. Disponibilités | Grille des 6 créneaux réels × 5 jours, **4 niveaux** (préféré, possible, à éviter, impossible), cases **non renseignées par défaut** et obligatoires, début à 8h possible, première semaine de disponibilité, **absences datées** |
 | 5. Organisation | Jours de présence max, regroupement sur une demi-journée, heures d'arrivée / de départ, durée max avec un groupe, pause déjeuner, quart d'heure de pause, reprise de l'an dernier, précisions |
-| 6. Validation | Récapitulatif, erreurs cliquables, **progression semaine par semaine** estimée, envoi + e-mail de confirmation |
+| 6. Validation | Récapitulatif, erreurs cliquables, **progression semaine par semaine** estimée, envoi (accusé de réception préparé dans l'onglet Messages) |
 
 Contrôles automatiques (issus des règles de construction d'EDT de l'équipe programme) :
 CM avant TD, SAÉ à partir de la S45 et après la ressource associée, séances / semaines cohérentes,
@@ -136,8 +135,7 @@ sans toucher au code. Restent dans la configuration de campagne (`defaultCampaig
 
 ## Passer en production
 
-Définissez `ADMIN_PASSWORD` (obligatoire hors démo) et renseignez `SMTP_HOST` (et `SMTP_USER`/`SMTP_PASS`) dans `.env` : le mode démo se désactive,
-les e-mails partent réellement et la boîte de démo disparaît. Mettez `APP_URL` à l'adresse
+Définissez `ADMIN_PASSWORD` (obligatoire hors démo) dans `.env` : le mode démo se désactive et la boîte de démo disparaît. Mettez `APP_URL` à l'adresse
 publique et `COOKIE_SECURE=true` derrière HTTPS.
 
 ## Structure
@@ -149,7 +147,7 @@ shared/
 server/
   index.js                 application Express
   db/                      schéma SQLite (v3), connexion, catalogue reconstitué, données de démo
-  lib/                     tokens, sessions, e-mails, invitations, réponses, limiteur
+  lib/                     tokens, sessions, messages préparés, réponses, limiteur
   middleware/              contrôle des sessions enseignant et équipe programme
   routes/                  auth, teacher (fiche), admin (espace équipe programme), demo
   tests/                   tests de bout en bout de l'API
@@ -206,7 +204,7 @@ Les enseignants remplissent leur fiche sur la même adresse. Plus besoin d'ordin
 - Données hébergées dans l'Union européenne (juridiction « eu » de Cloudflare). Réglages › Revenir en arrière : état des données à n'importe quel moment des 30 derniers jours.
 - Collègues : Réglages › Comptes de l'équipe programme › Inviter → envoyer le lien (valable 7 jours).
 - Reprendre les données du logiciel installé : dans le logiciel, Réglages › Transférer les données › Exporter ; dans l'espace en ligne, même endroit › Importer.
-- Pas d'envoi d'e-mails depuis l'espace en ligne : copiez les liens des enseignants (Suivi des réponses).
+- Aucun e-mail ne part de l'application : l'onglet Messages prépare les e-mails à copier dans votre messagerie.
 - Technique : application Express exécutée dans un Durable Object (SQLite) ; dossier `online/`, mise en ligne par GitHub Actions (`.github/workflows/online.yml`).
 
 
@@ -245,10 +243,6 @@ Les enseignants remplissent leur fiche sur la même adresse. Plus besoin d'ordin
 ## Nouveautés de la version 1.6
 
 - **Priorité des enseignants** : c'est l'équipe qui la fixe (Suivi des réponses, de 1 à 5, vide = normale), pas l'enseignant.
-- **E-mails depuis l'espace en ligne** avec [Brevo](https://www.brevo.com) (service français, gratuit jusqu'à 300 e-mails
-  par jour). À faire une fois : créer un compte Brevo, valider l'adresse d'expéditeur (« Expéditeurs, domaines »),
-  créer une clé API (« SMTP et API » → « Clés API »), puis la coller dans Réglages → E-mail et cliquer sur « Tester ».
-  La clé n'est jamais affichée ni exportée. Le logiciel de bureau peut aussi utiliser un serveur SMTP.
 - **Vue « salle »** : dans l'emploi du temps, menu « Afficher » → « Salle : … » montre l'occupation de la salle sur la
   semaine, tous niveaux confondus, avec les créneaux réservés du planning des salles (hachures) et le taux d'occupation.
 - **Séances d'évaluation placées automatiquement** à la génération : contrôle commun (une séance pour la promotion, sur
@@ -256,3 +250,19 @@ Les enseignants remplissent leur fiche sur la même adresse. Plus besoin d'ordin
   « Évaluations » du calendrier, sinon les deux dernières semaines de cours. Elles apparaissent en violet, ne comptent
   pas dans les heures du service ni dans la norme « une séance par semaine », et sont marquées « Évaluation » dans la
   colonne « Nature » de l'export Hyperplanning. Clic droit sur une séance : « En faire une séance d'évaluation / de cours ».
+
+## Version 1.7 : messages préparés (plus aucun envoi d'e-mail)
+
+L'application n'envoie plus aucun e-mail (ni SMTP ni Brevo : tout ce code a été retiré). L'onglet **Messages** rédige
+les e-mails, complets et à jour, que vous envoyez vous-même :
+
+1. **Situation** : invitation, relance (fiche pas commencée ou pas envoyée, avec la date limite), accusé de réception
+   (récapitulatif de la fiche), service prévisionnel (enseignements, heures, comparaison au service du statut),
+   emploi du temps (jour, heure, salle, semaines et dates, évaluations).
+2. **Destinataires** : les enseignants concernés sont cochés d'office ; modifiez la sélection si besoin.
+3. **Forme** (relance, emploi du temps) : un e-mail personnel par enseignant, ou un seul e-mail groupé avec les adresses en Cci.
+
+Chaque message affiche l'adresse, l'objet, le texte (modifiable) et le lien personnel, avec les boutons **Copier
+l'adresse**, **Copier l'objet**, **Copier le texte**, **Copier le lien**, **Copier tout** et **Ouvrir dans ma
+messagerie** (nouveau message déjà rempli). Cochez « Envoyé » au fur et à mesure. La signature se règle en bas de la page.
+Depuis le Suivi des réponses, le bouton **E-mail** d'un enseignant ouvre directement le bon message.

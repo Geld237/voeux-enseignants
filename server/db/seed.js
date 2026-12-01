@@ -200,7 +200,7 @@ export function seedIfEmpty(options) {
 export function reset() {
   db.transaction(() => {
     for (const t of [
-      'dev_outbox', 'email_log', 'assignments', 'planning_entries', 'availabilities', 'wishes', 'responses',
+      'email_log', 'assignments', 'planning_entries', 'availabilities', 'wishes', 'responses',
       'sessions', 'access_tokens', 'rooms', 'groups', 'courses', 'teachers', 'campaigns',
     ]) {
       db.prepare(`DELETE FROM ${t}`).run();

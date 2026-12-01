@@ -145,8 +145,7 @@ test('routes de démo fermées dès qu’un vrai mot de passe existe (ADMIN_PASS
   cookie = null;
   assert.equal((await api('GET', '/api/demo/status')).body.demo, false);
   assert.equal((await api('POST', '/api/demo/reset')).status, 404);
-  assert.equal((await api('GET', '/api/demo/outbox')).status, 404);
-  assert.equal((await api('POST', '/api/demo/invite')).status, 404);
+  assert.equal((await api('GET', '/api/demo/messages')).status, 404);
   cookie = saved;
 });
 

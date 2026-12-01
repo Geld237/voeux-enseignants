@@ -13,7 +13,6 @@
   },
   "durable_objects": { "bindings": [{ "name": "APP", "class_name": "VoeuxApp" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VoeuxApp"] }],
-  "alias": { "nodemailer": "./src/stub-nodemailer.js" },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   "vars": { "PUBLIC_URL": "https://voeux-enseignants.voeux-gea-6d9ead.workers.dev" },
   "observability": { "enabled": true }

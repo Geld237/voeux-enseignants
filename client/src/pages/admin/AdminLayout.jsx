@@ -12,6 +12,7 @@ import { Icon } from './icons.jsx';
 
 export const TABS = [
   { to: 'enseignants', label: 'Suivi des réponses', short: 'Suivi', icon: 'people', color: 'bg-[#007aff]' },
+  { to: 'messages', label: 'Messages', short: 'Messages', icon: 'envelope', color: 'bg-[#0a84ff]' },
   { to: 'repartition', label: 'Répartition', short: 'Répartition', icon: 'table', color: 'bg-[#34c759]' },
   { to: 'calendrier', label: 'Calendrier', short: 'Calendrier', icon: 'calendar', color: 'bg-[#ff3b30]' },
   { to: 'groupes', label: 'Groupes', short: 'Groupes', icon: 'groups', color: 'bg-[#ff9500]' },
@@ -52,7 +53,7 @@ export default function AdminLayout() {
     if (auth?.admin) loadCampaign();
   }, [auth, loadCampaign]);
 
-  // Menus du logiciel installé : aller à un écran (Affichage › …, Ctrl+1…7), Rechercher (Ctrl+F).
+  // Menus du logiciel installé : aller à un écran (Affichage › …, Ctrl+1…8), Rechercher (Ctrl+F).
   const navigate = useNavigate();
   useEffect(() => {
     if (!window.desktop?.onNavigate) return undefined;

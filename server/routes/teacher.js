@@ -10,7 +10,6 @@ import { db } from '../db/connection.js';
 import { requireTeacher } from '../middleware/requireTeacher.js';
 import { profileSchema, draftSchema, validateSubmission } from '../../shared/schemas.js';
 import * as R from '../lib/responses.js';
-import { sendMail, submissionConfirmationEmail } from '../lib/mailer.js';
 
 /**
  * Routes de la fiche, partagées entre :
@@ -85,13 +84,7 @@ router.post('/submit', async (req, res) => {
   if (errors.length && !(asAdmin && req.body?.force)) return res.status(422).json({ error: 'validation', errors, warnings });
   const submittedAt = R.markSubmitted(teacher.id, campaign.id);
   if (asAdmin) return res.json({ ok: true, state: 'submitted', submittedAt, warnings, incomplete: errors.length > 0 });
-  const mail = submissionConfirmationEmail({
-    teacher: { first_name: teacher.firstName },
-    campaign: { label: campaign.label, closes_at: campaign.closesAt },
-    summary: R.summarize(response.draft, courses, campaign.config),
-  });
-  const mailed = await sendMail({ teacherId: teacher.id, kind: 'confirmation', to: teacher.contactEmail || teacher.email, ...mail });
-  res.json({ ok: true, state: 'submitted', submittedAt, warnings, mailed: mailed === 'sent' });
+  res.json({ ok: true, state: 'submitted', submittedAt, warnings });
 });
 
 return router;

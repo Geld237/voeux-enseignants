@@ -59,16 +59,13 @@ test('création du mot de passe au premier lancement, depuis le poste local', as
 test('réglages : adresse d’accès, e-mail, changement de mot de passe', async () => {
   const s = (await api('GET', '/api/admin/settings')).body;
   assert.equal(s.desktop, true);
-  assert.equal(s.mailConfigured, false);
+  assert.equal('mailConfigured' in s, false); // plus aucun envoi d'e-mail
   assert.match(s.appUrl, /^http:\/\/.+:4310$/);
   assert.equal((await api('PUT', '/api/admin/settings', { appUrl: 'pas une adresse' })).status, 422);
   const saved = await api('PUT', '/api/admin/settings', { appUrl: 'http://192.168.1.20:4310/', smtpHost: 'smtp.univ.fr', smtpPass: 'secret' });
   assert.equal(saved.body.appUrl, 'http://192.168.1.20:4310');
-  assert.equal(saved.body.mailConfigured, true);
-  assert.equal(saved.body.hasSmtpPass, true);
-  assert.equal(JSON.stringify(saved.body).includes('secret'), false); // le mot de passe SMTP n'est jamais renvoyé
-  await api('PUT', '/api/admin/settings', { smtpHost: '' });
-  assert.equal((await api('POST', '/api/admin/settings/test-email', { to: 'a@b.fr' })).status, 502);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM settings WHERE key LIKE 'smtp%'").get().n, 0); // champs ignorés
+  assert.equal((await api('POST', '/api/admin/settings/test-email', { to: 'a@b.fr' })).status, 404);
   assert.equal((await api('PUT', '/api/admin/password', { current: 'faux', next: 'nouveau-mdp-123' })).status, 401);
   assert.equal((await api('PUT', '/api/admin/password', { current: 'motdepasse-long', next: 'nouveau-mdp-123' })).status, 200);
 });

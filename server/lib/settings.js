@@ -11,12 +11,6 @@ import { db, projectRoot, isCloud } from '../db/connection.js';
 
 const ENV = {
   appUrl: 'APP_URL',
-  smtpHost: 'SMTP_HOST',
-  smtpPort: 'SMTP_PORT',
-  smtpUser: 'SMTP_USER',
-  smtpPass: 'SMTP_PASS',
-  mailFrom: 'MAIL_FROM',
-  brevoKey: 'BREVO_API_KEY',
 };
 
 export const isDesktop = () => process.env.APP_MODE === 'desktop';
@@ -32,21 +26,14 @@ export function setSetting(key, value) {
   else db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value').run(key, String(value));
 }
 
-/**
- * E-mail configuré = une clé Brevo (service d'envoi français, gratuit jusqu'à 300 e-mails par jour,
- * seul moyen d'envoyer depuis l'espace en ligne) ou un serveur SMTP (logiciel de bureau).
- * Sinon les messages restent dans la boîte d'envoi.
- */
-export const mailProvider = () => (getSetting('brevoKey') ? 'brevo' : !isCloud && getSetting('smtpHost') ? 'smtp' : null);
-export const mailConfigured = () => Boolean(mailProvider());
 
 /**
- * Mode démonstration : version web sans e-mail ni mot de passe réel (données fictives, boîte de démo,
+ * Mode démonstration : version web sans mot de passe réel (données fictives, boîte de démo,
  * mot de passe « demo »). Désactivé dès qu'un vrai mot de passe existe (ADMIN_PASSWORD ou mot de passe
  * créé dans l'application), en version bureau, ou explicitement avec DEMO_MODE=false.
  */
 export const demoMode = () =>
-  process.env.DEMO_MODE !== 'false' && !isCloud && !isDesktop() && !mailConfigured() && !process.env.ADMIN_PASSWORD && !getSetting('passwordHash') && !accountsExist();
+  process.env.DEMO_MODE !== 'false' && !isCloud && !isDesktop() && !process.env.ADMIN_PASSWORD && !getSetting('passwordHash') && !accountsExist();
 
 /** Des comptes individuels (e-mail + mot de passe) existent : ils remplacent le mot de passe unique. */
 export const accountsExist = () => Boolean(db.prepare('SELECT 1 FROM users WHERE password_hash IS NOT NULL LIMIT 1').get());

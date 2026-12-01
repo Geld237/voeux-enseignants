@@ -162,7 +162,7 @@ export default function TeacherWizard() {
       }
       const r = await api('POST', `${base}/submit`, forceSubmit ? { force: true } : undefined);
       baseRef.current = r.submittedAt;
-      setCtx((c) => ({ ...c, response: { ...c.response, state: 'submitted', submittedAt: r.submittedAt, mailed: Boolean(r.mailed) } }));
+      setCtx((c) => ({ ...c, response: { ...c.response, state: 'submitted', submittedAt: r.submittedAt} }));
       setEditing(false);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (e) {
@@ -246,7 +246,6 @@ export default function TeacherWizard() {
               <p>Cette fiche est prise en compte. Vous pouvez la corriger : elle restera reçue.</p>
             ) : (
               <p>
-                {ctx.response.mailed ? 'Un e-mail de confirmation vous a été envoyé. ' : ''}
                 Vous pouvez encore modifier vos vœux jusqu&apos;au {formatDate(campaign.closesAt)}.
               </p>
             )}

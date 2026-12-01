@@ -116,6 +116,10 @@ for (const [table, column, type] of [['assignments', 'per_week', 'INTEGER'], ['t
   }
 }
 
+/** Version 1.7 : plus aucun envoi d'e-mail (messages préparés à copier). Nettoyage de l'ancienne boîte d'envoi et des réglages SMTP / Brevo. */
+db.exec('DROP TABLE IF EXISTS dev_outbox');
+db.exec("DELETE FROM settings WHERE key IN ('smtpHost', 'smtpPort', 'smtpUser', 'smtpPass', 'mailFrom', 'brevoKey')");
+
 export const nowIso = () => new Date().toISOString();
 
 export function addDays(date, days) {
