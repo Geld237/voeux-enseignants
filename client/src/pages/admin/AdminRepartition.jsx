@@ -309,9 +309,10 @@ function AssignmentCell({ course, type, group, pn, data, candidates, run, onCour
     (candidates.get(teacherId) || []).some((w) => w.type === type && (type === 'CM' || !w.groups.length || w.groups.includes(group)));
   const asked = data.teachers.filter((t) => wantedBy(t.id));
   const others = data.teachers.filter((t) => !wantedBy(t.id));
-  const assign = (teacherId, hours) =>
+  const assign = (teacherId, hours, perWeek) =>
     run(() => api('PUT', '/api/admin/assignments', {
       courseId: course.id, type, groupName: group, teacherId, hours: hours ?? current?.hours ?? pn ?? 0,
+      ...(perWeek !== undefined ? { perWeek } : {}),
       baseUpdatedAt: current?.updatedAt ?? null,
     }).catch((e) => {
       if (e.status === 409 && e.body?.course) onCourse(e.body.course); // vue actualisée
@@ -339,6 +340,15 @@ function AssignmentCell({ course, type, group, pn, data, candidates, run, onCour
       </select>
       <NumberCell ariaLabel={`Heures ${type} ${group || 'promotion'}`} value={current?.hours ?? null} disabled={!current}
         onCommit={(h) => current && assign(current.teacherId, h ?? 0)} placeholder={pn != null ? String(pn).replace('.', ',') : 'h'} />
+      <select aria-label={`Séances par semaine ${type} ${group || 'promotion'}`} disabled={!current}
+        title="Séances par semaine dans l’emploi du temps (norme : une ; « fiche » = ce que l’enseignant a demandé)"
+        className="w-24 shrink-0 rounded-md border-0 bg-white py-1.5 pr-6 pl-2 text-[13px] ring-1 ring-inset ring-slate-300 disabled:opacity-50"
+        value={current?.perWeek ?? ''} onChange={(e) => assign(current.teacherId, undefined, e.target.value ? Number(e.target.value) : null)}>
+        <option value="">fiche</option>
+        <option value="1">1 / sem.</option>
+        <option value="2">2 / sem.</option>
+        <option value="3">3 / sem.</option>
+      </select>
     </div>
   );
 }
@@ -444,7 +454,7 @@ function Proposals({ run, onDone, onClose }) {
         <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">Aucune proposition : tous les groupes demandés sont déjà affectés, ou aucune fiche reçue ne porte sur des groupes libres.</p>
       ) : (
         <>
-          {conflicts > 0 && <p className="text-sm text-amber-800">{conflicts} groupe(s) demandé(s) par plusieurs enseignants : choisissez qui retenir (non cochés par défaut).</p>}
+          {conflicts > 0 && <p className="text-sm text-amber-800">{conflicts} groupe(s) demandé(s) par plusieurs enseignants : le mieux classé est proposé (rang du vœu dans sa fiche, disponibilités, heures déjà affectées) ; vérifiez puis cochez.</p>}
           <div className="max-h-[28rem] overflow-y-auto rounded-xl ring-1 ring-slate-200">
             <table className="w-full text-sm">
               <thead className="sticky top-0 bg-slate-50 text-left text-xs text-slate-500 uppercase">
@@ -467,6 +477,7 @@ function Proposals({ run, onDone, onClose }) {
                           </select>
                         ) : it.teacher}
                         {it.how === 'indifférent' && <span className="ml-1 text-xs text-slate-500">(groupe au choix)</span>}
+                        <div className="text-[11px] text-slate-500">{alt.why}</div>
                       </td>
                       <td className="p-2 text-right">{fmtHours(alt.hours)}{it.pn != null && alt.hours > it.pn ? <span className="text-red-700" title="Plus que le volume programme"> !</span> : ''}</td>
                     </tr>

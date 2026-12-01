@@ -39,7 +39,7 @@ export function loadContext(campaignId) {
   const cfg = campaign.config;
   const courses = new Map(R.getCourses(campaignId).map((c) => [c.id, c]));
   const teachers = new Map(db.prepare('SELECT id, last_name, first_name, email FROM teachers').all().map((t) => [t.id, t]));
-  const assignments = db.prepare('SELECT id, course_id AS courseId, type, group_name AS groupName, teacher_id AS teacherId, hours FROM assignments WHERE campaign_id = ?').all(campaignId);
+  const assignments = db.prepare('SELECT id, course_id AS courseId, type, group_name AS groupName, teacher_id AS teacherId, hours, per_week AS perWeek FROM assignments WHERE campaign_id = ?').all(campaignId);
   const drafts = new Map();
   for (const r of db.prepare('SELECT teacher_id, data FROM responses WHERE campaign_id = ?').all(campaignId)) {
     try {
@@ -106,100 +106,289 @@ export function describe(ctx, a) {
   };
 }
 
-/** Durée réelle d'un créneau, en heures. */
+/** Durée d'une séance (« HH:MM-HH:MM »), en heures. */
 export const slotHours = (s) => (toMin(slotEnd(s)) - toMin(slotStart(s))) / 60;
 const TOL = 0.25; // un quart d'heure de tolérance
+const fmt = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
+export const spanOf = (start, minutes) => `${fmt(start)}-${fmt(start + minutes)}`;
+
+/* ======================= Grille de 30 minutes ======================= */
 
 /**
- * Durée de séance souhaitée et rythme. Une séance occupe un créneau de la grille, ou plusieurs créneaux
- * qui se suivent quand la séance demandée est plus longue (3 h, 4 h…). On place jusqu'à atteindre
- * les heures affectées, en comptant la durée réelle des créneaux.
+ * Les séances commencent à l'heure ou à la demie et durent un multiple de 30 minutes.
+ * Journée : de 8h00 (si l'enseignant l'accepte, sinon début du premier créneau de la grille)
+ * jusqu'à la fin du dernier créneau de la grille de disponibilités.
  */
+export const STEP = 30;
+export function dayWindow(cfg) {
+  const starts = cfg.slots.map((s) => toMin(slotStart(s)));
+  const ends = cfg.slots.map((s) => toMin(slotEnd(s)));
+  return { first: Math.min(...starts), last: Math.max(...ends), open: 8 * 60 };
+}
+const units = (start, end) => {
+  const out = [];
+  for (let m = Math.floor(start / STEP) * STEP; m < end; m += STEP) out.push(m);
+  return out;
+};
+
+/** Niveau de disponibilité de l'enseignant sur [start, end[ : le plus restrictif des créneaux de sa fiche qui chevauchent. */
+const RANK = { preferred: 3, possible: 2, avoid: 1, unavailable: 0 };
+function availability(cfg, draft, day, start, end) {
+  const avail = draft?.availability || {};
+  let worst = null;
+  for (const s of cfg.slots) {
+    const a = toMin(slotStart(s));
+    const b = toMin(slotEnd(s));
+    if (a >= end || b <= start) continue;
+    const lvl = avail[slotKey(day, s)] || 'possible';
+    if (worst === null || RANK[lvl] < RANK[worst]) worst = lvl;
+  }
+  return worst || 'possible'; // intercréneau (ex. 10h00-10h15)
+}
+
+/** Ce que la fiche dit de cette affectation : durée de séance, rythme, séances par semaine. */
 export function sessionPlan(ctx, a) {
+  ctx.planCache ??= new Map();
+  const key = `${a.id}|${a.perWeek ?? ''}|${a.hours}`;
+  if (!ctx.planCache.has(key)) ctx.planCache.set(key, computePlan(ctx, a));
+  return ctx.planCache.get(key);
+}
+function computePlan(ctx, a) {
   const { iv } = wishFor(ctx.drafts.get(a.teacherId), a);
   const length = iv?.sessionLength || (a.type === 'CM' ? 2 : 1.5);
-  return { length, hours: a.hours || 0, rhythm: iv?.rhythm || 'weekly' };
+  const minutes = Math.max(STEP, Math.ceil((length * 60) / STEP) * STEP);
+  const rhythm = iv?.rhythm || 'weekly';
+  // Norme : une séance par semaine pour un même enseignement, sauf si la fiche ou l'équipe en décide autrement.
+  const perWeek = a.perWeek || (rhythm === 'twice' || rhythm === 'block' ? 2 : 1);
+  return { length, minutes, hours: a.hours || 0, rhythm, perWeek };
 }
 
-/** Blocs de créneaux consécutifs (même jour, sans trou de plus de 15 min) d'au moins `length` heures (tolérance 15 min). */
-function blocksFor(slots, length) {
-  const out = [];
-  for (let i = 0; i < slots.length; i += 1) {
-    const block = [slots[i]];
-    let h = slotHours(slots[i]);
-    let j = i + 1;
-    while (h < length - TOL && j < slots.length && toMin(slotStart(slots[j])) - toMin(slotEnd(slots[j - 1])) <= 15) {
-      block.push(slots[j]);
-      h += slotHours(slots[j]);
-      j += 1;
-    }
-    // Séance courte (≤ 2 h) : un seul créneau suffit, même s'il est un peu plus court que demandé.
-    if (h >= length - TOL || block.length === 1) out.push({ slots: block, hours: h });
+/* ---------- état d'occupation ---------- */
+
+function buildState(ctx, placements) {
+  const { courses, groups } = ctx;
+  const byId = new Map(ctx.assignments.map((a) => [a.id, a]));
+  const atomsCache = new Map();
+  const atomsOf = (a) => {
+    if (!atomsCache.has(a.id)) atomsCache.set(a.id, audienceAtoms(a, courses.get(a.courseId), groups));
+    return atomsCache.get(a.id);
+  };
+  const busy = new Map(); // `${clé}|${w}|${d}|${minute}` -> id de séance
+  const plans = new Map(); // `${T|G}${id}|${w}|${d}` -> [{ start, end, aid, atoms, pid }]
+  const perWeek = new Map(); // `${aid}|${w}` -> nb
+  const days = new Map(); // `${tid}|${w}` -> Set(jour)
+  const hours = new Map(); // aid -> heures placées
+  const keys = (a, room) => [`T${a.teacherId}`, ...atomsOf(a).map((x) => `G${x}`), ...(room ? [`R${room}`] : [])];
+  const pushPlan = (k, item) => {
+    if (!plans.has(k)) plans.set(k, []);
+    plans.get(k).push(item);
+  };
+  const add = (a, w, d, slot, room, pid = 0) => {
+    const start = toMin(slotStart(slot));
+    const end = toMin(slotEnd(slot));
+    for (const k of keys(a, room)) for (const m of units(start, end)) busy.set(`${k}|${w}|${d}|${m}`, pid);
+    const item = { start, end, aid: a.id, atoms: new Set(atomsOf(a)), pid };
+    pushPlan(`T${a.teacherId}|${w}|${d}`, item);
+    for (const x of atomsOf(a)) pushPlan(`G${x}|${w}|${d}`, item);
+    perWeek.set(`${a.id}|${w}`, (perWeek.get(`${a.id}|${w}`) || 0) + 1);
+    if (!days.has(`${a.teacherId}|${w}`)) days.set(`${a.teacherId}|${w}`, new Set());
+    days.get(`${a.teacherId}|${w}`).add(d);
+    hours.set(a.id, (hours.get(a.id) || 0) + (end - start) / 60);
+  };
+  for (const p of placements) {
+    const a = byId.get(p.assignment_id);
+    if (a && courses.get(a.courseId)) add(a, p.week, p.day, p.slot, p.room, p.id);
   }
-  return out;
+  return { byId, atomsOf, busy, plans, perWeek, days, hours, add };
+}
+
+/* ---------- règles d'une séance candidate ---------- */
+
+/** Plus grand temps libre (minutes) dans la fenêtre du déjeuner 11h30-14h, compte tenu des cours de la journée. */
+function lunchGap(intervals) {
+  const W0 = 11 * 60 + 30;
+  const W1 = 14 * 60;
+  let cursor = W0;
+  let best = 0;
+  for (const x of [...intervals].sort((p, q) => p.start - q.start)) {
+    if (x.end <= W0 || x.start >= W1) continue;
+    best = Math.max(best, Math.max(W0, x.start) - cursor);
+    cursor = Math.max(cursor, Math.min(W1, x.end));
+  }
+  return Math.max(best, W1 - cursor);
+}
+/** Pause des étudiants : 30 min si la journée chevauche midi, 1 h à partir de 6 h de cours dans la journée. */
+export function studentLunchNeeded(intervals) {
+  const touches = intervals.some((x) => x.start < 14 * 60 && x.end > 11 * 60 + 30);
+  if (!touches) return 0;
+  const total = intervals.reduce((s, x) => s + (x.end - x.start), 0);
+  return total >= 6 * 60 ? 60 : 30;
 }
 
 /**
- * Règles de la journée de l'enseignant (fiche « Organisation ») pour un bloc candidat :
- * pause déjeuner (30/45/60 min libres entre 11h30 et 14h), quart d'heure entre deux cours,
- * durée maximale d'affilée avec un même groupe.
+ * Vérifie une séance (start, end) pour une affectation un jour donné. Renvoie la liste des règles enfreintes
+ * (vide = possible). Utilisé par le placement automatique (strict) et par les modifications à la main (avertissements).
  */
-function respectsDay(job, a, today, c) {
-  const start = toMin(slotStart(c.slots[0]));
-  const end = toMin(slotEnd(c.slots.at(-1)));
-  const all = [...today, { start, end, aid: a.id, atoms: new Set(job.atoms) }].sort((x, y) => x.start - y.start);
-  const org = job.org;
-  if (org.quarterBreak === 'yes') {
-    for (const x of today) {
-      if (x.aid === a.id) continue; // créneaux d'une même séance longue : pas de pause entre eux
-      const gap = x.start >= end ? x.start - end : start - x.end;
-      if (gap >= 0 && gap < 15) return false;
+function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0 } = {}) {
+  const out = [];
+  const { cfg } = ctx;
+  const course = ctx.courses.get(a.courseId);
+  const draft = ctx.drafts.get(a.teacherId) || {};
+  const org = draft.organisation || {};
+  const desc = (pid) => {
+    const p = st.pidInfo?.get(pid);
+    return p ? ` (${p})` : '';
+  };
+  // Occupation : enseignant, groupes, salle
+  const clash = (key, label) => {
+    for (const m of units(start, end)) {
+      const pid = st.busy.get(`${key}|${w}|${d}|${m}`);
+      if (pid !== undefined && pid !== ignorePid) {
+        out.push(`${label}${desc(pid)}.`);
+        return;
+      }
     }
+  };
+  clash(`T${a.teacherId}`, 'L’enseignant a déjà cours sur ce créneau');
+  for (const x of st.atomsOf(a)) clash(`G${x}`, 'Le groupe a déjà cours sur ce créneau');
+  if (room) {
+    clash(`R${room}`, `La salle ${room} est prise`);
+    const r = ctx.rooms.find((x) => x.name === room);
+    if (r && cfg.slots.some((s) => r.busy?.[slotKey(d, s)] && toMin(slotStart(s)) < end && toMin(slotEnd(s)) > start)) out.push(`La salle ${room} est occupée sur ce créneau (planning des salles).`);
+    if (r && course) {
+      const size = audienceSizeOf(a, course, ctx.groups);
+      if (size && r.capacity && r.capacity < size) out.push(`La salle ${room} (${r.capacity} places) est trop petite pour ${size} étudiants.`);
+    }
+  }
+  // Fiche de l'enseignant
+  const lvl = availability(cfg, draft, d, start, end);
+  if (lvl === 'unavailable') out.push('L’enseignant a indiqué ce créneau comme impossible.');
+  const { first, last } = dayWindow(cfg);
+  if (start < (draft.early8h ? 8 * 60 : first)) out.push(draft.early8h ? 'Avant 8h00.' : `Avant ${fmt(first).replace(':', 'h')} (l’enseignant n’a pas accepté 8h00).`);
+  if (end > last) out.push(`Après ${fmt(last).replace(':', 'h')}.`);
+  if (org.earliestStart && start < toMin(org.earliestStart)) out.push(`L’enseignant ne peut pas commencer avant ${org.earliestStart.replace(':', 'h')}.`);
+  if (org.latestEnd && end > toMin(org.latestEnd)) out.push(`L’enseignant doit finir avant ${org.latestEnd.replace(':', 'h')}.`);
+  const daysSet = st.days.get(`${a.teacherId}|${w}`) || new Set();
+  if (org.maxDays && !daysSet.has(d) && daysSet.size >= org.maxDays) out.push(`L’enseignant a demandé ${org.maxDays} jour(s) de présence au maximum.`);
+  // Journée de l'enseignant : pauses, durée d'affilée avec un groupe
+  const others = (k) => (st.plans.get(k) || []).filter((x) => x.pid !== ignorePid || !ignorePid);
+  const today = others(`T${a.teacherId}|${w}|${d}`);
+  const cand = { start, end, aid: a.id, atoms: new Set(st.atomsOf(a)) };
+  if (org.quarterBreak === 'yes' && today.some((x) => (x.start === end || x.end === start))) {
+    out.push('L’enseignant a demandé une pause entre deux cours.');
   }
   const lunch = org.lunch && org.lunch !== 'none' ? Number(org.lunch) : 0;
-  if (lunch) {
-    const W0 = 11 * 60 + 30;
-    const W1 = 14 * 60;
-    let cursor = W0;
-    let best = 0;
-    for (const x of all) {
-      if (x.end <= W0 || x.start >= W1) continue;
-      best = Math.max(best, Math.max(W0, x.start) - cursor);
-      cursor = Math.max(cursor, Math.min(W1, x.end));
-    }
-    best = Math.max(best, W1 - cursor);
-    if (best < lunch) return false;
-  }
+  if (lunch && lunchGap([...today, cand]) < lunch) out.push(`L’enseignant a demandé ${lunch} min de pause déjeuner (entre 11h30 et 14h).`);
   if (org.maxSameGroup) {
-    // Chaîne de cours sans vraie coupure (≤ 15 min) avec un public commun, qui contient le bloc candidat
-    const same = all.filter((x) => [...x.atoms].some((t) => job.atomSet.has(t)));
+    const same = [...today, cand].filter((x) => [...x.atoms].some((t) => cand.atoms.has(t))).sort((p, q) => p.start - q.start);
     let chainStart = start;
     let chainEnd = end;
-    let grown = true;
-    while (grown) {
+    for (let grown = true; grown;) {
       grown = false;
       for (const x of same) {
         if (x.end <= chainStart && chainStart - x.end <= 15 && x.start < chainStart) { chainStart = x.start; grown = true; }
         if (x.start >= chainEnd && x.start - chainEnd <= 15 && x.end > chainEnd) { chainEnd = x.end; grown = true; }
       }
     }
-    if (chainEnd - chainStart > org.maxSameGroup * 60 + 15) return false;
+    if (chainEnd - chainStart > org.maxSameGroup * 60 + 15) out.push(`Plus de ${org.maxSameGroup} h d’affilée avec le même groupe.`);
   }
-  return true;
+  // Journée des étudiants : pause déjeuner
+  for (const x of st.atomsOf(a)) {
+    const iv = [...others(`G${x}|${w}|${d}`), cand];
+    const need = studentLunchNeeded(iv);
+    if (need && lunchGap(iv) < need) {
+      out.push(`Les étudiants (${x.split(':')[1] === '*' ? 'promotion' : x.split(':')[1]}) n’auraient pas ${need} min de pause déjeuner.`);
+      break;
+    }
+  }
+  // Norme : séances par semaine
+  const plan = sessionPlan(ctx, a);
+  const already = (st.perWeek.get(`${a.id}|${w}`) || 0) - (ignorePid && st.pidWeek?.get(ignorePid) === w ? 1 : 0);
+  if (already >= plan.perWeek) out.push(plan.perWeek === 1 ? 'Déjà une séance de cet enseignement cette semaine (norme : une par semaine).' : `Déjà ${already} séances de cet enseignement cette semaine (maximum ${plan.perWeek}).`);
+  // Dates
+  const wk = cfg.weeks.find((x) => x.week === w);
+  const di = cfg.days.findIndex((x) => x.key === d);
+  if (wk && di >= 0) {
+    const date = dateOf(wk.monday, di);
+    if ((cfg.publicHolidays || []).some((h) => h.date === date)) out.push('Jour férié.');
+    const level = ctx.levels.find((l) => l.key === course?.semester);
+    if (level?.start && date < level.start) out.push(`Avant le début du semestre ${level.key}.`);
+    if (wk.kind !== 'teaching') out.push('Ce n’est pas une semaine de cours.');
+    if ((draft.exceptions || []).some((e) => e.from && date >= e.from && date <= (e.to || e.from))) out.push('L’enseignant est absent ce jour-là.');
+  }
+  return [...new Set(out)];
+}
+
+/** Salles possibles (capacité, équipements), salles retenues dans la fiche d'abord, puis la plus juste. */
+function roomCandidates(ctx, a) {
+  const course = ctx.courses.get(a.courseId);
+  const { wish } = wishFor(ctx.drafts.get(a.teacherId), a);
+  const needs = (wish?.rooms || []).map((r) => NEED_FEATURE[r]).filter(Boolean);
+  const size = audienceSizeOf(a, course, ctx.groups);
+  return {
+    size,
+    list: ctx.rooms
+      .filter((r) => needs.every((f) => r.features.includes(f)) && (!size || !r.capacity || r.capacity >= size))
+      .map((r) => ({ r, pref: (wish?.preferredRooms || []).includes(r.name) ? 0 : 1, fit: r.capacity ? r.capacity - size : 999 }))
+      .sort((x, y) => x.pref - y.pref || x.fit - y.fit)
+      .map((x) => x.r),
+  };
+}
+function freeRoom(ctx, st, rooms, w, d, start, end) {
+  return rooms.find((r) => !cfgRoomBusy(ctx.cfg, r, d, start, end) && units(start, end).every((m) => !st.busy.has(`R${r.name}|${w}|${d}|${m}`)))?.name ?? null;
+}
+const cfgRoomBusy = (cfg, r, d, start, end) => cfg.slots.some((s) => r.busy?.[slotKey(d, s)] && toMin(slotStart(s)) < end && toMin(slotEnd(s)) > start);
+
+/**
+ * Meilleurs créneaux pour une séance de `minutes` d'une affectation, semaine w. Renvoie [{ day, start, end, room, score }].
+ * strict : seulement ceux qui respectent toutes les règles.
+ */
+function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0 } = {}) {
+  const { cfg } = ctx;
+  const draft = ctx.drafts.get(a.teacherId) || {};
+  const org = draft.organisation || {};
+  const { first, last } = dayWindow(cfg);
+  const rooms = roomCandidates(ctx, a);
+  const out = [];
+  for (const dd of cfg.days) {
+    const d = dd.key;
+    const daysSet = st.days.get(`${a.teacherId}|${w}`) || new Set();
+    for (let start = draft.early8h ? 8 * 60 : Math.ceil(first / STEP) * STEP; start + minutes <= last; start += STEP) {
+      const end = start + minutes;
+      if (check(ctx, st, a, w, d, start, end, null).length) continue;
+      const room = freeRoom(ctx, st, rooms.list, w, d, start, end);
+      if (rooms.list.length && !room) continue;
+      const lvl = availability(cfg, draft, d, start, end);
+      let score = lvl === 'preferred' ? 3 : lvl === 'avoid' ? -4 : 0;
+      score += 5 * (usual.get(`${d}|${start}`) || 0); // même créneau d'une semaine à l'autre
+      if (!daysSet.has(d)) score -= 1;
+      const today = st.plans.get(`T${a.teacherId}|${w}|${d}`) || [];
+      if (org.sameHalfDay && today.some((x) => (x.start < 13 * 60) === (start < 13 * 60))) score += 2;
+      // journées équilibrées pour les étudiants, horaires extrêmes évités
+      const load = Math.max(0, ...st.atomsOf(a).map((x) => (st.plans.get(`G${x}|${w}|${d}`) || []).reduce((s, y) => s + (y.end - y.start), 0)));
+      score -= load / 60;
+      if (start < 8 * 60 + 30) score -= 1;
+      if (end > 17 * 60 + 30) score -= 1.5;
+      if (start % 60 !== 0 && start !== first) score -= 0.2; // préférence légère pour l'heure pleine
+      if (!room && ctx.rooms.length) score -= 2;
+      out.push({ day: d, start, end, room, score: Math.round(score * 10) / 10 });
+    }
+  }
+  out.sort((x, y) => y.score - x.score);
+  return limit ? out.slice(0, limit) : out;
 }
 
 /**
  * Génère la proposition pour un niveau.
- * @returns {{ placed: number, placedHours: number, unplaced: Array<{...describe, missing, reason}>, warnings: string[] }}
+ * @returns {{ placed, placedHours, unplaced: [{...describe, missingHours, reason}], warnings: string[] }}
  */
 export function generate(campaignId, levelKey) {
   const ctx = loadContext(campaignId);
-  const { cfg, courses, rooms, groups } = ctx;
+  const { cfg, courses, rooms } = ctx;
   const level = ctx.levels.find((l) => l.level === levelKey);
   if (!level) throw new Error('Niveau inconnu.');
   const weeks = levelWeeks(cfg, level);
   const calIdx = new Map(cfg.weeks.map((w, i) => [w.week, i]));
-  const holidays = new Set((cfg.publicHolidays || []).map((h) => h.date));
 
   const ofLevel = ctx.assignments.filter((a) => courses.get(a.courseId)?.semester === level.key);
   const mine = ofLevel.filter((a) => a.hours > 0);
@@ -210,46 +399,7 @@ export function generate(campaignId, levelKey) {
   const drop = all.filter((p) => levelIds.has(p.assignment_id) && !p.locked);
   const del = db.prepare('DELETE FROM placements WHERE id = ?');
   db.transaction(() => drop.forEach((p) => del.run(p.id)))();
-  const kept = all.filter((p) => !drop.includes(p));
-
-  // Occupation
-  const busy = new Set();
-  const atomsCache = new Map();
-  const byId = new Map(ctx.assignments.map((a) => [a.id, a]));
-  const atomsOf = (a) => {
-    if (!atomsCache.has(a.id)) atomsCache.set(a.id, audienceAtoms(a, courses.get(a.courseId), groups));
-    return atomsCache.get(a.id);
-  };
-  const occupy = (a, w, d, s, room) => {
-    for (const k of [`T${a.teacherId}`, ...atomsOf(a).map((x) => `G${x}`), ...(room ? [`R${room}`] : [])]) busy.add(`${k}|${w}|${d}|${s}`);
-  };
-  const teacherDays = new Map(); // `${tid}|${w}` -> Set(day)
-  const groupLoad = new Map(); // `${atome}|${w}|${d}` -> créneaux ce jour-là
-  const loadOf = (a, w, d) => Math.max(0, ...atomsOf(a).map((x) => groupLoad.get(`${x}|${w}|${d}`) || 0));
-  const addLoad = (a, w, d) => atomsOf(a).forEach((x) => groupLoad.set(`${x}|${w}|${d}`, (groupLoad.get(`${x}|${w}|${d}`) || 0) + 1));
-  const markDay = (tid, w, d) => {
-    const k = `${tid}|${w}`;
-    if (!teacherDays.has(k)) teacherDays.set(k, new Set());
-    teacherDays.get(k).add(d);
-  };
-  // Journée de chaque enseignant : intervalles (minutes) avec l'affectation et le public, pour les pauses
-  // et la durée d'affilée avec un même groupe.
-  const dayPlan = new Map(); // `${tid}|${w}|${d}` -> [{ start, end, aid, atoms }]
-  const addInterval = (a, w, d, s) => {
-    const k = `${a.teacherId}|${w}|${d}`;
-    if (!dayPlan.has(k)) dayPlan.set(k, []);
-    dayPlan.get(k).push({ start: toMin(slotStart(s)), end: toMin(slotEnd(s)), aid: a.id, atoms: new Set(atomsOf(a)) });
-  };
-  const placedHours = new Map();
-  for (const p of kept) {
-    const a = byId.get(p.assignment_id);
-    if (!a || !courses.get(a.courseId)) continue;
-    occupy(a, p.week, p.day, p.slot, p.room);
-    markDay(a.teacherId, p.week, p.day);
-    addLoad(a, p.week, p.day);
-    addInterval(a, p.week, p.day, p.slot);
-    placedHours.set(a.id, (placedHours.get(a.id) || 0) + slotHours(p.slot));
-  }
+  const st = buildState(ctx, all.filter((p) => !drop.includes(p)));
 
   const ins = db.prepare('INSERT INTO placements (campaign_id, assignment_id, week, day, slot, room) VALUES (?, ?, ?, ?, ?, ?)');
   const unplaced = [];
@@ -257,159 +407,85 @@ export function generate(campaignId, levelKey) {
   let placed = 0;
   let placedH = 0;
 
-  // Préparation de chaque affectation : blocs de créneaux permis, semaines visées.
   const jobs = mine.map((a) => {
     const course = courses.get(a.courseId);
     const draft = ctx.drafts.get(a.teacherId) || {};
-    const { wish, iv } = wishFor(draft, a);
+    const { iv } = wishFor(draft, a);
     const plan = sessionPlan(ctx, a);
-    const org = draft.organisation || {};
-    const avail = draft.availability || {};
-    const okSlot = (d, s) => {
-      const lvl = avail[slotKey(d, s)];
-      if (lvl === 'unavailable') return null;
-      if (org.earliestStart && toMin(slotStart(s)) < toMin(org.earliestStart)) return null;
-      if (org.latestEnd && toMin(slotEnd(s)) > toMin(org.latestEnd)) return null;
-      return lvl === 'preferred' ? 3 : lvl === 'avoid' ? -4 : 0;
-    };
-    const allowed = [];
-    for (const [di, d] of cfg.days.entries()) {
-      for (const b of blocksFor(cfg.slots, plan.length)) {
-        const scores = b.slots.map((s) => okSlot(d.key, s));
-        if (scores.some((x) => x === null)) continue;
-        allowed.push({ d: d.key, di, slots: b.slots, hours: b.hours, key: `${d.key}|${b.slots[0]}`, score: Math.min(...scores) });
-      }
-    }
     let wk = weeks.map((w) => w.week);
     if (iv && !iv.anyWeeks && iv.weeks?.length) {
       const chosen = wk.filter((w) => iv.weeks.includes(w));
       if (chosen.length) wk = chosen;
-      else warnings.push(`${describe(ctx, a).code} ${a.type} ${describe(ctx, a).group} : aucune des semaines choisies n’est une semaine de cours du niveau, toutes les semaines ont été utilisées.`);
+      else warnings.push(`${course.code} ${a.type} ${describe(ctx, a).group} : aucune des semaines choisies n’est une semaine de cours du niveau, toutes les semaines ont été utilisées.`);
     }
     if (draft.availableFromWeek && calIdx.has(draft.availableFromWeek)) wk = wk.filter((w) => calIdx.get(w) >= calIdx.get(draft.availableFromWeek));
-    // Séquence de semaines selon le rythme
-    const perWeek = plan.rhythm === 'twice' || plan.rhythm === 'block' ? 2 : 1;
-    const step = plan.rhythm === 'biweekly' ? 2 : 1;
-    const order = [...wk.filter((_, i) => i % step === 0), ...wk.filter((_, i) => i % step !== 0)];
-    const remaining = Math.max(0, plan.hours - (placedHours.get(a.id) || 0));
-    const typical = allowed.length ? allowed.reduce((s, x) => s + x.hours, 0) / allowed.length : plan.length;
-    const n = Math.ceil((remaining - TOL) / Math.max(typical, 0.5));
-    const target = [];
-    for (let pass = 0; target.length < n && pass < 4 && order.length; pass += 1) {
-      for (const w of order) {
-        for (let k = 0; k < perWeek && target.length < n; k += 1) target.push(w);
-        if (target.length >= n) break;
-      }
-    }
-    const needs = (wish?.rooms || []).map((r) => NEED_FEATURE[r]).filter(Boolean);
-    const size = audienceSizeOf(a, course, groups);
-    const roomCandidates = rooms
-      .filter((r) => needs.every((f) => r.features.includes(f)) && (!size || !r.capacity || r.capacity >= size))
-      .map((r) => ({ r, pref: (wish?.preferredRooms || []).includes(r.name) ? 0 : 1, fit: r.capacity ? r.capacity - size : 999 }))
-      .sort((x, y) => x.pref - y.pref || x.fit - y.fit)
-      .map((x) => x.r);
-    const exceptions = (draft.exceptions || []).filter((e) => e.from);
-    const atoms = audienceAtoms(a, course, groups);
-    return { a, course, plan, org, allowed, wk, target, remaining, roomCandidates, exceptions, size, atoms, atomSet: new Set(atoms) };
+    const remaining = Math.max(0, plan.hours - (st.hours.get(a.id) || 0));
+    // Une semaine sur deux : semaines paires d'abord ; sinon toutes, dans l'ordre.
+    const order = plan.rhythm === 'biweekly' ? [...wk.filter((_, i) => i % 2 === 0), ...wk.filter((_, i) => i % 2 === 1)] : wk;
+    const { list, size } = roomCandidates(ctx, a);
+    return { a, course, plan, wk, order, remaining, roomsOk: list.length > 0, size, slots: 0 };
   });
-  // Les plus contraints d'abord : CM, peu de créneaux permis, beaucoup d'heures.
-  jobs.sort((x, y) => (x.a.type === 'CM' ? 0 : 1) - (y.a.type === 'CM' ? 0 : 1) || x.allowed.length - y.allowed.length || y.remaining - x.remaining);
-
-  const weekOf = new Map(cfg.weeks.map((w) => [w.week, w]));
-  const free = (job, w, d, slots) => slots.every((s) => !busy.has(`T${job.a.teacherId}|${w}|${d}|${s}`) && atomsOf(job.a).every((x) => !busy.has(`G${x}|${w}|${d}|${s}`)));
-  const blockedDate = (job, w, di) => {
-    const date = dateOf(weekOf.get(w).monday, di);
-    if (holidays.has(date)) return true;
-    if (level.start && date < level.start) return true; // niveau qui commence en milieu de semaine
-    return job.exceptions.some((e) => date >= e.from && date <= (e.to || e.from));
+  // Les plus contraints d'abord : CM, puis les enseignants qui ont le moins de disponibilités, puis les gros volumes.
+  const freeness = (a) => {
+    const av = ctx.drafts.get(a.teacherId)?.availability || {};
+    return Object.values(av).filter((v) => v !== 'unavailable').length || 99;
   };
-  const pickRoom = (job, w, d, slots) =>
-    job.roomCandidates.find((r) => slots.every((s) => !r.busy[slotKey(d, s)] && !busy.has(`R${r.name}|${w}|${d}|${s}`)))?.name ?? null;
+  jobs.sort((x, y) => (x.a.type === 'CM' ? 0 : 1) - (y.a.type === 'CM' ? 0 : 1) || freeness(x.a) - freeness(y.a) || y.remaining - x.remaining);
 
   db.transaction(() => {
     for (const job of jobs) {
-      const { a } = job;
-      const usual = new Map(); // bloc -> nombre de semaines où l'affectation y est déjà
-      const weeksUsed = new Map();
+      const { a, plan } = job;
+      const usual = new Map();
+      const used = new Set();
       let doneH = 0;
       let withoutRoom = 0;
-      const tryWeek = (w) => {
-        const days = teacherDays.get(`${a.teacherId}|${w}`) || new Set();
-        let best = null;
-        for (const c of job.allowed) {
-          if (!free(job, w, c.d, c.slots) || blockedDate(job, w, c.di)) continue;
-          // Nombre de jours de présence maximum : strict
-          if (job.org.maxDays && !days.has(c.d) && days.size >= job.org.maxDays) continue;
-          const planToday = dayPlan.get(`${a.teacherId}|${w}|${c.d}`) || [];
-          if (!respectsDay(job, a, planToday, c)) continue;
-          const room = pickRoom(job, w, c.d, c.slots);
-          if (job.roomCandidates.length && !room) continue;
-          let score = c.score + 5 * (usual.get(c.key) || 0);
-          if (!days.has(c.d)) score -= 1;
-          // Regrouper sur une même demi-journée (préférence)
-          if (job.org.sameHalfDay && planToday.some((x) => (x.start < 13 * 60) === (toMin(slotStart(c.slots[0])) < 13 * 60))) score += 2;
-          if (!room) score -= 2;
-          // Journées équilibrées pour les étudiants, pause de midi et fin de journée épargnées
-          score -= 1.5 * loadOf(a, w, c.d);
-          if (c.slots.some((s) => s.startsWith('12:'))) score -= 2.5;
-          if (toMin(slotStart(c.slots.at(-1))) >= 17 * 60) score -= 1.5;
-          // Dernière séance : préférer un bloc qui n'excède pas trop les heures restantes
-          // Durée du bloc proche de la durée de séance demandée (évite de dépasser les heures affectées)
-          score -= 2 * Math.abs(c.hours - job.plan.length);
-          const left = job.remaining - doneH;
-          if (c.hours > left + TOL) score -= Math.min(3, c.hours - left);
-          if (!best || score > best.score) best = { ...c, room, score };
-        }
+      const idx = new Map(job.wk.map((w, i) => [w, i]));
+      const place = (w) => {
+        const left = job.remaining - doneH;
+        if (left <= TOL) return false;
+        // dernière séance raccourcie au reliquat (au multiple de 30 min supérieur)
+        const minutes = Math.min(plan.minutes, Math.max(STEP, Math.ceil((left * 60) / STEP) * STEP));
+        const [best] = candidates(ctx, st, a, w, minutes, { usual, limit: 1 });
         if (!best) return false;
-        for (const s of best.slots) {
-          ins.run(campaignId, a.id, w, best.d, s, best.room);
-          occupy(a, w, best.d, s, best.room);
-          addLoad(a, w, best.d);
-          addInterval(a, w, best.d, s);
-          placed += 1;
-        }
-        markDay(a.teacherId, w, best.d);
-        usual.set(best.key, (usual.get(best.key) || 0) + 1);
-        weeksUsed.set(w, (weeksUsed.get(w) || 0) + 1);
-        if (!best.room && rooms.length) withoutRoom += 1;
-        doneH += best.hours;
+        const slot = spanOf(best.start, minutes);
+        const r = ins.run(campaignId, a.id, w, best.day, slot, best.room);
+        st.add(a, w, best.day, slot, best.room, Number(r.lastInsertRowid));
+        usual.set(`${best.day}|${best.start}`, (usual.get(`${best.day}|${best.start}`) || 0) + 1);
+        used.add(w);
+        if (!best.room && ctx.rooms.length) withoutRoom += 1;
+        doneH += minutes / 60;
+        placed += 1;
         return true;
       };
-      const enough = () => doneH >= job.remaining - TOL;
-      for (const w of job.target) {
-        if (enough()) break;
-        tryWeek(w);
+      const nextToUsed = (w) => plan.rhythm === 'biweekly' && [...used].some((u) => Math.abs(idx.get(u) - idx.get(w)) === 1);
+      // 1er passage : une séance par semaine (ou plus si la norme le permet), dans l'ordre du rythme
+      for (const w of job.order) {
+        if (job.remaining - doneH <= TOL) break;
+        if (nextToUsed(w)) continue;
+        for (let k = 0; k < plan.perWeek && job.remaining - doneH > TOL; k += 1) if (!place(w)) break;
       }
-      // Rattrapage : d'abord les semaines encore vides pour cette affectation, puis les autres.
-      // Une semaine sur deux : jamais deux semaines de cours consécutives.
-      const idx = new Map(job.wk.map((w, i) => [w, i]));
-      const nextToUsed = (w) => job.plan.rhythm === 'biweekly' && [...weeksUsed.keys()].some((u) => u !== w && Math.abs(idx.get(u) - idx.get(w)) === 1);
-      for (const pass of [0, 1, 2]) {
-        for (const w of job.wk) {
-          if (enough()) break;
-          if (pass === 0 && weeksUsed.has(w)) continue;
-          if (nextToUsed(w)) continue;
-          if (job.plan.rhythm === 'biweekly' && weeksUsed.has(w)) continue;
-          tryWeek(w);
-        }
+      // Rattrapage : semaines encore libres (le rythme alterné reste respecté)
+      for (const w of job.wk) {
+        if (job.remaining - doneH <= TOL) break;
+        if (used.has(w) || nextToUsed(w)) continue;
+        place(w);
       }
       placedH += doneH;
       const label = `${job.course.code} ${a.type} ${describe(ctx, a).group}`;
       const { wish } = wishFor(ctx.drafts.get(a.teacherId), a);
       if (wish && wish.interventions?.[0]?.type === a.type) {
-        // Points demandés dans la fiche que le placement automatique ne traite pas : signalés une fois par ressource.
-        if (wish.evaluation?.kind && wish.evaluation.kind !== 'none') warnings.push(`${label} : évaluation demandée (${wish.evaluation.kind}${wish.evaluation.duration ? `, ${wish.evaluation.duration} h` : ''}) — séance d’évaluation à placer à la main.`);
+        if (wish.evaluation?.kind && wish.evaluation.kind !== 'none') warnings.push(`${label} : évaluation demandée${wish.evaluation.duration ? ` (${wish.evaluation.duration} h)` : ''} — séance d’évaluation à placer à la main.`);
         if (wish.coTeachers) warnings.push(`${label} : co-intervention « ${wish.coTeachers} » — à coordonner.`);
         if (wish.roomNote) warnings.push(`${label} : besoin de salle particulier « ${wish.roomNote} » — à vérifier.`);
         if (wish.afterCourseId) warnings.push(`${label} : doit commencer après ${ctx.courses.get(wish.afterCourseId)?.code || 'une autre ressource'} — ordre à vérifier.`);
       }
-      if (withoutRoom) warnings.push(`${job.course.code} ${a.type} ${describe(ctx, a).group} : ${withoutRoom} séance(s) sans salle (aucune salle ne convient : effectif ${job.size}, équipements demandés).`);
+      if (withoutRoom) warnings.push(`${label} : ${withoutRoom} séance(s) sans salle (aucune salle ne convient : effectif ${job.size}, équipements demandés).`);
       const missing = Math.round((job.remaining - doneH) * 100) / 100;
       if (missing > TOL) {
-        let reason = 'Créneaux déjà pris (enseignant, groupe ou salle) ou règles de la fiche (jours de présence, pauses, durée d’affilée) sur les semaines possibles.';
-        if (!job.allowed.length) reason = 'Aucun créneau possible dans la fiche de l’enseignant (disponibilités, horaires, durée de séance).';
-        else if (!job.wk.length) reason = 'Aucune semaine de cours disponible (calendrier, semaines choisies, date de début).';
-        else if (rooms.length && !job.roomCandidates.length) reason = `Aucune salle ne convient (effectif ${job.size}, équipements demandés).`;
+        let reason = 'Plus de créneau possible : enseignant, groupe ou salle déjà pris, ou règles (une séance par semaine, pauses, jours de présence) sur les semaines restantes.';
+        if (!job.wk.length) reason = 'Aucune semaine de cours disponible (calendrier, semaines choisies, date de début).';
+        else if (rooms.length && !job.roomsOk) reason = `Aucune salle ne convient (effectif ${job.size}, équipements demandés).`;
+        else if (job.wk.length * plan.perWeek * plan.minutes / 60 < job.remaining - TOL) reason = `Pas assez de semaines : ${job.wk.length} semaine(s) × ${plan.perWeek} séance(s) de ${plan.minutes / 60} h. Autorisez plus d’une séance par semaine (Répartition) ou allongez les séances.`;
         unplaced.push({ ...describe(ctx, a), missingHours: missing, reason });
       }
     }
@@ -426,51 +502,67 @@ export function coverage(ctx, levelKey) {
   }
   return ctx.assignments
     .filter((a) => ctx.courses.get(a.courseId)?.semester === level?.key && a.hours > 0)
-    .map((a) => ({ ...describe(ctx, a), planned: a.hours, placed: Math.round((hours.get(a.id) || 0) * 100) / 100 }))
+    .map((a) => ({ ...describe(ctx, a), planned: a.hours, placed: Math.round((hours.get(a.id) || 0) * 100) / 100, perWeek: sessionPlan(ctx, a).perWeek, minutes: sessionPlan(ctx, a).minutes }))
     .filter((x) => x.placed < x.planned - TOL);
 }
 
-/** Conflits d'une séance placée à (w, d, s, room) : liste de messages (vide = possible). */
-export function conflictsFor(ctx, placementId, a, w, d, s, room) {
-  const course = ctx.courses.get(a.courseId);
-  const atoms = new Set(audienceAtoms(a, course, ctx.groups));
-  const out = [];
-  const others = db.prepare('SELECT * FROM placements WHERE campaign_id = ? AND week = ? AND day = ? AND slot = ? AND id <> ?').all(ctx.campaign.id, w, d, s, placementId || 0);
-  const byId = new Map(ctx.assignments.map((x) => [x.id, x]));
-  for (const p of others) {
-    const b = byId.get(p.assignment_id);
-    if (!b) continue;
-    const desc = describe(ctx, b);
-    if (b.teacherId === a.teacherId) out.push(`${desc.teacher} a déjà ${desc.code} ${desc.type} sur ce créneau.`);
-    const c2 = ctx.courses.get(b.courseId);
-    if (c2 && audienceAtoms(b, c2, ctx.groups).some((x) => atoms.has(x))) out.push(`Le groupe a déjà ${desc.code} ${desc.type} (${desc.group}).`);
-    if (room && p.room === room) out.push(`La salle ${room} est prise par ${desc.code} ${desc.type}.`);
+/** État complet (toutes les séances) avec une description courte de chaque séance, pour les messages. */
+function fullState(ctx) {
+  const all = db.prepare('SELECT * FROM placements WHERE campaign_id = ?').all(ctx.campaign.id);
+  const st = buildState(ctx, all);
+  st.pidInfo = new Map(all.map((p) => {
+    const a = st.byId.get(p.assignment_id);
+    const d = a ? describe(ctx, a) : null;
+    return [p.id, d ? `${d.code} ${d.type} ${d.group} · ${d.teacher}` : ''];
+  }));
+  st.pidWeek = new Map(all.map((p) => [p.id, p.week]));
+  return st;
+}
+
+/** Règles enfreintes si la séance placementId (0 = nouvelle) était à (w, d, slot, room). Vide = possible. */
+export function conflictsFor(ctx, placementId, a, w, d, slot, room) {
+  const st = fullState(ctx);
+  return check(ctx, st, a, w, d, toMin(slotStart(slot)), toMin(slotEnd(slot)), room, { ignorePid: placementId || 0 });
+}
+
+/** Règles enfreintes par chacune des séances données (un seul calcul d'occupation pour toutes). */
+export function conflictsMany(ctx, placements) {
+  const st = fullState(ctx);
+  const out = new Map();
+  for (const p of placements) {
+    const a = st.byId.get(p.assignment_id);
+    if (!a) continue;
+    out.set(p.id, check(ctx, st, a, p.week, p.day, toMin(slotStart(p.slot)), toMin(slotEnd(p.slot)), p.room, { ignorePid: p.id }));
   }
-  const r = ctx.rooms.find((x) => x.name === room);
-  if (r?.busy?.[slotKey(d, s)]) out.push(`La salle ${room} est occupée sur ce créneau (planning des salles).`);
-  if (r && course) {
-    const size = audienceSizeOf(a, course, ctx.groups);
-    if (size && r.capacity && r.capacity < size) out.push(`La salle ${room} (${r.capacity} places) est trop petite pour ${size} étudiants.`);
-    const { wish } = wishFor(ctx.drafts.get(a.teacherId), a);
-    const missing = (wish?.rooms || []).map((x) => NEED_FEATURE[x]).filter((f) => f && !r.features.includes(f));
-    if (missing.length) out.push(`La salle ${room} n’a pas l’équipement demandé.`);
+  return out;
+}
+
+/** Suggestions de créneaux pour une séance d'un enseignement incomplet, sur une semaine. */
+export function suggest(ctx, assignmentId, week, limit = 6) {
+  const a = ctx.assignments.find((x) => x.id === assignmentId);
+  if (!a) return [];
+  const st = fullState(ctx);
+  const plan = sessionPlan(ctx, a);
+  const left = Math.max(0, a.hours - (st.hours.get(a.id) || 0));
+  const minutes = Math.min(plan.minutes, Math.max(STEP, Math.ceil((left * 60) / STEP) * STEP));
+  return candidates(ctx, st, a, week, minutes, { limit }).map((c) => ({ ...c, slot: spanOf(c.start, minutes) }));
+}
+
+/** Décompte : heures placées par enseignant et par enseignement, pour un niveau (ou tous). */
+export function tally(ctx, levelKey) {
+  const level = ctx.levels.find((l) => l.level === levelKey);
+  const st = fullState(ctx);
+  const rows = ctx.assignments
+    .filter((a) => !level || ctx.courses.get(a.courseId)?.semester === level.key)
+    .map((a) => ({ ...describe(ctx, a), planned: a.hours, placed: Math.round((st.hours.get(a.id) || 0) * 100) / 100 }));
+  const byTeacher = new Map();
+  for (const r of rows) {
+    const t = byTeacher.get(r.teacherId) || { teacherId: r.teacherId, teacher: r.teacher, planned: 0, placed: 0 };
+    t.planned += r.planned;
+    t.placed += r.placed;
+    byTeacher.set(r.teacherId, t);
   }
-  const draft = ctx.drafts.get(a.teacherId);
-  if (draft?.availability?.[slotKey(d, s)] === 'unavailable') out.push('L’enseignant a indiqué ce créneau comme impossible.');
-  const org = draft?.organisation || {};
-  if (org.earliestStart && toMin(slotStart(s)) < toMin(org.earliestStart)) out.push(`L’enseignant ne peut pas commencer avant ${org.earliestStart.replace(':', 'h')}.`);
-  if (org.latestEnd && toMin(slotEnd(s)) > toMin(org.latestEnd)) out.push(`L’enseignant doit finir avant ${org.latestEnd.replace(':', 'h')}.`);
-  const level = ctx.levels.find((l) => l.key === course?.semester);
-  const wk = ctx.cfg.weeks.find((x) => x.week === w);
-  const di = ctx.cfg.days.findIndex((x) => x.key === d);
-  if (wk && di >= 0) {
-    const date = dateOf(wk.monday, di);
-    if ((ctx.cfg.publicHolidays || []).some((h) => h.date === date)) out.push('Jour férié.');
-    if (level?.start && date < level.start) out.push(`Avant le début du semestre ${level.key}.`);
-    if (wk.kind !== 'teaching') out.push('Ce n’est pas une semaine de cours.');
-    if ((draft?.exceptions || []).some((e) => e.from && date >= e.from && date <= (e.to || e.from))) out.push('L’enseignant est absent ce jour-là.');
-  }
-  return [...new Set(out)];
+  return { assignments: rows, teachers: [...byTeacher.values()].sort((x, y) => x.teacher.localeCompare(y.teacher)) };
 }
 
 /* ======================= Export Hyperplanning ======================= */
@@ -526,9 +618,9 @@ export function exportRows(campaignId, levelKey, { perSession = false } = {}) {
   const blocks = [];
   for (const list of sessions.values()) {
     list.sort((x, y) => toMin(slotStart(x.slot)) - toMin(slotStart(y.slot)));
-    const a0 = byId.get(list[0].assignment_id);
+
     // Fusion seulement pour une séance longue demandée (3 h, 4 h…) ; deux séances de 1h30 restent distinctes.
-    const long = a0 && sessionPlan(ctx, a0).length > 2.25;
+    const long = false; // depuis la grille de 30 min, une séance = une ligne
     let cur = null;
     for (const p of list) {
       if (long && cur && toMin(slotStart(p.slot)) - toMin(slotEnd(cur.slot)) <= 15) cur.slot = `${slotStart(cur.slot)}-${slotEnd(p.slot)}`;

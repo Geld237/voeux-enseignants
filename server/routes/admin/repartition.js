@@ -44,7 +44,7 @@ export function repartition(c) {
     for (const w of wishes) requested[w.type] += w.hours;
     const assignments = assignRows
       .filter((a) => a.course_id === course.id)
-      .map((a) => ({ type: a.type, groupName: a.group_name, teacherId: a.teacher_id, teacher: teachers.get(a.teacher_id), hours: a.hours, updatedAt: a.updated_at }));
+      .map((a) => ({ type: a.type, groupName: a.group_name, teacherId: a.teacher_id, teacher: teachers.get(a.teacher_id), hours: a.hours, updatedAt: a.updated_at, perWeek: a.per_week ?? null }));
     const assigned = { CM: 0, TD: 0, TP: 0 };
     for (const a of assignments) assigned[a.type] += a.hours;
     const known = new Set(scope.map((g) => g.name));
@@ -167,6 +167,7 @@ const assignmentSchema = z.object({
   groupName: str(40).default(''),
   teacherId: z.number().int().positive().nullable(),
   hours: z.number().min(0).max(500).default(0),
+  perWeek: z.number().int().min(1).max(5).nullable().optional(), // séances par semaine autorisées (vide = norme)
 });
 
 router.put('/assignments', (req, res) => {
@@ -191,9 +192,10 @@ router.put('/assignments', (req, res) => {
     db.prepare('DELETE FROM assignments WHERE course_id = ? AND type = ? AND group_name = ? AND campaign_id = ?').run(a.courseId, a.type, groupName, c.id);
   } else {
     db.prepare(
-      `INSERT INTO assignments (campaign_id, course_id, type, group_name, teacher_id, hours, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (course_id, type, group_name) DO UPDATE SET teacher_id = excluded.teacher_id, hours = excluded.hours, updated_at = excluded.updated_at`
-    ).run(c.id, a.courseId, a.type, groupName, a.teacherId, a.hours, nowIso());
+      `INSERT INTO assignments (campaign_id, course_id, type, group_name, teacher_id, hours, updated_at, per_week) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (course_id, type, group_name) DO UPDATE SET teacher_id = excluded.teacher_id, hours = excluded.hours, updated_at = excluded.updated_at,
+         per_week = CASE WHEN ? THEN excluded.per_week ELSE assignments.per_week END`
+    ).run(c.id, a.courseId, a.type, groupName, a.teacherId, a.hours, nowIso(), a.perWeek ?? null, a.perWeek !== undefined ? 1 : 0);
   }
   res.json({ course: repartition(c).find((x) => x.id === a.courseId) });
 });
@@ -210,6 +212,21 @@ function proposals(c) {
   const rows = repartition(c);
   const active = new Set(c.config.semesters.map((s) => s.key));
   const drafts = db.prepare("SELECT COUNT(*) AS n FROM responses WHERE campaign_id = ? AND state = 'draft'").get(c.id).n;
+  // Pour départager : disponibilités déclarées et heures déjà affectées de chaque enseignant.
+  const avail = new Map();
+  for (const r of db.prepare('SELECT teacher_id, data FROM responses WHERE campaign_id = ?').all(c.id)) {
+    try {
+      const a = JSON.parse(r.data || '{}').availability || {};
+      avail.set(r.teacher_id, Object.values(a).filter((v) => v === 'preferred' || v === 'possible').length);
+    } catch { /* fiche illisible */ }
+  }
+  const assigned = new Map(db.prepare('SELECT teacher_id, SUM(hours) AS h FROM assignments WHERE campaign_id = ? GROUP BY teacher_id').all(c.id).map((r) => [r.teacher_id, r.h || 0]));
+  const rankOf = (w) => {
+    const slots = avail.get(w.teacherId) ?? 0;
+    const h = assigned.get(w.teacherId) ?? 0;
+    const score = -3 * (w.priority || 9) + slots / 8 - h / 60;
+    return { score, why: `vœu n°${w.priority || '?'} · ${slots} créneau(x) disponible(s) · ${Math.round(h)} h déjà affectées` };
+  };
   const items = [];
   for (const course of rows) {
     if (!active.has(course.semester)) continue;
@@ -240,13 +257,17 @@ function proposals(c) {
       }
       for (const [g, cands] of plan) {
         if (!cands.length) continue;
-        const uniq = [...new Map(cands.map((x) => [x.w.teacherId, x])).values()];
+        // Classement des candidats : rang du vœu dans sa fiche, disponibilités, heures déjà affectées.
+        const uniq = [...new Map(cands.map((x) => [x.w.teacherId, x])).values()]
+          .map((x) => ({ ...x, rank: rankOf(x.w) }))
+          .sort((p, q) => q.rank.score - p.rank.score);
         const best = uniq[0];
         items.push({
           courseId: course.id, code: course.code, title: course.title, semester: course.semester, type, group: g,
           teacherId: best.w.teacherId, teacher: best.w.teacher, how: best.how,
           hours: best.w.hoursPerGroup || pn || 0, pn,
-          alternatives: uniq.map((x) => ({ teacherId: x.w.teacherId, teacher: x.w.teacher, hours: x.w.hoursPerGroup || pn || 0 })),
+          why: best.rank.why,
+          alternatives: uniq.map((x) => ({ teacherId: x.w.teacherId, teacher: x.w.teacher, hours: x.w.hoursPerGroup || pn || 0, why: x.rank.why })),
           conflict: uniq.length > 1,
         });
       }

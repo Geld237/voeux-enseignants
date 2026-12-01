@@ -21,9 +21,11 @@ router.get('/planning', (req, res) => {
   const perWeek = Object.fromEntries(weeks.map((w) => [w.week, 0]));
   for (const p of all) perWeek[p.week] = (perWeek[p.week] || 0) + 1;
   const week = Number(req.query.week) || weeks.find((w) => perWeek[w.week])?.week || weeks[0]?.week || null;
-  const sessions = all.filter((p) => p.week === week).map((p) => ({
+  const ofWeek = all.filter((p) => p.week === week);
+  const conflicts = P.conflictsMany(ctx, ofWeek);
+  const sessions = ofWeek.map((p) => ({
     id: p.id, week: p.week, day: p.day, slot: p.slot, room: p.room, locked: Boolean(p.locked), ...P.describe(ctx, byId.get(p.assignment_id)),
-    conflicts: P.conflictsFor(ctx, p.id, byId.get(p.assignment_id), p.week, p.day, p.slot, p.room),
+    conflicts: conflicts.get(p.id) || [],
   }));
   // Séances rangées sur une semaine qui n'est plus une semaine de cours du niveau (calendrier modifié)
   const weekSet = new Set(weeks.map((w) => w.week));
@@ -32,6 +34,8 @@ router.get('/planning', (req, res) => {
     levels: ctx.levels, level: level.level, semester: level.key, start: level.start,
     weeks: weeks.map((w) => ({ week: w.week, monday: w.monday, count: perWeek[w.week] || 0 })),
     week, days: ctx.cfg.days, slots: ctx.cfg.slots, rooms: ctx.rooms.map((r) => r.name),
+    grid: { ...P.dayWindow(ctx.cfg), step: P.STEP },
+    tally: P.tally(ctx, level.level),
     sessions, total: all.length, hoursPlaced: Math.round(all.reduce((h, p) => h + P.slotHours(p.slot), 0) * 100) / 100, outside, missing: P.coverage(ctx, level.level),
     assignments: ctx.assignments.filter((a) => levelIds.has(a.id)).length,
   });
@@ -67,7 +71,15 @@ function checkSlot(ctx, a, { week, day, slot, room }) {
   const level = ctx.levels.find((l) => l.key === course?.semester);
   if (!level) return 'Cette ressource n’appartient pas à un semestre actif.';
   if (!Number.isInteger(week) || !P.levelWeeks(ctx.cfg, level).some((w) => w.week === week)) return `La semaine doit être une semaine de cours de ${level.level}.`;
-  if (!ctx.cfg.days.some((d) => d.key === day) || !ctx.cfg.slots.includes(slot)) return 'Créneau invalide.';
+  if (!ctx.cfg.days.some((d) => d.key === day)) return 'Jour invalide.';
+  const m = /^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/.exec(String(slot || ''));
+  if (!m) return 'Horaire invalide.';
+  const start = Number(m[1]) * 60 + Number(m[2]);
+  const end = Number(m[3]) * 60 + Number(m[4]);
+  const { open, last } = P.dayWindow(ctx.cfg);
+  if (start % P.STEP || end % P.STEP && end !== last) return 'Les séances commencent à l’heure ou à la demie.';
+  if (end - start < P.STEP || end - start > 8 * 60) return 'Durée invalide (de 30 min à 8 h).';
+  if (start < open || end > Math.max(last, 19 * 60)) return 'En dehors de la journée.';
   if (room && !ctx.rooms.some((r) => r.name === room)) return `La salle ${room} n’existe pas (onglet Salles).`;
   return null;
 }
@@ -75,7 +87,8 @@ function checkSlot(ctx, a, { week, day, slot, room }) {
 /** Ajoute une séance à la main pour une affectation incomplète. */
 router.post('/planning/sessions', (req, res) => {
   const c = campaignOf();
-  const { assignmentId, week, day, slot, room = null, force = false } = req.body || {};
+  const { assignmentId, week, day, room = null, force = false } = req.body || {};
+  const slot = req.body?.slot || (Number.isInteger(req.body?.start) && Number.isInteger(req.body?.minutes) ? P.spanOf(req.body.start, req.body.minutes) : '');
   const ctx = P.loadContext(c.id);
   const a = ctx.assignments.find((x) => x.id === Number(assignmentId));
   if (!a) return res.status(404).json({ error: 'not_found', message: 'Enseignement introuvable.' });
@@ -93,7 +106,8 @@ router.put('/planning/sessions/:id', (req, res) => {
   const p = db.prepare('SELECT * FROM placements WHERE id = ? AND campaign_id = ?').get(Number(req.params.id), c.id);
   if (!p) return res.status(404).json({ error: 'not_found' });
   const b = req.body || {};
-  const next = { week: Number(b.week ?? p.week), day: b.day ?? p.day, slot: b.slot ?? p.slot, room: b.room === undefined ? p.room : b.room || null };
+  const slot = b.slot || (Number.isInteger(b.start) && Number.isInteger(b.minutes) ? P.spanOf(b.start, b.minutes) : p.slot);
+  const next = { week: Number(b.week ?? p.week), day: b.day ?? p.day, slot, room: b.room === undefined ? p.room : b.room || null };
   const ctx = P.loadContext(c.id);
   const a = ctx.assignments.find((x) => x.id === p.assignment_id);
   // Vue périmée : la séance a été déplacée par un collègue depuis l'affichage.
@@ -110,6 +124,78 @@ router.put('/planning/sessions/:id', (req, res) => {
   const locked = b.locked === undefined ? (moved ? 1 : p.locked) : b.locked ? 1 : 0;
   db.prepare('UPDATE placements SET week = ?, day = ?, slot = ?, room = ?, locked = ? WHERE id = ?').run(next.week, next.day, next.slot, next.room, locked, p.id);
   res.json({ ok: true });
+});
+
+/** Suggestions de créneaux pour un enseignement incomplet (semaine affichée). */
+router.get('/planning/suggest', (req, res) => {
+  const c = campaignOf();
+  const ctx = P.loadContext(c.id);
+  res.json({ suggestions: P.suggest(ctx, Number(req.query.assignmentId), Number(req.query.week), 6) });
+});
+
+/**
+ * Reproduit une séance sur les autres semaines (même jour, même horaire, même salle) :
+ * scope « following » (semaines suivantes) ou « all ». Seules les semaines où c'est possible
+ * sans enfreindre de règle et où l'enseignement n'a pas encore toutes ses heures sont remplies.
+ */
+router.post('/planning/sessions/:id/repeat', (req, res) => {
+  const c = campaignOf();
+  const p = db.prepare('SELECT * FROM placements WHERE id = ? AND campaign_id = ?').get(Number(req.params.id), c.id);
+  if (!p) return res.status(404).json({ error: 'not_found' });
+  const ctx = P.loadContext(c.id);
+  const a = ctx.assignments.find((x) => x.id === p.assignment_id);
+  const level = ctx.levels.find((l) => l.key === ctx.courses.get(a.courseId)?.semester);
+  const weeks = P.levelWeeks(ctx.cfg, level).map((w) => w.week);
+  const from = weeks.indexOf(p.week);
+  const targets = req.body?.scope === 'all' ? weeks.filter((w) => w !== p.week) : weeks.slice(from + 1);
+  const ins = db.prepare('INSERT INTO placements (campaign_id, assignment_id, week, day, slot, room, locked) VALUES (?, ?, ?, ?, ?, ?, 1)');
+  let created = 0;
+  const skipped = [];
+  for (const w of targets) {
+    const placedH = db.prepare('SELECT slot FROM placements WHERE assignment_id = ?').all(a.id).reduce((h, x) => h + P.slotHours(x.slot), 0);
+    if (placedH + P.slotHours(p.slot) > a.hours + 0.25) break; // toutes les heures sont placées
+    const conflicts = P.conflictsFor(ctx, 0, a, w, p.day, p.slot, p.room);
+    if (conflicts.length) skipped.push(`S${w} : ${conflicts[0]}`);
+    else {
+      ins.run(c.id, a.id, w, p.day, p.slot, p.room);
+      created += 1;
+    }
+  }
+  res.json({ created, skipped });
+});
+
+/**
+ * Emploi du temps d'un enseignant au format agenda (.ics) : à importer dans Outlook, Google Agenda ou Calendrier.
+ * Heures en heure de Paris (fuseau Europe/Paris), une entrée par séance.
+ */
+router.get('/planning/teacher/:id.ics', (req, res) => {
+  const c = campaignOf();
+  const ctx = P.loadContext(c.id);
+  const tid = Number(req.params.id);
+  const t = ctx.teachers.get(tid);
+  if (!t) return res.status(404).json({ error: 'not_found' });
+  const mine = new Map(ctx.assignments.filter((a) => a.teacherId === tid).map((a) => [a.id, a]));
+  const weeks = new Map(ctx.cfg.weeks.map((w) => [w.week, w]));
+  const dayIdx = new Map(ctx.cfg.days.map((d, i) => [d.key, i]));
+  const esc = (v) => String(v ?? '').replace(/[\\;,]/g, (m) => `\\${m}`).replace(/\n/g, '\\n');
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Voeux enseignants//FR', 'CALSCALE:GREGORIAN', `X-WR-CALNAME:${esc(`Cours ${t.first_name} ${t.last_name}`)}`, 'X-WR-TIMEZONE:Europe/Paris'];
+  for (const p of db.prepare('SELECT * FROM placements WHERE campaign_id = ? ORDER BY week, day, slot').all(c.id)) {
+    const a = mine.get(p.assignment_id);
+    const w = weeks.get(p.week);
+    if (!a || !w) continue;
+    const d = P.describe(ctx, a);
+    const date = P.dateOf(w.monday, dayIdx.get(p.day) || 0).replace(/-/g, '');
+    const [s0, s1] = p.slot.split('-').map((x) => x.replace(':', '') + '00');
+    lines.push('BEGIN:VEVENT', `UID:seance-${p.id}@voeux-enseignants`, `DTSTAMP:${stamp}`,
+      `DTSTART;TZID=Europe/Paris:${date}T${s0}`, `DTEND;TZID=Europe/Paris:${date}T${s1}`,
+      `SUMMARY:${esc(`${d.code} ${d.type} ${d.group}`)}`, `DESCRIPTION:${esc(d.title)}`, ...(p.room ? [`LOCATION:${esc(p.room)}`] : []), 'END:VEVENT');
+  }
+  lines.push('END:VCALENDAR');
+  res.set('Content-Type', 'text/calendar; charset=utf-8');
+  const file = `cours-${t.last_name}-${t.first_name}`.normalize('NFD').replace(/[^\w-]/g, '');
+  res.set('Content-Disposition', `attachment; filename="${file}.ics"`);
+  res.send(lines.join('\r\n'));
 });
 
 router.delete('/planning/sessions/:id', (req, res) => {

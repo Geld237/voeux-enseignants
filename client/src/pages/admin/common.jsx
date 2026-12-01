@@ -73,8 +73,8 @@ export function PageTitle({ title, children, actions }) {
   return (
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div className="min-w-0">
-        <h1 className="text-[30px] leading-tight font-bold tracking-tight sm:text-[34px]">{title}</h1>
-        {children && <p className="mt-1.5 max-w-3xl text-[15px] leading-snug text-slate-500">{children}</p>}
+        <h1 className="text-[24px] leading-tight font-semibold tracking-[-0.015em] text-slate-900">{title}</h1>
+        {children && <p className="mt-1 max-w-4xl text-[14px] leading-snug text-slate-500">{children}</p>}
       </div>
       {actions && <div className="flex flex-wrap gap-2">{actions}</div>}
     </div>

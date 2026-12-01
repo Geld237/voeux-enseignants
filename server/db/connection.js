@@ -107,6 +107,15 @@ if (cloud) {
   }
 }
 
+/** Colonnes ajoutées après coup (bases existantes) : ALTER TABLE si absentes. */
+for (const [table, column, type] of [['assignments', 'per_week', 'INTEGER']]) {
+  try {
+    db.prepare(`SELECT ${column} FROM ${table} LIMIT 0`).all();
+  } catch {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
+}
+
 export const nowIso = () => new Date().toISOString();
 
 export function addDays(date, days) {
