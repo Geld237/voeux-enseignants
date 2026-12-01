@@ -1,4 +1,4 @@
-/** Pont minimal et sûr entre la page et le logiciel de bureau (version, mises à jour). */
+/** Pont minimal et sûr entre l'espace en ligne (ouvert dans le logiciel) et le logiciel de bureau (version, mises à jour). */
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('desktop', {
@@ -11,8 +11,8 @@ contextBridge.exposeInMainWorld('desktop', {
   installUpdate: () => ipcRenderer.invoke('update:install'),
   checkUpdates: () => ipcRenderer.invoke('update:check'),
   openDownloadPage: () => ipcRenderer.invoke('update:download-page'),
-  chooseFolder: () => ipcRenderer.invoke('backup:choose-folder'),
-  openFolder: (dir) => ipcRenderer.invoke('backup:open-folder', dir),
+  /** Données saisies dans une ancienne version, sur cet ordinateur : export pour les importer en ligne. */
+  oldData: () => ipcRenderer.invoke('app:old-data'),
   relaunch: () => ipcRenderer.invoke('app:relaunch'),
   /** Menus du logiciel : aller à un écran, rechercher. */
   onNavigate: (cb) => {

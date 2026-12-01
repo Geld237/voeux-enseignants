@@ -14,18 +14,16 @@ La fiche de vœux est en **version 2**, refondue à partir de l'analyse des fich
    https://github.com/Geld237/voeux-enseignants/releases/latest
    - Windows : `Voeux-enseignants-x.y.z-win-x64.exe` (installation sans droits administrateur)
    - macOS : `Voeux-enseignants-x.y.z-mac-universal.dmg`
-2. Au premier lancement, créez le mot de passe de l'espace équipe programme.
-3. Dans **Réglages**, vérifiez l'adresse d'accès des enseignants. L'application n'envoie aucun e-mail : l'onglet
-   **Messages** prépare les e-mails complets, à copier dans votre messagerie.
+2. Le logiciel ouvre l'**espace en ligne** de l'équipe : connectez-vous avec votre adresse e-mail et votre mot de passe,
+   les mêmes que dans le navigateur. Comptes et données sont communs à toute l'équipe (logiciel ou navigateur).
+3. L'application n'envoie aucun e-mail : l'onglet **Messages** prépare les e-mails complets, à copier dans votre messagerie.
 
-**Accès des enseignants.** Le logiciel fait tourner l'application sur l'ordinateur de l'équipe programme
-(port 4310). Les enseignants ouvrent leur lien personnel dans leur navigateur, depuis le même réseau
-(réseau de l'université, VPN) et pendant que le logiciel est ouvert. Si le pare-feu de Windows le demande
-au premier lancement, autorisez l'accès sur les réseaux privés / de domaine.
+**Connexion Internet nécessaire.** Sans connexion, le logiciel affiche une page d'attente et réessaie tout seul.
 
-**Données et sauvegardes.** La base est enregistrée dans le dossier utilisateur du système (menu
-*Fichier → Ouvrir le dossier des données et sauvegardes*) ; une copie est faite à chaque lancement
-(10 dernières conservées). Désinstaller ou mettre à jour le logiciel ne supprime pas les données.
+**Données de l'ancienne version (1.0 à 1.8).** Ce qui avait été saisi dans le logiciel restait sur l'ordinateur. Au premier
+lancement de la version 1.9, le logiciel propose de l'enregistrer dans un fichier, à importer ensuite dans
+Réglages › Transférer les données › « Importer » (cela remplace les données en ligne : à ne faire que si l'équipe n'a pas
+encore travaillé en ligne). Ces données ne sont jamais effacées ; menu *Aide › Données de l'ancienne version* pour y revenir.
 
 **Mises à jour.** Le logiciel vérifie au démarrage (puis toutes les 6 h) s'il existe une nouvelle version,
 la télécharge en arrière-plan et l'installe au redémarrage (bandeau « Redémarrer maintenant »).
@@ -172,8 +170,8 @@ Réglages › **Sauvegarde (Google Drive)** : choisissez un dossier synchronisé
 
 ## Travailler à deux
 
-Depuis la version 1.4, utilisez l'**espace en ligne** (comptes individuels). Le logiciel installé n'ouvre plus son espace équipe
-qu'en local (le réseau de l'établissement n'est pas chiffré) ; les enseignants peuvent toujours y accéder par leur lien.
+Depuis la version 1.9, le logiciel installé ouvre l'espace en ligne : chacun se connecte avec son propre compte
+(adresse e-mail et mot de passe), dans le logiciel ou dans le navigateur, et tout le monde voit les mêmes données.
 
 ### Ancienne méthode (versions 1.2–1.3)
 
@@ -279,3 +277,13 @@ Depuis le Suivi des réponses, le bouton **E-mail** d'un enseignant ouvre direct
   (« Modifier le modèle »), puis revenir au texte d'origine. Correction : les messages préparés s'affichent bien.
 - **Comptes** : l'état de chaque compte est affiché (actif et dernière connexion, invitation en attente ou expirée, avec
   « Nouveau lien »). Les comptes de l'espace en ligne et ceux du logiciel installé sont séparés ; une mise à jour ne les modifie pas.
+
+## Version 1.9 : le logiciel ouvre l'espace en ligne
+
+Le logiciel installé n'a plus de base de données à lui : il affiche l'espace en ligne de l'équipe, comme le navigateur.
+Mêmes comptes, mêmes données, mêmes enseignants pour tout le monde. Il garde ce qui fait un logiciel : icône, fenêtre,
+raccourcis, téléchargement des exports, mises à jour automatiques. Les données saisies dans une version précédente sont
+proposées à l'export une fois (voir « Données de l'ancienne version » ci-dessus).
+
+Pour les développeurs : `npm start` lance toujours le serveur Node local (tests, démonstration) ; le logiciel de bureau
+n'embarque plus le serveur.

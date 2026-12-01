@@ -1,23 +1,20 @@
 /**
  * Logiciel de bureau « Vœux enseignants ».
  *
- * - Démarre le serveur de l'application sur ce poste (port 4310), accessible aussi depuis le réseau
- *   local : les enseignants ouvrent leur lien personnel depuis leur navigateur pendant que le logiciel tourne.
- * - Données : dossier utilisateur du système (jamais dans le dossier d'installation), avec une sauvegarde
- *   automatique à chaque lancement (10 dernières conservées).
+ * - Ouvre l'espace en ligne de l'équipe (même adresse que dans le navigateur) : mêmes comptes, mêmes données
+ *   pour tous les membres, qu'ils passent par le logiciel ou par le navigateur.
+ * - Données saisies dans une ancienne version (1.0 à 1.8, base sur cet ordinateur) : proposées une fois à
+ *   l'export, pour les importer dans l'espace en ligne (Réglages › Transférer les données). Rien n'est effacé.
  * - Mises à jour : téléchargées automatiquement depuis les « Releases » GitHub du projet,
  *   installées au prochain redémarrage.
  */
 const { app, BrowserWindow, Menu, shell, dialog, ipcMain, nativeTheme } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
-const net = require('node:net');
-const { pathToFileURL } = require('node:url');
 
-const PREFERRED_PORT = 4310;
+const ONLINE_URL = 'https://voeux-enseignants.voeux-gea-6d9ead.workers.dev';
 const RELEASES_URL = 'https://github.com/Geld237/voeux-enseignants/releases/latest';
 let mainWindow = null;
-let serverUrl = null;
 let updateState = { status: 'idle' };
 
 if (!app.requestSingleInstanceLock()) {
@@ -37,67 +34,10 @@ function fatal(err) {
   app.quit();
 }
 
-/** Port libre : 4310 de préférence (les liens envoyés aux enseignants en dépendent). */
-function freePort(preferred) {
-  return new Promise((resolve) => {
-    const s = net.createServer();
-    s.once('error', () => {
-      const t = net.createServer();
-      t.listen(0, () => {
-        const { port } = t.address();
-        t.close(() => resolve(port));
-      });
-    });
-    s.listen(preferred, '0.0.0.0', () => s.close(() => resolve(preferred)));
-  });
-}
-
-/**
- * Sauvegarde cohérente de la base au lancement, y compris ce qui était encore dans le journal (WAL)
- * après un arrêt brutal : SQLite intègre le journal puis écrit une copie complète (VACUUM INTO).
- */
-function backupDatabase(dbFile) {
-  if (!fs.existsSync(dbFile)) return;
-  const dir = path.join(path.dirname(dbFile), 'sauvegardes');
-  fs.mkdirSync(dir, { recursive: true });
-  const stamp = new Date().toISOString().replace(/[:T.]/g, '-').slice(0, 23);
-  const dest = path.join(dir, `voeux-${stamp}.db`);
-  try {
-    const { DatabaseSync } = require('node:sqlite');
-    const db = new DatabaseSync(dbFile);
-    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-    db.exec(`VACUUM INTO '${dest.replace(/'/g, "''")}'`);
-    db.close();
-  } catch (e) {
-    console.error('Sauvegarde impossible :', e.message);
-    return;
-  }
-  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.db')).sort();
-  for (const f of files.slice(0, Math.max(0, files.length - 10))) fs.rmSync(path.join(dir, f), { force: true });
-}
-
-/**
- * Restauration demandée depuis Réglages : la sauvegarde choisie remplace la base avant le démarrage du serveur.
- * La base actuelle a déjà été copiée juste avant (backupDatabase), on peut donc revenir en arrière.
- */
-function restorePending(dbFile) {
-  const marker = `${dbFile}.restaurer`;
-  if (!fs.existsSync(marker)) return;
-  const src = fs.readFileSync(marker, 'utf8').trim();
-  fs.rmSync(marker, { force: true });
-  try {
-    if (!fs.existsSync(src)) throw new Error('fichier introuvable');
-    for (const ext of ['-wal', '-shm']) fs.rmSync(dbFile + ext, { force: true });
-    fs.copyFileSync(src, dbFile);
-  } catch (e) {
-    dialog.showErrorBox('Restauration impossible', `${src}\n${e.message}`);
-  }
-}
-
-/** Même origine que le serveur local (comparaison stricte, pas de simple préfixe). */
+/** Même origine que l'espace en ligne (comparaison stricte, pas de simple préfixe). */
 const isAppUrl = (url) => {
   try {
-    return new URL(url).origin === new URL(serverUrl).origin;
+    return new URL(url).origin === new URL(ONLINE_URL).origin;
   } catch {
     return false;
   }
@@ -111,35 +51,99 @@ const openExternalSafe = (url) => {
   }
 };
 
-let serverModule = null;
+/* ---------- données de l'ancienne version (base locale) ---------- */
+
+const dataDir = () => app.getPath('userData');
+const oldDbFile = () => path.join(dataDir(), 'voeux.db');
+const migrationMarker = () => path.join(dataDir(), 'donnees-locales-traitees.txt');
+// Ni les sessions, ni les comptes, ni les réglages propres au poste ne sont transférés (comme l'export de l'application).
+const NOT_TRANSFERRED = new Set(['sessions', 'user_sessions', 'users', 'rate_limits']);
+const LOCAL_SETTINGS = new Set(['passwordHash', 'onlineUrl', 'onlineSyncKey', 'onlineLast', 'backupDir', 'backupLast', 'appUrl', 'smtpPass', 'smtpUser', 'smtpHost', 'smtpPort', 'brevoKey']);
+
+/** Ce que contient la base locale : null s'il n'y a rien d'utile (aucune base, ou seulement les données de démonstration). */
+function oldDataSummary() {
+  if (!fs.existsSync(oldDbFile())) return null;
+  try {
+    const { DatabaseSync } = require('node:sqlite');
+    const db = new DatabaseSync(oldDbFile(), { readOnly: true });
+    const n = (sql) => { try { return db.prepare(sql).get().n; } catch { return 0; } };
+    const out = {
+      teachers: n("SELECT COUNT(*) n FROM teachers WHERE email NOT LIKE '%@univ-demo.fr'"),
+      responses: n("SELECT COUNT(*) n FROM responses WHERE data IS NOT NULL AND data <> '{}'"),
+      assignments: n('SELECT COUNT(*) n FROM assignments'),
+      placements: n('SELECT COUNT(*) n FROM placements'),
+    };
+    db.close();
+    return out.teachers + out.responses + out.assignments + out.placements > 0 ? out : null;
+  } catch (e) {
+    console.error('Lecture de la base locale impossible :', e.message);
+    return null;
+  }
+}
+
+/** Écrit le fichier d'export (même format que « Exporter toutes les données ») et renvoie son chemin. */
+function exportOldData(dest) {
+  const { DatabaseSync } = require('node:sqlite');
+  const db = new DatabaseSync(oldDbFile(), { readOnly: true });
+  const tables = {};
+  const names = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY rowid").all()
+    .map((t) => t.name).filter((t) => !NOT_TRANSFERRED.has(t) && !t.startsWith('_'));
+  for (const t of names) {
+    let rows = db.prepare(`SELECT * FROM "${t}"`).all().map((r) => ({ ...r }));
+    if (t === 'settings') rows = rows.filter((r) => !LOCAL_SETTINGS.has(r.key));
+    tables[t] = rows;
+  }
+  db.close();
+  fs.writeFileSync(dest, JSON.stringify({ format: 'voeux-enseignants', version: 1, exportedAt: new Date().toISOString(), tables }));
+  return dest;
+}
+
+async function offerOldDataExport(force = false) {
+  const summary = oldDataSummary();
+  if (!summary) {
+    if (force) dialog.showMessageBox(mainWindow, { type: 'info', message: 'Aucune donnée saisie dans l’ancienne version sur cet ordinateur.' });
+    return;
+  }
+  if (!force && fs.existsSync(migrationMarker())) return;
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: 'question',
+    title: 'Données de l’ancienne version',
+    message: 'Le logiciel ouvre maintenant l’espace en ligne de l’équipe : mêmes comptes et mêmes données pour tous.',
+    detail: `Des données ont été saisies dans l’ancienne version, sur cet ordinateur : ${summary.teachers} enseignant(s), ${summary.responses} fiche(s), `
+      + `${summary.assignments} affectation(s), ${summary.placements} séance(s) d’emploi du temps.\n\n`
+      + 'Pour les retrouver en ligne : enregistrez-les dans un fichier, puis dans Réglages › Transférer les données › « Importer ».\n'
+      + 'Attention : l’import remplace les données en ligne (les comptes ne sont pas touchés). Ne le faites pas si l’équipe a déjà travaillé en ligne.\n\n'
+      + 'Ces données restent de toute façon sur cet ordinateur ; vous pourrez les exporter plus tard (Aide › Données de l’ancienne version).',
+    buttons: ['Enregistrer le fichier…', 'Plus tard', 'Ne plus demander'],
+    defaultId: 0, cancelId: 1,
+  });
+  if (response === 2) fs.writeFileSync(migrationMarker(), `Ne plus demander : ${new Date().toISOString()}\n`);
+  if (response !== 0) return;
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    title: 'Enregistrer les données de l’ancienne version',
+    defaultPath: path.join(app.getPath('documents'), `voeux-donnees-ordinateur-${new Date().toISOString().slice(0, 10)}.json`),
+    filters: [{ name: 'Export Vœux enseignants', extensions: ['json'] }],
+  });
+  if (canceled || !filePath) return;
+  try {
+    exportOldData(filePath);
+    fs.writeFileSync(migrationMarker(), `Exporté vers ${filePath} : ${new Date().toISOString()}\n`);
+    dialog.showMessageBox(mainWindow, {
+      type: 'info', message: 'Fichier enregistré.',
+      detail: `${filePath}\n\nDans le logiciel : Réglages › Transférer les données › « Importer », puis choisissez ce fichier.`,
+    });
+    mainWindow?.webContents.send('navigate', '/admin/reglages');
+  } catch (e) {
+    dialog.showErrorBox('Export impossible', e.message);
+  }
+}
 
 async function boot() {
-  const dataDir = app.getPath('userData');
-  const dbFile = path.join(dataDir, 'voeux.db');
-  fs.mkdirSync(dataDir, { recursive: true });
-  backupDatabase(dbFile);
-  restorePending(dbFile);
-
-  const port = await freePort(PREFERRED_PORT);
-  process.env.APP_MODE = 'desktop';
-  process.env.DB_PATH = dbFile;
-  process.env.PORT = String(port);
-
-  serverModule = await import(pathToFileURL(path.join(__dirname, '..', 'server', 'index.js')).href);
-  const { startServer } = serverModule;
-  await startServer({ port, host: '0.0.0.0' });
-  serverUrl = `http://127.0.0.1:${port}`;
-
-  buildMenu(dataDir);
+  fs.mkdirSync(dataDir(), { recursive: true });
+  buildMenu();
   createWindow();
-  if (port !== PREFERRED_PORT) {
-    dialog.showMessageBox(mainWindow, {
-      type: 'warning',
-      message: `Le port ${PREFERRED_PORT} est déjà utilisé : le logiciel utilise le port ${port}.`,
-      detail: 'Les liens déjà envoyés aux enseignants ne fonctionneront pas tant que ce port est différent. Fermez l’autre programme puis relancez le logiciel.',
-    });
-  }
   setupUpdates();
+  mainWindow.webContents.once('did-finish-load', () => setTimeout(() => offerOldDataExport(false), 1500));
 }
 
 function createWindow() {
@@ -164,7 +168,11 @@ function createWindow() {
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
-  mainWindow.loadURL(`${serverUrl}/admin`);
+  mainWindow.loadURL(`${ONLINE_URL}/admin`);
+  // Pas de connexion Internet (ou espace en ligne injoignable) : page d'attente avec « Réessayer ».
+  mainWindow.webContents.on('did-fail-load', (_e, code, _desc, url, isMainFrame) => {
+    if (isMainFrame && code !== -3 && isAppUrl(url)) mainWindow.loadFile(path.join(__dirname, 'hors-ligne.html'), { query: { url: `${ONLINE_URL}/admin` } });
+  });
 
   // Liens externes (aide, GitHub…) : navigateur du système. Liens internes : dans la fenêtre.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -192,12 +200,12 @@ function aboutBox() {
     type: 'info',
     title: 'À propos',
     message: `Vœux enseignants — version ${app.getVersion()}`,
-    detail: 'Fiches de vœux, répartition des services et emplois du temps du département.\nDonnées enregistrées sur cet ordinateur ; espace en ligne partagé pour l’équipe.',
+    detail: 'Fiches de vœux, répartition des services et emplois du temps du département.\nLe logiciel ouvre l’espace en ligne de l’équipe : mêmes comptes et mêmes données que dans le navigateur.',
     buttons: ['OK'],
   });
 }
 
-function buildMenu(dataDir) {
+function buildMenu() {
   const isMac = process.platform === 'darwin';
   // Même ordre que les onglets de l'application (Ctrl+1 … Ctrl+8)
   const tabs = [
@@ -221,15 +229,15 @@ function buildMenu(dataDir) {
     {
       label: 'Fichier',
       submenu: [
-        { label: 'Nouvelle fiche Excel vierge', accelerator: 'CmdOrCtrl+Shift+N', click: () => mainWindow?.webContents.downloadURL(`${serverUrl}/api/admin/excel/fiche.xlsx`) },
+        { label: 'Nouvelle fiche Excel vierge', accelerator: 'CmdOrCtrl+Shift+N', click: () => mainWindow?.webContents.downloadURL(`${ONLINE_URL}/api/admin/excel/fiche.xlsx`) },
         { label: 'Importer des fiches Excel…', click: () => go('/admin/enseignants?panel=excel') },
         { type: 'separator' },
-        { label: 'Exporter le suivi (CSV)', click: () => mainWindow?.webContents.downloadURL(`${serverUrl}/api/admin/export.csv`) },
-        { label: 'Exporter la répartition (CSV)', click: () => mainWindow?.webContents.downloadURL(`${serverUrl}/api/admin/export-repartition.csv`) },
+        { label: 'Exporter le suivi (CSV)', click: () => mainWindow?.webContents.downloadURL(`${ONLINE_URL}/api/admin/export.csv`) },
+        { label: 'Exporter la répartition (CSV)', click: () => mainWindow?.webContents.downloadURL(`${ONLINE_URL}/api/admin/export-repartition.csv`) },
         { label: 'Exporter l’emploi du temps pour Hyperplanning', click: () => go('/admin/emploi-du-temps#export') },
-        { label: 'Exporter toutes les données…', click: () => mainWindow?.webContents.downloadURL(`${serverUrl}/api/admin/transfer/export.json`) },
+        { label: 'Exporter toutes les données…', click: () => mainWindow?.webContents.downloadURL(`${ONLINE_URL}/api/admin/transfer/export.json`) },
         { type: 'separator' },
-        { label: 'Ouvrir le dossier des données et sauvegardes', click: () => shell.openPath(dataDir) },
+        { label: 'Données de l’ancienne version (sur cet ordinateur)…', click: () => offerOldDataExport(true) },
         ...(isMac ? [] : [{ type: 'separator' }, { label: 'Réglages', accelerator: 'Ctrl+,', click: () => go('/admin/reglages') }, { type: 'separator' }, { role: 'quit', label: 'Quitter', accelerator: 'Alt+F4' }]),
       ],
     },
@@ -267,7 +275,8 @@ function buildMenu(dataDir) {
       label: 'Aide',
       submenu: [
         { label: 'Guide d’utilisation', click: () => shell.openExternal('https://github.com/Geld237/voeux-enseignants#readme') },
-        { label: 'Ouvrir l’espace en ligne de l’équipe', click: () => shell.openExternal('https://voeux-enseignants.voeux-gea-6d9ead.workers.dev/admin') },
+        { label: 'Ouvrir dans le navigateur', click: () => shell.openExternal(`${ONLINE_URL}/admin`) },
+        { label: 'Données de l’ancienne version (sur cet ordinateur)…', click: () => offerOldDataExport(true) },
         { label: 'Signaler un problème…', click: () => shell.openExternal('https://github.com/Geld237/voeux-enseignants/issues/new') },
         { type: 'separator' },
         { label: 'Rechercher des mises à jour…', click: () => checkUpdates(true) },
@@ -374,26 +383,11 @@ function installUpdate() {
   });
 }
 
-ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, update: updateState, dataDir: app.getPath('userData') }));
+ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, update: updateState, online: true }));
+ipcMain.handle('app:old-data', () => offerOldDataExport(true));
 ipcMain.handle('update:install', () => installUpdate());
 ipcMain.handle('update:check', () => checkUpdates(true));
 ipcMain.handle('update:download-page', () => shell.openExternal(RELEASES_URL));
-ipcMain.handle('backup:choose-folder', async () => {
-  const r = await dialog.showOpenDialog({ title: 'Dossier de sauvegarde (par ex. votre dossier Google Drive)', properties: ['openDirectory', 'createDirectory'] });
-  return r.canceled ? null : r.filePaths[0];
-});
-ipcMain.handle('backup:open-folder', (_e, dir) => (typeof dir === 'string' && path.isAbsolute(dir) ? shell.openPath(dir) : null));
 ipcMain.handle('app:relaunch', () => { app.relaunch(); app.exit(0); });
 
 app.on('window-all-closed', () => app.quit());
-// Dernière sauvegarde dans le dossier choisi (Google Drive…) à la fermeture.
-let finalBackupDone = false;
-app.on('before-quit', () => {
-  if (finalBackupDone || !serverModule) return;
-  finalBackupDone = true;
-  try {
-    if (serverModule.backupDir()) serverModule.backupNow('fermeture'); // synchrone : terminée avant la fermeture
-  } catch (e) {
-    console.error('Sauvegarde à la fermeture impossible :', e.message);
-  }
-});

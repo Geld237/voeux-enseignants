@@ -302,19 +302,18 @@ function AboutSection({ s }) {
   }, []);
   return (
     <Section title="À propos"
-      footer={desktop ? 'Les mises à jour se téléchargent automatiquement et s’installent au redémarrage. Vos données (dont les comptes) et une sauvegarde par lancement sont conservées sur cet ordinateur, dans le dossier des données : une mise à jour n’y touche pas.' : undefined}>
+      footer={desktop ? 'Le logiciel ouvre l’espace en ligne de l’équipe : mêmes comptes et mêmes données que dans le navigateur. Les mises à jour du logiciel se téléchargent automatiquement et s’installent au redémarrage ; elles ne touchent ni aux données ni aux comptes.' : undefined}>
       <div className="flex items-center gap-3">
         <img src="/icon-64.png" alt="" className="size-12 rounded-[12px]" />
         <div className="flex-1">
           <p className="text-[17px] font-semibold">Vœux enseignants</p>
-          <p className="text-[13px] text-slate-500">Version {s.version}{desktop ? ` · logiciel de bureau (${{ win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[desktop.platform] || desktop.platform})` : ' · version web'}</p>
+          <p className="text-[13px] text-slate-500">Version {s.version}{desktop ? ` · logiciel ${desktop.version} pour ${{ win32: 'Windows', darwin: 'macOS', linux: 'Linux' }[desktop.platform] || desktop.platform}` : ' · navigateur'}</p>
         </div>
         {desktop && <Button size="sm" variant="secondary" onClick={() => window.desktop.checkUpdates()}>Rechercher une mise à jour</Button>}
       </div>
       {desktop && (
         <div className="flex flex-wrap gap-2">
-          {desktop.dataDir && <Button size="sm" variant="ghost" onClick={() => window.desktop.openFolder(desktop.dataDir)}>Ouvrir le dossier des données et sauvegardes</Button>}
-          <a href="https://voeux-enseignants.voeux-gea-6d9ead.workers.dev/admin" target="_blank" rel="noreferrer" className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8">Ouvrir l’espace en ligne</a>
+          {window.desktop?.oldData && <Button size="sm" variant="ghost" onClick={() => window.desktop.oldData()}>Données de l’ancienne version (sur cet ordinateur)</Button>}
           <a href="https://github.com/Geld237/voeux-enseignants#readme" target="_blank" rel="noreferrer" className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8">Guide d’utilisation</a>
         </div>
       )}
