@@ -48,6 +48,12 @@ export default function StepWishes({ draft, update, config, courses, rooms, read
 
       <section className="space-y-3">
         <h2 className="font-semibold">Mes enseignements <span className="font-normal text-slate-500">({wishes.length})</span></h2>
+        {wishes.length > 1 && (
+          <p className="text-[14px] text-slate-600">
+            Classez-les par ordre de priorité avec les flèches ↑ ↓ : le n°1 est celui que vous souhaitez le plus. Quand plusieurs collègues
+            demandent le même groupe, l&apos;équipe programme tient compte de ce classement, de vos disponibilités et des heures déjà attribuées.
+          </p>
+        )}
         {wishes.length === 0 && (
           <Alert tone={showErrors ? 'error' : 'info'}>Ajoutez vos ressources et SAÉ depuis le catalogue ci-dessous.</Alert>
         )}

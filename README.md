@@ -224,3 +224,20 @@ Les enseignants remplissent leur fiche sur la même adresse. Plus besoin d'ordin
 | `online/` | Espace en ligne Cloudflare (`src/worker.js`) |
 | `electron/` | Logiciel installé (fenêtre, mises à jour) |
 | `server/tests/` | Tests automatiques (`npm test`) |
+
+## Emploi du temps (version 1.5)
+
+- **Grille de 30 minutes** : les séances commencent à l'heure ou à la demie et durent exactement la durée demandée ;
+  la dernière séance est raccourcie au reliquat, les heures placées = heures affectées.
+- **Normes** : une séance par semaine pour un même enseignement (CM d'une ressource, TD d'un groupe…), sauf si la fiche
+  demande deux séances par semaine ou si l'équipe le décide (Répartition, colonne « / sem. »).
+  Pause déjeuner des étudiants : 30 min entre 11h30 et 14h dès que la journée chevauche midi, 1 h à partir de 6 h de cours.
+- **À la main** : glisser une séance pour la déplacer, tirer son bord haut ou bas pour changer sa durée, clic droit
+  (verrouiller, salle, durée, reproduire sur les autres semaines, emploi du temps de l'enseignant, supprimer), clic droit
+  sur un emplacement vide pour y placer un enseignement incomplet, Ctrl+Z pour annuler. Toute règle enfreinte
+  (pauses de l'enseignant ou des étudiants, une séance par semaine, disponibilités, salle…) est signalée avant d'être appliquée.
+- **Enseignements incomplets** : bouton « Suggestions » (meilleurs créneaux libres de la semaine affichée).
+- **Décompte des heures** par enseignant, à jour à chaque modification ; filtre par enseignant ou par groupe ;
+  agenda .ics de l'enseignant (Outlook, Google Agenda) ; impression de la semaine.
+- **Répartition** : en cas de concurrence, le candidat proposé est le mieux classé (rang du vœu dans sa fiche,
+  disponibilités, heures déjà affectées). Les enseignants classent leurs vœux dans leur fiche (flèches ↑ ↓).

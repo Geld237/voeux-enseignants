@@ -181,35 +181,97 @@ function createWindow() {
   });
 }
 
+/** Ouvre un écran de l'application (menus, raccourcis). */
+const go = (route) => mainWindow?.webContents.send('navigate', route);
+
+function aboutBox() {
+  dialog.showMessageBox(mainWindow, {
+    type: 'info',
+    title: 'À propos',
+    message: `Vœux enseignants — version ${app.getVersion()}`,
+    detail: 'Fiches de vœux, répartition des services et emplois du temps du département.\nDonnées enregistrées sur cet ordinateur ; espace en ligne partagé pour l’équipe.',
+    buttons: ['OK'],
+  });
+}
+
 function buildMenu(dataDir) {
   const isMac = process.platform === 'darwin';
+  // Même ordre que les onglets de l'application (Ctrl+1 … Ctrl+7)
+  const tabs = [
+    ['Suivi des réponses', '/admin/enseignants'], ['Répartition', '/admin/repartition'], ['Calendrier', '/admin/calendrier'],
+    ['Groupes', '/admin/groupes'], ['Salles', '/admin/salles'], ['Emploi du temps', '/admin/emploi-du-temps'], ['Réglages', '/admin/reglages'],
+  ];
   const template = [
-    ...(isMac ? [{ role: 'appMenu', label: app.name }] : []),
+    ...(isMac ? [{
+      label: 'Vœux enseignants',
+      submenu: [
+        { label: 'À propos de Vœux enseignants', click: aboutBox },
+        { label: 'Rechercher des mises à jour…', click: () => checkUpdates(true) },
+        { type: 'separator' },
+        { label: 'Réglages…', accelerator: 'Cmd+,', click: () => go('/admin/reglages') },
+        { type: 'separator' },
+        { role: 'hide', label: 'Masquer Vœux enseignants' }, { role: 'hideOthers', label: 'Masquer les autres' }, { role: 'unhide', label: 'Tout afficher' },
+        { type: 'separator' },
+        { role: 'quit', label: 'Quitter Vœux enseignants' },
+      ],
+    }] : []),
     {
       label: 'Fichier',
       submenu: [
-        { label: 'Ouvrir le dossier des données et sauvegardes', click: () => shell.openPath(dataDir) },
+        { label: 'Nouvelle fiche Excel vierge', accelerator: 'CmdOrCtrl+Shift+N', click: () => mainWindow?.webContents.downloadURL(`${serverUrl}/api/admin/excel/fiche.xlsx`) },
+        { label: 'Importer des fiches Excel…', click: () => go('/admin/enseignants?panel=excel') },
         { type: 'separator' },
-        isMac ? { role: 'close', label: 'Fermer' } : { role: 'quit', label: 'Quitter' },
+        { label: 'Exporter le suivi (CSV)', click: () => mainWindow?.webContents.downloadURL(`${serverUrl}/api/admin/export.csv`) },
+        { label: 'Exporter la répartition (CSV)', click: () => mainWindow?.webContents.downloadURL(`${serverUrl}/api/admin/export-repartition.csv`) },
+        { label: 'Exporter l’emploi du temps pour Hyperplanning', click: () => go('/admin/emploi-du-temps#export') },
+        { label: 'Exporter toutes les données…', click: () => mainWindow?.webContents.downloadURL(`${serverUrl}/api/admin/transfer/export.json`) },
+        { type: 'separator' },
+        { label: 'Ouvrir le dossier des données et sauvegardes', click: () => shell.openPath(dataDir) },
+        ...(isMac ? [] : [{ type: 'separator' }, { label: 'Réglages', accelerator: 'Ctrl+,', click: () => go('/admin/reglages') }, { type: 'separator' }, { role: 'quit', label: 'Quitter', accelerator: 'Alt+F4' }]),
       ],
     },
-    { label: 'Édition', submenu: [
-      { role: 'undo', label: 'Annuler' }, { role: 'redo', label: 'Rétablir' }, { type: 'separator' },
-      { role: 'cut', label: 'Couper' }, { role: 'copy', label: 'Copier' }, { role: 'paste', label: 'Coller' }, { role: 'selectAll', label: 'Tout sélectionner' },
-    ] },
-    { label: 'Affichage', submenu: [
-      { role: 'reload', label: 'Actualiser' }, { type: 'separator' },
-      { role: 'resetZoom', label: 'Taille réelle' }, { role: 'zoomIn', label: 'Agrandir' }, { role: 'zoomOut', label: 'Réduire' },
-      { type: 'separator' }, { role: 'togglefullscreen', label: 'Plein écran' },
-    ] },
-    { label: 'Aide', submenu: [
-      { label: 'Rechercher des mises à jour…', click: () => checkUpdates(true) },
-      { label: 'Ouvrir l’application dans le navigateur', click: () => shell.openExternal(`${serverUrl}/admin`) },
-      { label: 'Télécharger la dernière version', click: () => shell.openExternal(RELEASES_URL) },
-      { label: 'Page du projet', click: () => shell.openExternal('https://github.com/Geld237/voeux-enseignants') },
-      { type: 'separator' },
-      { label: `Version ${app.getVersion()}`, enabled: false },
-    ] },
+    {
+      label: 'Édition',
+      submenu: [
+        { role: 'undo', label: 'Annuler' }, { role: 'redo', label: 'Rétablir' }, { type: 'separator' },
+        { role: 'cut', label: 'Couper' }, { role: 'copy', label: 'Copier' }, { role: 'paste', label: 'Coller' },
+        { role: 'pasteAndMatchStyle', label: 'Coller sans la mise en forme' }, { role: 'selectAll', label: 'Tout sélectionner' },
+        { type: 'separator' },
+        { label: 'Rechercher…', accelerator: 'CmdOrCtrl+F', click: () => mainWindow?.webContents.send('find') },
+      ],
+    },
+    {
+      label: 'Affichage',
+      submenu: [
+        ...tabs.map(([label, route], i) => ({ label, accelerator: `CmdOrCtrl+${i + 1}`, click: () => go(route) })),
+        { type: 'separator' },
+        { role: 'reload', label: 'Actualiser', accelerator: 'CmdOrCtrl+R' },
+        { type: 'separator' },
+        { role: 'resetZoom', label: 'Taille réelle' }, { role: 'zoomIn', label: 'Agrandir le texte' }, { role: 'zoomOut', label: 'Réduire le texte' },
+        { type: 'separator' },
+        { role: 'togglefullscreen', label: 'Plein écran' },
+      ],
+    },
+    {
+      label: 'Fenêtre',
+      submenu: [
+        { role: 'minimize', label: 'Réduire dans la barre des tâches' },
+        ...(isMac ? [{ role: 'zoom', label: 'Agrandir la fenêtre' }, { type: 'separator' }, { role: 'front', label: 'Tout ramener au premier plan' }] : [{ role: 'close', label: 'Fermer la fenêtre' }]),
+      ],
+    },
+    {
+      role: 'help',
+      label: 'Aide',
+      submenu: [
+        { label: 'Guide d’utilisation', click: () => shell.openExternal('https://github.com/Geld237/voeux-enseignants#readme') },
+        { label: 'Ouvrir l’espace en ligne de l’équipe', click: () => shell.openExternal('https://voeux-enseignants.voeux-gea-6d9ead.workers.dev/admin') },
+        { label: 'Signaler un problème…', click: () => shell.openExternal('https://github.com/Geld237/voeux-enseignants/issues/new') },
+        { type: 'separator' },
+        { label: 'Rechercher des mises à jour…', click: () => checkUpdates(true) },
+        { label: 'Télécharger la dernière version', click: () => shell.openExternal(RELEASES_URL) },
+        ...(isMac ? [] : [{ type: 'separator' }, { label: 'À propos de Vœux enseignants', click: aboutBox }]),
+      ],
+    },
   ];
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
@@ -245,23 +307,72 @@ function setupUpdates() {
   setInterval(() => checkUpdates(false), 6 * 3600_000);
 }
 
+/**
+ * Vérifie les mises à jour. Renvoie l'état au bouton qui l'a demandé (et l'affiche si `interactive`).
+ * En cas d'échec (réseau, antivirus, version non signée…), propose toujours la page de téléchargement.
+ */
 async function checkUpdates(interactive) {
   if (!autoUpdater) {
-    if (interactive) dialog.showMessageBox(mainWindow, { message: 'Les mises à jour automatiques fonctionnent dans la version installée du logiciel.' });
-    return;
+    const state = { status: 'unavailable', message: 'Mises à jour automatiques disponibles seulement dans la version installée.' };
+    if (interactive) dialog.showMessageBox(mainWindow, { message: state.message });
+    return state;
   }
   try {
     const r = await autoUpdater.checkForUpdates();
-    if (interactive && (!r || !r.updateInfo || r.updateInfo.version === app.getVersion())) {
-      dialog.showMessageBox(mainWindow, { message: `Vous avez la dernière version (${app.getVersion()}).` });
+    const latest = r?.updateInfo?.version;
+    if (!latest || latest === app.getVersion()) {
+      const state = { status: 'up-to-date', version: app.getVersion() };
+      sendUpdateState(state);
+      if (interactive) dialog.showMessageBox(mainWindow, { type: 'info', message: `Vous avez la dernière version (${app.getVersion()}).` });
+      return state;
     }
+    if (interactive && updateState.status === 'manual') {
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'info', message: `La version ${latest} est disponible.`,
+        detail: 'Sur Mac, téléchargez-la puis remplacez l’application dans le dossier Applications (vos données sont conservées).',
+        buttons: ['Télécharger', 'Plus tard'], defaultId: 0,
+      });
+      if (response === 0) shell.openExternal(RELEASES_URL);
+    }
+    return updateState;
   } catch (e) {
-    if (interactive) dialog.showMessageBox(mainWindow, { type: 'warning', message: 'Impossible de vérifier les mises à jour.', detail: String(e?.message || e) });
+    const state = { status: 'error', message: String(e?.message || e) };
+    sendUpdateState(state);
+    if (interactive) {
+      const { response } = await dialog.showMessageBox(mainWindow, {
+        type: 'warning', message: 'La mise à jour automatique n’a pas abouti.',
+        detail: `Vous pouvez télécharger la dernière version et l’installer par-dessus (vos données sont conservées).\n\nDétail : ${state.message}`,
+        buttons: ['Télécharger', 'Fermer'], defaultId: 0,
+      });
+      if (response === 0) shell.openExternal(RELEASES_URL);
+    }
+    return state;
   }
 }
 
+/** Installe la mise à jour téléchargée : on ferme proprement les fenêtres, puis l'installateur relance le logiciel. */
+function installUpdate() {
+  if (!autoUpdater || updateState.status !== 'ready') {
+    shell.openExternal(RELEASES_URL);
+    return;
+  }
+  setImmediate(() => {
+    try {
+      app.removeAllListeners('window-all-closed');
+      for (const w of BrowserWindow.getAllWindows()) {
+        w.removeAllListeners('close');
+        w.close();
+      }
+      autoUpdater.quitAndInstall(true, true); // installation silencieuse, puis relance
+    } catch (e) {
+      dialog.showErrorBox('Mise à jour', `Installation impossible : ${e?.message || e}\nTéléchargez la dernière version depuis la page des versions.`);
+      shell.openExternal(RELEASES_URL);
+    }
+  });
+}
+
 ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, update: updateState }));
-ipcMain.handle('update:install', () => autoUpdater?.quitAndInstall());
+ipcMain.handle('update:install', () => installUpdate());
 ipcMain.handle('update:check', () => checkUpdates(true));
 ipcMain.handle('update:download-page', () => shell.openExternal(RELEASES_URL));
 ipcMain.handle('backup:choose-folder', async () => {

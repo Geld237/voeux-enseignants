@@ -14,4 +14,15 @@ contextBridge.exposeInMainWorld('desktop', {
   chooseFolder: () => ipcRenderer.invoke('backup:choose-folder'),
   openFolder: (dir) => ipcRenderer.invoke('backup:open-folder', dir),
   relaunch: () => ipcRenderer.invoke('app:relaunch'),
+  /** Menus du logiciel : aller à un écran, rechercher. */
+  onNavigate: (cb) => {
+    const l = (_e, route) => cb(route);
+    ipcRenderer.on('navigate', l);
+    return () => ipcRenderer.removeListener('navigate', l);
+  },
+  onFind: (cb) => {
+    const l = () => cb();
+    ipcRenderer.on('find', l);
+    return () => ipcRenderer.removeListener('find', l);
+  },
 });

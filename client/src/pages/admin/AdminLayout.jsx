@@ -5,7 +5,7 @@
  * le bandeau de mise à jour du logiciel de bureau.
  */
 import { useCallback, useEffect, useState } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { api, errorMessage, getSeenVersion, REMOTE_CHANGE } from '../../api.js';
 import { Alert, Button, Card, CenteredPage, Field, Spinner, inputClass } from '../../components/ui.jsx';
 import { Icon } from './icons.jsx';
@@ -52,6 +52,15 @@ export default function AdminLayout() {
     if (auth?.admin) loadCampaign();
   }, [auth, loadCampaign]);
 
+  // Menus du logiciel installé : aller à un écran (Affichage › …, Ctrl+1…7), Rechercher (Ctrl+F).
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (!window.desktop?.onNavigate) return undefined;
+    const off1 = window.desktop.onNavigate((route) => navigate(route));
+    const off2 = window.desktop.onFind?.(() => document.querySelector('input[type="search"], input[data-search]')?.focus());
+    return () => { off1?.(); off2?.(); };
+  }, [navigate]);
+
   // Travail à plusieurs sur la même instance : toutes les 10 s, on regarde si un collègue a modifié
   // quelque chose ; si oui, les écrans se rechargent (sauf modifications en cours ici : bandeau).
   const [remote, setRemote] = useState(false);
@@ -84,48 +93,41 @@ export default function AdminLayout() {
   }
 
   return (
-    <div className="min-h-dvh md:flex">
-      {/* Barre latérale (tablette / ordinateur) */}
-      <aside className="sticky top-0 hidden h-dvh w-72 shrink-0 flex-col border-r border-black/5 bg-[#f2f2f7] px-3 pt-8 pb-4 md:flex">
-        <div className="mb-5 flex items-center gap-3 px-3">
-          <img src="/icon-64.png" alt="" className="size-10 rounded-[10px] shadow-sm" />
-          <div className="min-w-0">
-            <p className="text-[17px] leading-tight font-semibold">Vœux enseignants</p>
-            <p className="truncate text-[13px] text-slate-500">{campaign?.label || 'Équipe programme'}</p>
-          </div>
+    <div className="min-h-dvh">
+      {/* Barre du haut : application, onglets, compte (ordinateur) */}
+      <header className="sticky top-0 z-30 hidden border-b border-slate-200 bg-white/90 backdrop-blur md:block">
+        <div className="mx-auto flex h-14 max-w-[1680px] items-center gap-5 px-5">
+          <Link to="/admin" onClick={guard} className="flex shrink-0 items-center gap-2.5">
+            <img src="/icon-64.png" alt="" className="size-8 rounded-[8px]" />
+            <div className="leading-tight">
+              <p className="text-[14px] font-semibold text-slate-900">Vœux enseignants</p>
+              <p className="max-w-52 truncate text-[11px] text-slate-500">{campaign?.label || 'Équipe programme'}</p>
+            </div>
+          </Link>
+          <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto" aria-label="Sections">
+            {TABS.map((t, i) => (
+              <NavLink key={t.to} to={t.to} onClick={guard} title={`${t.label}${window.desktop ? ` (Ctrl+${i + 1})` : ''}`}
+                className={({ isActive }) => `flex shrink-0 items-center gap-2 rounded-md px-3 py-1.5 text-[13.5px] font-medium transition-colors ${
+                  isActive ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'}`}>
+                <Icon name={t.icon} className="size-4" />
+                <span>{t.label}</span>
+              </NavLink>
+            ))}
+          </nav>
+          <UserMenu auth={auth} onLogout={logout} />
         </div>
-        <nav className="overflow-hidden rounded-2xl bg-white" aria-label="Sections">
-          {TABS.map((t, i) => (
-            <NavLink key={t.to} to={t.to} onClick={guard}
-              className={({ isActive }) => `flex items-center gap-3 px-3 py-2.5 text-[15px] transition-colors ${
-                isActive ? 'bg-blue-900 text-white' : 'text-slate-900 hover:bg-slate-50'}`}>
-              {({ isActive }) => (
-                <>
-                  <span className={`grid size-7 place-items-center rounded-[7px] text-white ${t.color}`}><Icon name={t.icon} className="size-[18px]" /></span>
-                  <span className={`flex-1 py-0.5 ${i < TABS.length - 1 && !isActive ? '' : ''}`}>{t.label}</span>
-                  <Icon name="chevron" className={`size-4 ${isActive ? 'text-white/70' : 'text-slate-300'}`} />
-                </>
-              )}
-            </NavLink>
-          ))}
-        </nav>
-        <div className="mt-auto space-y-1 px-3">
-          {auth.user && <p className="truncate text-[13px] text-slate-500" title={auth.user.email}>Connecté : {auth.user.name || auth.user.email}</p>}
-          <Link to="/" className="block text-[13px] text-blue-900 hover:underline">Page d&apos;accueil enseignants</Link>
-          <button type="button" onClick={logout} className="text-[13px] text-red-600 hover:underline">Se déconnecter</button>
+      </header>
+      {/* Barre du haut (téléphone) */}
+      <header className="ios-bar hairline-b sticky top-0 z-20 md:hidden">
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+          <p className="truncate text-[15px] font-semibold">{campaign?.label || 'Équipe programme'}</p>
+          <button type="button" onClick={() => window.confirm('Se déconnecter ?') && logout()} className="min-h-11 shrink-0 px-2 text-[15px] text-blue-900">Déconnexion</button>
         </div>
-      </aside>
+      </header>
 
-      <div className="min-w-0 flex-1 pb-24 md:pb-10">
-        {/* Barre du haut (téléphone) */}
-        <header className="ios-bar hairline-b sticky top-0 z-20 md:hidden">
-          <div className="flex items-center justify-between gap-3 px-4 py-2.5">
-            <p className="truncate text-[15px] font-semibold">{campaign?.label || 'Équipe programme'}</p>
-            <button type="button" onClick={logout} className="shrink-0 text-[15px] text-blue-900">Déconnexion</button>
-          </div>
-        </header>
+      <div className="min-w-0 pb-24 md:pb-10">
         <UpdateBanner />
-        <main className="mx-auto max-w-6xl space-y-5 px-4 pt-6 md:px-8 md:pt-10">
+        <main className="mx-auto max-w-[1680px] space-y-5 px-4 pt-5 md:px-6 md:pt-6">
           {remote && (
             <Alert tone="info" title="Un collègue a modifié des données">
               Enregistrez ou abandonnez vos modifications en cours, puis actualisez pour voir les siennes.
@@ -146,6 +148,37 @@ export default function AdminLayout() {
           </NavLink>
         ))}
       </nav>
+    </div>
+  );
+}
+
+/** Menu du compte (en haut à droite) : qui est connecté, page enseignants, déconnexion. */
+function UserMenu({ auth, onLogout }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = () => setOpen(false);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [open]);
+  const who = auth.user?.name || auth.user?.email || 'Équipe programme';
+  const initials = who.split(/[\s@.]+/).filter(Boolean).slice(0, 2).map((x) => x[0].toUpperCase()).join('');
+  return (
+    <div className="relative shrink-0">
+      <button type="button" onClick={(e) => { e.stopPropagation(); setOpen(!open); }} aria-haspopup="menu" aria-expanded={open}
+        className="flex items-center gap-2 rounded-full py-1 pr-2 pl-1 hover:bg-slate-100">
+        <span className="grid size-7 place-items-center rounded-full bg-blue-900 text-[11px] font-semibold text-white">{initials}</span>
+        <span className="hidden max-w-40 truncate text-[13px] text-slate-700 lg:inline">{who}</span>
+      </button>
+      {open && (
+        <div role="menu" className="absolute right-0 mt-1 w-60 rounded-lg border border-slate-200 bg-white p-1 text-[13px] shadow-lg">
+          {auth.user && <div className="px-3 py-2 text-slate-500"><div className="font-medium text-slate-800">{auth.user.name || '—'}</div>{auth.user.email}</div>}
+          <Link to="/admin/reglages" className="block rounded-md px-3 py-1.5 hover:bg-slate-100">Réglages et comptes</Link>
+          <Link to="/" className="block rounded-md px-3 py-1.5 hover:bg-slate-100">Page d’accueil enseignants</Link>
+          <div className="my-1 border-t border-slate-200" />
+          <button type="button" onClick={onLogout} className="block w-full rounded-md px-3 py-1.5 text-left text-red-700 hover:bg-red-50">Se déconnecter</button>
+        </div>
+      )}
     </div>
   );
 }

@@ -21,7 +21,7 @@ export default function AdminTeachers() {
   const [action, run, clear] = useAction();
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
-  const [panel, setPanel] = useState(null); // 'import' | 'add'
+  const [panel, setPanel] = useState(() => new URLSearchParams(window.location.search).get('panel')); // 'import' | 'add' | 'excel'
 
   const teachers = data?.teachers || [];
   const counts = useMemo(() => {

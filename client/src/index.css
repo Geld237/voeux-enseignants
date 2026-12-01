@@ -6,7 +6,7 @@
  * fond groupé #F2F2F7. La palette Tailwind est redéfinie pour que tout l'écran suive.
  */
 @theme {
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable Text", "Segoe UI", "Inter", system-ui, sans-serif;
+  --font-sans: "Inter Variable", "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "SF Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
 
   --color-blue-50: #ebf4ff;
@@ -68,6 +68,8 @@
 
 @layer base {
   html {
+    font-feature-settings: 'cv11', 'ss01', 'tnum' 0; /* Inter : chiffres et lettres lisibles */
+    letter-spacing: -0.006em;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     color-scheme: light;
@@ -117,4 +119,21 @@
   }
   .hairline-b { box-shadow: inset 0 -0.5px 0 rgb(60 60 67 / 0.29); }
   .hairline-t { box-shadow: inset 0 0.5px 0 rgb(60 60 67 / 0.29); }
+}
+
+/* Emploi du temps : séance en cours de déplacement */
+.session.dragging { z-index: 30; opacity: 0.92; box-shadow: 0 10px 24px rgb(0 0 0 / 0.18); cursor: grabbing; }
+.session.dragging::after {
+  content: attr(data-label);
+  position: absolute; right: 4px; bottom: 4px;
+  background: rgb(15 23 42 / 0.85); color: white; border-radius: 4px; padding: 1px 5px; font-size: 11px; font-weight: 600;
+}
+
+/* Impression : seule la grille de l'emploi du temps */
+@media print {
+  @page { size: A4 landscape; margin: 10mm; }
+  body * { visibility: hidden; }
+  .print-area, .print-area * { visibility: visible; }
+  .print-area { position: absolute; inset: 0; box-shadow: none; }
+  .session { box-shadow: none !important; }
 }

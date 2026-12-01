@@ -144,3 +144,39 @@ test('régressions : groupe inconnu vs CM, début en milieu de semaine, semaine 
   assert.equal((await api('PUT', `/api/admin/planning/sessions/${p.id}`, { room: 'Salle fantôme' })).status, 422);
   assert.equal((await api('GET', '/api/admin/planning/hyperplanning.csv?level=BUT1%22x')).status, 422);
 });
+
+test('grille de 30 min : une séance par semaine, pause des étudiants, suggestions, agenda .ics', async () => {
+  const g = await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  assert.equal(g.status, 200);
+  const ps = db.prepare(`SELECT p.*, a.per_week, a.group_name, a.type FROM placements p JOIN assignments a ON a.id = p.assignment_id
+                          JOIN courses c ON c.id = a.course_id WHERE c.semester = 'S1'`).all();
+  const m = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  // horaires sur la grille de 30 minutes
+  for (const p of ps.filter((x) => !x.locked)) assert.equal(m(p.slot) % 30, 0, p.slot);
+  // une séance par semaine et par enseignement (norme)
+  const perWeek = new Map();
+  for (const p of ps.filter((x) => !x.locked)) perWeek.set(`${p.assignment_id}|${p.week}`, (perWeek.get(`${p.assignment_id}|${p.week}`) || 0) + 1);
+  assert.ok([...perWeek.values()].every((n) => n === 1), 'plus d’une séance par semaine');
+  // l'enseignement « sur 2 séances/semaine » de l'équipe est accepté
+  const a = ps[0].assignment_id;
+  const row = db.prepare('SELECT * FROM assignments WHERE id = ?').get(a);
+  const put = await api('PUT', '/api/admin/assignments', { courseId: row.course_id, type: row.type, groupName: row.group_name, teacherId: row.teacher_id, hours: row.hours, perWeek: 2 });
+  assert.equal(put.status, 200);
+  assert.equal(db.prepare('SELECT per_week FROM assignments WHERE id = ?').get(a).per_week, 2);
+  // suggestions et agenda
+  const view = await api('GET', '/api/admin/planning?level=BUT1');
+  assert.ok(Array.isArray(view.body.tally.teachers));
+  const sug = await api('GET', `/api/admin/planning/suggest?assignmentId=${a}&week=${view.body.week}`);
+  assert.equal(sug.status, 200);
+  for (const c of sug.body.suggestions) assert.equal(c.start % 30, 0);
+  const ics = await api('GET', `/api/admin/planning/teacher/${row.teacher_id}.ics`);
+  assert.match(ics.body, /BEGIN:VCALENDAR[\s\S]*BEGIN:VEVENT[\s\S]*DTSTART;TZID=Europe\/Paris:\d{8}T\d{6}/);
+  // déplacement à la main sur une 2e séance la même semaine : signalé
+  const s1 = ps.find((p) => p.assignment_id !== a && !p.locked);
+  const other = ps.find((p) => p.assignment_id === s1.assignment_id && p.week !== s1.week);
+  if (other) {
+    const mv = await api('PUT', `/api/admin/planning/sessions/${other.id}`, { week: s1.week, day: s1.day === 'MON' ? 'FRI' : 'MON', slot: '08:30-10:00' });
+    assert.equal(mv.status, 409);
+    assert.ok(mv.body.conflicts.some((c) => /semaine/.test(c)), JSON.stringify(mv.body));
+  }
+});
