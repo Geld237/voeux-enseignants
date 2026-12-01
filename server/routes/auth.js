@@ -108,7 +108,7 @@ const sameCode = (given, expected) => {
 };
 router.post('/account-recover', rateLimit({ windowMs: 15 * 60_000, max: 10 }), (req, res) => {
   const allowed = isCloud ? sameCode(req.body?.code, String(process.env.SETUP_CODE || '')) : isDesktop() && isLocal(req);
-  if (!allowed) return res.status(403).json({ error: 'bad_code', message: isCloud ? 'Code de secours incorrect.' : 'À faire depuis l’ordinateur où le logiciel est installé.' });
+  if (!allowed) return res.status(403).json({ error: 'bad_code', message: isCloud ? 'Code de secours incorrect : recopiez la valeur actuelle de SETUP_CODE (Cloudflare › Workers › voeux-enseignants › Settings › Variables).' : 'À faire depuis l’ordinateur où le logiciel est installé.' });
   try {
     const user = U.recoverAccount(req.body || {});
     openAdminSession(req, res, user);

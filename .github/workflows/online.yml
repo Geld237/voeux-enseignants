@@ -79,7 +79,12 @@ jobs:
           # Code d'installation : sert UNE fois, à créer le premier compte de l'équipe. Le dépôt est public :
           # le code est masqué dans les journaux et se lit seulement dans le tableau de bord Cloudflare (privé) :
           # Compute › Workers › voeux-enseignants › Settings › Variables and Secrets › SETUP_CODE.
-          CODE=$(openssl rand -hex 12)
+          # Code d'installation / de secours : on garde celui déjà en place (il ne change plus à chaque mise à jour) ;
+          # un nouveau n'est créé qu'au tout premier déploiement.
+          CODE=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/voeux-enseignants/settings" \
+            | jq -r '[.result.bindings[]? | select(.name == "SETUP_CODE") | .text][0] // empty' || true)
+          if [ -z "$CODE" ] || [ ${#CODE} -lt 16 ]; then CODE=$(openssl rand -hex 12); echo "Nouveau code de secours créé."; else echo "Code de secours conservé."; fi
           echo "::add-mask::$CODE"
           npx wrangler deploy --var "SETUP_CODE:$CODE" | tee deploy.log
           URL=$(grep -oE 'https://[a-z0-9.-]+\.workers\.dev' deploy.log | head -1)

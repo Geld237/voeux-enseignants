@@ -16,7 +16,10 @@ export function rateLimit({ windowMs, max, skipSuccessful = false }) {
       entry = { start: now, count: 0 };
       hits.set(key, entry);
     }
-    if (entry.count >= max) return res.status(429).json({ error: 'too_many_requests' });
+    if (entry.count >= max) {
+      const wait = Math.max(1, Math.ceil((entry.start + windowMs - now) / 60_000));
+      return res.status(429).json({ error: 'too_many_requests', message: `Trop d’essais d’affilée : par sécurité, attendez ${wait} minute${wait > 1 ? 's' : ''} avant de réessayer.` });
+    }
     entry.count += 1;
     if (skipSuccessful) res.on('finish', () => res.statusCode < 400 && (entry.count -= 1));
     next();

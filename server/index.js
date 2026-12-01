@@ -43,7 +43,7 @@ function sameOrigin(req, res, next) {
   } catch {
     /* origine illisible : refus */
   }
-  return res.status(403).json({ error: 'forbidden_origin' });
+  return res.status(403).json({ error: 'forbidden_origin', message: 'Requête refusée (page ouverte depuis une autre adresse) : rechargez la page puis réessayez.' });
 }
 
 export function createApp() {

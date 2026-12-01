@@ -36,6 +36,8 @@ export function errorMessage(e) {
   if (e?.body?.issues?.length) return e.body.issues.map((i) => i.message).join(' · ');
   if (e?.status === 0) return 'Serveur injoignable.';
   if (e?.status === 401) return 'Session expirée : reconnectez-vous.';
+  if (e?.status === 429) return 'Trop d’essais d’affilée : attendez quelques minutes avant de réessayer.';
+  if (e?.status >= 500) return 'Le serveur a rencontré un problème : réessayez dans un instant.';
   return 'Une erreur est survenue.';
 }
 
