@@ -74,7 +74,7 @@ test('lien personnel à copier, avec l’adresse d’accès réglée', async () 
   await api('POST', '/api/admin/teachers', { lastName: 'Durand', firstName: 'Léa', email: 'lea.durand@univ.fr' });
   const id = db.prepare('SELECT id FROM teachers').get().id;
   const r = await api('POST', `/api/admin/teachers/${id}/link`);
-  assert.match(r.body.url, /^http:\/\/192\.168\.1\.20:4310\/acces\/[A-Za-z0-9_-]{40,}$/);
+  assert.match(r.body.url, /^http:\/\/192\.168\.1\.20:4310\/v\/[a-z2-9]{4}-[a-z2-9]{4}-[a-z2-9]{4}$/);
   assert.ok(r.body.teachers[0].invitedAt);
 });
 

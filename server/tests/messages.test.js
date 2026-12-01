@@ -56,7 +56,7 @@ test('invitation, relance personnalisée ou groupée, accusé de réception, ser
   const inv = r.body.messages[0];
   assert.deepEqual(inv.to, [t1.email]);
   assert.match(inv.subject, /vœux/i);
-  assert.match(inv.link, /\/acces\/[A-Za-z0-9_-]{40,}$/);
+  assert.match(inv.link, /\/v\/[a-z2-9]{4}-[a-z2-9]{4}-[a-z2-9]{4}$/);
   assert.ok(inv.body.includes(inv.link) && inv.body.includes('Équipe programme GEA'));
   m = await api('GET', '/api/admin/messages');
   assert.ok(m.body.teachers.find((t) => t.id === t1.id).invitedAt);
@@ -75,7 +75,7 @@ test('invitation, relance personnalisée ou groupée, accusé de réception, ser
   assert.equal(r.body.messages.length, 1);
   assert.equal(r.body.messages[0].to.length, 0);
   assert.equal(r.body.messages[0].bcc.length, 2);
-  assert.doesNotMatch(r.body.messages[0].body, /\/acces\//);
+  assert.doesNotMatch(r.body.messages[0].body, /\/v\//);
 
   // Accusé de réception : récapitulatif de la fiche
   const course = db.prepare("SELECT id, code FROM courses WHERE semester = 'S1' ORDER BY id LIMIT 1").get();
@@ -111,7 +111,7 @@ test('invitation, relance personnalisée ou groupée, accusé de réception, ser
   assert.equal(t.body.templates.invitation.custom, true);
   r = await prepare('invitation', [t1.id]);
   assert.match(r.body.messages[0].subject, /^Fiche /);
-  assert.match(r.body.messages[0].body, /^Salut \p{L}+ !\nhttp.*\/acces\/.*\n\{inconnue\}\nÉquipe programme GEA/u);
+  assert.match(r.body.messages[0].body, /^Salut \p{L}+ !\nhttp.*\/v\/.*\n\{inconnue\}\nÉquipe programme GEA/u);
   assert.equal((await api('PUT', '/api/admin/messages/templates/invitation', { subject: '', body: 'x' })).status, 422);
   assert.equal((await api('PUT', '/api/admin/messages/templates/pirate', { subject: 'a', body: 'b' })).status, 404);
   t = await api('DELETE', '/api/admin/messages/templates/invitation');

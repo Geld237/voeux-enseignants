@@ -50,6 +50,17 @@ test('le token est stocké haché, jamais en clair', () => {
   assert.equal(db.prepare('SELECT COUNT(*) n FROM access_tokens WHERE token_hash = ?').get(token).n, 0);
 });
 
+test('liens courts (/v/xxxx-xxxx-xxxx), recopiés en majuscules acceptés ; anciens liens longs toujours valables', async () => {
+  const { token, url } = issueToken({ teacherId, campaignId, revokePrevious: false });
+  assert.match(token, /^[a-z2-9]{4}-[a-z2-9]{4}-[a-z2-9]{4}$/);
+  assert.match(url, /\/v\/[a-z2-9-]{14}$/);
+  assert.ok(url.length < 80 || url.includes('workers.dev'));
+  assert.equal((await api('POST', '/api/auth/exchange', { token: token.toUpperCase() })).status, 200);
+  const long = 'A'.repeat(20) + 'b_-'.repeat(7) + 'zz';
+  db.prepare('INSERT INTO access_tokens (teacher_id, campaign_id, token_hash, expires_at) VALUES (?, ?, ?, ?)').run(teacherId, campaignId, hashToken(long), '2099-01-01T00:00:00.000Z');
+  assert.equal((await api('POST', '/api/auth/exchange', { token: long })).status, 200);
+});
+
 test('tokens invalides, révoqués ou expirés refusés', async () => {
   assert.equal((await api('POST', '/api/auth/exchange', { token: 'nimporte-quoi' })).status, 404);
   assert.equal((await api('POST', '/api/auth/exchange', { token: 'a'.repeat(43) })).status, 404);
@@ -163,7 +174,7 @@ test('parcours complet enseignant', async () => {
 
   // Aucun e-mail envoyé ; la boîte de démo montre les invitations préparées
   const demo = (await api('GET', '/api/demo/messages')).body.messages;
-  assert.ok(demo.length >= 1 && demo.every((m) => /\/acces\//.test(m.body) && m.to.length === 1));
+  assert.ok(demo.length >= 1 && demo.every((m) => /\/v\/[a-z2-9]{4}-/.test(m.body) && m.to.length === 1));
 
   // Modifier après soumission repasse en brouillon
   await api('PUT', '/api/teacher/draft', good, c);

@@ -20,6 +20,7 @@ export default function App() {
     <Routes>
       <Route path="/" element={<Home />} />
       <Route path="/acces/:token" element={<MagicLinkLanding />} />
+      <Route path="/v/:token" element={<MagicLinkLanding />} />
       <Route path="/enseignant" element={<TeacherWizard />} />
       <Route path="/demo/boite" element={<DemoOutbox />} />
       <Route path="/admin/invitation/:token" element={<AdminInvitation />} />

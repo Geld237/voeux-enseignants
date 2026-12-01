@@ -182,7 +182,7 @@ test('liens de tous les enseignants d’un coup ; secours refusé hors logiciel 
   const d = await r.json();
   assert.equal(r.status, 200, JSON.stringify(d));
   assert.equal(d.links.length, db.prepare('SELECT COUNT(*) n FROM teachers').get().n);
-  assert.match(d.links[0].url, /\/acces\//);
+  assert.match(d.links[0].url, /\/v\//);
   const rec = await fetch(base + '/api/auth/account-recover', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ email: 'moi@iut.fr', password: 'piratage-123456' }) });
   assert.equal(rec.status, 403);
   const exp = await (await fetch(base + '/api/admin/transfer/export.json', { headers: { Cookie: ck } })).json();

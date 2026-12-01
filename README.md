@@ -287,3 +287,9 @@ proposées à l'export une fois (voir « Données de l'ancienne version » ci-de
 
 Pour les développeurs : `npm start` lance toujours le serveur Node local (tests, démonstration) ; le logiciel de bureau
 n'embarque plus le serveur.
+
+## Version 1.9.1 : liens courts
+
+Les liens personnels des enseignants sont courts et lisibles : `…/v/k7qm-2tra-p9xe` (au lieu de 43 caractères).
+Les anciens liens restent valables. Dans Messages, « Copier le texte » copie l'e-mail avec un lien cliquable
+« Ouvrir ma fiche de vœux » : collé dans Outlook ou Gmail, l'adresse n'apparaît plus en entier.

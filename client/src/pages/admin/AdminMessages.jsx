@@ -238,6 +238,32 @@ function TemplateEditor({ tplKey, tpl, step, run, onSaved }) {
   );
 }
 
+const esc = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/**
+ * Copie le message en « texte riche » : collé dans Outlook, Gmail, Thunderbird…, le lien personnel apparaît
+ * sous la forme d'un lien cliquable « Ouvrir ma fiche de vœux » au lieu de la longue adresse.
+ * Les logiciels qui ne lisent que le texte brut reçoivent le texte avec l'adresse complète.
+ */
+async function copyRich(body, link) {
+  const anchor = link ? `<a href="${esc(link)}">Ouvrir ma fiche de vœux</a>` : '';
+  const html = body.split(/\n{2,}/).map((para) => {
+    let h = esc(para).replace(/\n/g, '<br>');
+    if (link) h = h.split(esc(link)).join(anchor);
+    return `<p style="margin:0 0 12px">${h}</p>`;
+  }).join('');
+  const page = `<div style="font-family:Calibri,Arial,sans-serif;font-size:11pt">${html}</div>`;
+  if (window.ClipboardItem && navigator.clipboard?.write) {
+    try {
+      await navigator.clipboard.write([new window.ClipboardItem({
+        'text/html': new Blob([page], { type: 'text/html' }),
+        'text/plain': new Blob([body], { type: 'text/plain' }),
+      })]);
+      return;
+    } catch { /* navigateur sans copie riche : texte brut */ }
+  }
+  await copyText(body);
+}
+
 function CopyButton({ text, label, what, run, variant = 'secondary' }) {
   return (
     <Button size="sm" variant={variant} onClick={() => run(async () => { await copyText(text); return true; }, `${what} copié${what.endsWith('s') ? 's' : ''}.`)}>
@@ -276,7 +302,11 @@ function MessageCard({ m, onChange, run }) {
       <textarea aria-label={`Texte du message ${m.name}`} className={`${inputClass(false)} h-auto min-h-56 py-2.5 font-[inherit] leading-relaxed`}
         rows={Math.min(24, m.body.split('\n').length + 1)} value={m.body} onChange={(e) => onChange({ body: e.target.value })} />
       <div className="flex flex-wrap gap-2">
-        <CopyButton text={m.body} label="Copier le texte" what="Texte" run={run} variant="primary" />
+        <Button size="sm" onClick={() => run(async () => { await copyRich(m.body, m.link); return true; },
+          m.link ? 'Texte copié : collé dans votre messagerie, le lien apparaît sous la forme « Ouvrir ma fiche de vœux », cliquable.' : 'Texte copié.')}>
+          Copier le texte
+        </Button>
+        {m.link && <CopyButton text={m.body} label="Copier en texte brut" what="Texte" run={run} variant="ghost" />}
         <CopyButton text={full} label="Copier tout (adresses, objet, texte)" what="Message complet" run={run} />
         <a href={mailto} onClick={() => onChange({ done: true })}
           className="inline-flex h-10 items-center rounded-full bg-blue-900/10 px-3.5 text-[14px] sm:h-8 sm:px-3 sm:text-[13px] font-semibold text-blue-900 hover:bg-blue-900/15">

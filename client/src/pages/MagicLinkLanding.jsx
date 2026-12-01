@@ -1,5 +1,5 @@
 /**
- * /acces/:token — échange le lien unique contre une session, puis retire le token de l'URL.
+ * /v/:code (et /acces/:token, anciens liens) — échange le lien unique contre une session, puis retire le token de l'URL.
  */
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';

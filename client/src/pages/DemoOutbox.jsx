@@ -38,7 +38,7 @@ export default function DemoOutbox() {
   }
 
   const selected = emails?.find((e) => e.id === selectedId);
-  const magicLink = selected?.text.match(/https?:\/\/\S+\/acces\/\S+/)?.[0];
+  const magicLink = selected?.text.match(/https?:\/\/\S+\/(?:acces|v)\/\S+/)?.[0];
 
   return (
     <main className="mx-auto max-w-6xl px-4 py-6">
