@@ -19,7 +19,9 @@ const TYPE_STYLE = {
   CM: { box: 'bg-[#e8f1ff] border-[#0a66d6] text-[#0b3d7a]', dot: 'bg-[#0a66d6]' },
   TD: { box: 'bg-[#e7f6ec] border-[#1f9d55] text-[#14532d]', dot: 'bg-[#1f9d55]' },
   TP: { box: 'bg-[#fff2e0] border-[#d97706] text-[#7c3d03]', dot: 'bg-[#d97706]' },
+  EVAL: { box: 'bg-[#f3e8ff] border-[#7e22ce] text-[#4c1d95]', dot: 'bg-[#7e22ce]' },
 };
+const styleOf = (s) => (s.kind === 'eval' ? TYPE_STYLE.EVAL : TYPE_STYLE[s.type] || TYPE_STYLE.TD);
 const ROW = 22; // pixels pour 30 minutes
 const fmtH = (h) => `${String(Math.round(h * 100) / 100).replace('.', ',')} h`;
 const fmtMonday = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
@@ -70,14 +72,15 @@ export default function AdminPlanning() {
   const phone = useIsPhone();
   const [day, setDay] = useState('MON');
   const gridRef = useRef(null);
-  const where = useRef({ level: null, week: null });
+  const where = useRef({ level: null, week: null, room: null });
 
-  const load = useCallback((lvl = where.current.level, wk = where.current.week) => {
+  const load = useCallback((lvl = where.current.level, wk = where.current.week, room = where.current.room) => {
     const q = new URLSearchParams();
     if (lvl) q.set('level', lvl);
     if (wk) q.set('week', wk);
+    if (room) q.set('room', room);
     return api('GET', `/api/admin/planning?${q}`)
-      .then((d) => { where.current = { level: d.level, week: d.week }; setData(d); setError(null); })
+      .then((d) => { where.current = { level: d.level, week: d.week, room: d.room?.name || null }; setData(d); setError(null); })
       .catch((e) => setError(errorMessage(e)));
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -137,14 +140,14 @@ export default function AdminPlanning() {
       run(() => Promise.reject(e));
     }
   };
-  const create = (item, dayKey, slot, room = null) =>
+  const create = (item, dayKey, slot, room = data.room?.name || null) =>
     send((force) => api('POST', '/api/admin/planning/sessions', { assignmentId: item.assignmentId, week: data.week, day: dayKey, slot, room, force }), 'Placer quand même');
 
   const generate = (lvl) => {
     const all = lvl === 'all';
     if (!window.confirm(all ? 'Générer tous les niveaux d’un coup ?\n\nLes séances non verrouillées seront replacées ; les séances verrouillées sont conservées.'
       : `${data.total ? 'Recalculer' : 'Générer'} la proposition pour ${data.level} ?\n\nLes séances non verrouillées seront replacées ; les séances verrouillées (🔒) sont conservées.`)) return;
-    run(() => api('POST', '/api/admin/planning/generate', { level: lvl }), (r) => `${fmtH(r.placedHours)} placées.${r.unplaced.length ? ` ${r.unplaced.length} enseignement(s) incomplet(s) : voir « À placer ».` : ' Tout est placé.'}`)
+    run(() => api('POST', '/api/admin/planning/generate', { level: lvl }), (r) => `${fmtH(r.placedHours)} placées${r.evals ? `, ${r.evals} évaluation(s)` : ''}.${r.unplaced.length ? ` ${r.unplaced.length} enseignement(s) incomplet(s) : voir « À placer ».` : ' Tout est placé.'}`)
       .then((r) => { if (r) { setUnplaced(r.unplaced); setWarnings(r.warnings); load(data.level, null); } });
   };
 
@@ -286,16 +289,23 @@ export default function AdminPlanning() {
       <div className="grid gap-4 xl:grid-cols-[1fr_300px]">
         {data.weeks.length > 0 && (
           <Card className="print-area space-y-3 p-3 sm:p-4">
-            <div className="hidden print:block text-[16px] font-semibold">Emploi du temps {data.level} — semaine {data.week}{filter ? ` — ${filter.startsWith('t:') ? teacherOptions.find(([id]) => `t:${id}` === filter)?.[1] : filter.slice(2)}` : ''}</div>
+            <div className="hidden print:block text-[16px] font-semibold">{data.room ? `Occupation de la salle ${data.room.name}` : `Emploi du temps ${data.level}`} — semaine {data.week}{filter ? ` — ${filter.startsWith('t:') ? teacherOptions.find(([id]) => `t:${id}` === filter)?.[1] : filter.slice(2)}` : ''}</div>
             <div className="flex flex-wrap items-center gap-2 print:hidden">
               <Button size="sm" variant="secondary" disabled={wIdx <= 0} onClick={() => goWeek(data.weeks[wIdx - 1].week)} aria-label="Semaine précédente">‹</Button>
               <Select className="max-w-56" value={String(data.week)} onChange={(v) => goWeek(Number(v))}
-                options={data.weeks.map((w) => ({ value: String(w.week), label: `Sem. ${w.week} · ${fmtMonday(w.monday)} (${w.count})` }))} />
+                options={data.weeks.map((w) => ({ value: String(w.week), label: `Sem. ${w.week} · ${fmtMonday(w.monday)}${w.exam ? ' · éval.' : ''} (${w.count})` }))} />
               <Button size="sm" variant="secondary" disabled={wIdx >= data.weeks.length - 1} onClick={() => goWeek(data.weeks[wIdx + 1].week)} aria-label="Semaine suivante">›</Button>
-              <Select className="max-w-56" value={filter} onChange={setFilter} aria-label="Afficher"
-                options={[{ value: '', label: 'Tout afficher' },
+              <Select className="max-w-56" value={data.room ? `r:${data.room.name}` : filter} aria-label="Afficher"
+                onChange={(v) => {
+                  setSelected(null); setSuggest(null);
+                  if (v.startsWith('r:')) { setFilter(''); load(data.level, data.week, v.slice(2)); return; }
+                  setFilter(v);
+                  if (data.room) load(data.level, null, null);
+                }}
+                options={[{ value: '', label: data.room ? `Niveau ${data.level}` : 'Tout afficher' },
                   ...teacherOptions.map(([id, n]) => ({ value: `t:${id}`, label: `Enseignant : ${n}` })),
-                  ...groupOptions.map((g) => ({ value: `g:${g}`, label: `Groupe : ${g}` }))]} />
+                  ...groupOptions.map((g) => ({ value: `g:${g}`, label: `Groupe : ${g}` })),
+                  ...data.rooms.map((n) => ({ value: `r:${n}`, label: `Salle : ${n}` }))]} />
               <span className="flex-1" />
               <Button id="undo-btn" size="sm" variant="secondary" disabled={!undo.length} onClick={undoLast} title="Annuler la dernière modification (Ctrl+Z)">↶ Annuler</Button>
               <Button size="sm" variant="secondary" onClick={() => window.print()} title="Imprimer la semaine affichée">Imprimer</Button>
@@ -310,6 +320,14 @@ export default function AdminPlanning() {
                 </span>
               )}
             </div>
+            {data.room && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-slate-50 px-3 py-2 text-[13px] print:hidden">
+                <span className="font-semibold">Salle {data.room.name}{data.room.capacity ? ` · ${data.room.capacity} places` : ''}</span>
+                <span>Occupée {fmtH(data.room.hoursWeek)} sur {fmtH(data.room.openHours)} cette semaine ({data.room.openHours ? Math.round((data.room.hoursWeek / data.room.openHours) * 100) : 0} %)</span>
+                <span className="text-slate-500">Tous niveaux confondus · hachures = réservée dans le planning des salles</span>
+                <button type="button" className="ml-auto font-semibold text-blue-900" onClick={() => load(data.level, null, null)}>Revenir au niveau {data.level}</button>
+              </div>
+            )}
             {phone && <Segmented name="Jour" value={day} onChange={setDay} options={data.days.map((d) => ({ value: d.key, label: d.label.slice(0, 3) }))} />}
 
             <div className="overflow-x-auto">
@@ -339,15 +357,20 @@ export default function AdminPlanning() {
                           <div key={i} className={`absolute inset-x-0 border-t ${(top + i * 30) % 60 === 0 ? 'border-slate-200' : 'border-dashed border-slate-100'}`} style={{ top: i * ROW }} />
                         ))}
                         {[11 * 60 + 30].map((m) => <div key={m} className="pointer-events-none absolute inset-x-0 bg-amber-50/60" style={{ top: ((m - top) / 30) * ROW, height: (150 / 30) * ROW }} title="Fenêtre du déjeuner" />)}
+                        {data.room?.busy.filter((b) => b.day === d.key).map((b) => {
+                          const sp = span(b.slot);
+                          return <div key={b.slot} className="pointer-events-none absolute inset-x-0 rounded-sm border border-slate-300 bg-[repeating-linear-gradient(45deg,#e2e8f0_0_4px,transparent_4px_9px)]"
+                            style={{ top: ((sp.start - top) / 30) * ROW, height: ((sp.end - sp.start) / 30) * ROW }} title="Réservée (planning des salles)" />;
+                        })}
                         {dayItems.map((s) => {
                           const l = lay.get(s.id);
-                          const st = TYPE_STYLE[s.type] || TYPE_STYLE.TD;
+                          const st = styleOf(s);
                           const bad = s.conflicts.length > 0;
                           return (
                             <div key={s.id} id={`s-${s.id}`} data-label=""
                               onPointerDown={(e) => startDrag(e, s, 'move')}
                               onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY, session: s }); }}
-                              title={`${s.code} — ${s.title}\n${s.type} ${s.group} · ${s.teacher}\n${hhmm(s.start)} – ${hhmm(s.end)} · ${s.room || 'sans salle'}${bad ? `\n⚠ ${s.conflicts.join('\n⚠ ')}` : ''}`}
+                              title={`${s.kind === 'eval' ? 'Évaluation — ' : ''}${s.code} — ${s.title}\n${s.type} ${s.group} · ${s.teacher}\n${hhmm(s.start)} – ${hhmm(s.end)} · ${s.room || 'sans salle'}${bad ? `\n⚠ ${s.conflicts.join('\n⚠ ')}` : ''}`}
                               className={`session group absolute cursor-grab overflow-hidden rounded-md border-l-[3px] px-1.5 py-0.5 text-[11px] leading-tight shadow-sm ${bad ? 'border-red-600 bg-red-50 text-red-900' : st.box} ${selected?.id === s.id ? 'ring-2 ring-blue-600' : ''} ${matches(s) ? '' : 'opacity-25'}`}
                               style={{ top: ((s.start - top) / 30) * ROW + 1, height: ((s.end - s.start) / 30) * ROW - 2, left: `calc(${(l.lane / l.lanes) * 100}% + 2px)`, width: `calc(${100 / l.lanes}% - 4px)` }}>
                               <div onPointerDown={(e) => startDrag(e, s, 'top')} className="absolute inset-x-0 top-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 group-hover:bg-black/10" />
@@ -358,7 +381,7 @@ export default function AdminPlanning() {
                                 </>
                               ) : (
                                 <>
-                                  <div className="truncate font-semibold">{bad ? '⚠ ' : ''}{s.locked ? '🔒 ' : ''}{s.code} · {s.type} {s.group}</div>
+                                  <div className="truncate font-semibold">{bad ? '⚠ ' : ''}{s.locked ? '🔒 ' : ''}{s.kind === 'eval' ? 'Éval · ' : ''}{s.code} · {s.kind === 'eval' ? '' : s.type} {data.room && !s.group.startsWith(s.semester) ? `${s.semester} ` : ''}{s.group}</div>
                                   <div className="truncate opacity-80">{s.teacher}</div>
                                   <div className="truncate opacity-70">{hhmm(s.start)}–{hhmm(s.end)} · {s.room || 'sans salle'}</div>
                                 </>
@@ -372,6 +395,12 @@ export default function AdminPlanning() {
                   })}
                 </div>
               </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-[12px] text-slate-500">
+              {[['CM', 'CM'], ['TD', 'TD'], ['TP', 'TP'], ['EVAL', 'Évaluation (hors service)']].map(([k, l]) => (
+                <span key={k} className="inline-flex items-center gap-1.5"><span className={`size-2.5 rounded-sm ${TYPE_STYLE[k].dot}`} />{l}</span>
+              ))}
+              {data.evals > 0 && !data.room && <span>· {data.evals} évaluation(s) placée(s) pour {data.level}</span>}
             </div>
             {selected && <SessionPanel s={data.sessions.find((x) => x.id === selected.id) || selected} rooms={data.rooms} onClose={() => setSelected(null)}
               onUpdate={(body, label) => update(selected, body, label)} />}
@@ -422,12 +451,13 @@ export default function AdminPlanning() {
       {menu && <ContextMenu menu={menu} data={data} onClose={() => setMenu(null)}
         actions={{
           lock: (s) => update(s, { locked: !s.locked }),
+          kind: (s) => update(s, { kind: s.kind === 'eval' ? null : 'eval' }, s.kind === 'eval' ? 'En faire un cours quand même' : 'En faire une évaluation quand même'),
           room: (s, r) => update(s, { room: r }, 'Changer de salle quand même'),
           duration: (s, minutes) => update(s, { slot: slotOf(s.start, s.start + minutes) }, 'Changer la durée quand même'),
           repeat: (s, scope) => run(() => api('POST', `/api/admin/planning/sessions/${s.id}/repeat`, { scope }),
             (r) => `${r.created} séance(s) ajoutée(s)${r.skipped.length ? ` ; ${r.skipped.length} semaine(s) impossible(s) : ${r.skipped.slice(0, 3).join(' · ')}` : ''}.`).then(() => load()),
           remove: (s) => window.confirm('Supprimer cette séance ?') && run(() => api('DELETE', `/api/admin/planning/sessions/${s.id}`), 'Séance supprimée.').then(() => { setSelected(null); load(); }),
-          focus: (s) => setFilter(`t:${s.teacherId}`),
+          focus: (s) => { setFilter(`t:${s.teacherId}`); if (data.room) load(data.level, data.week, null); },
           place: (item, dayKey, start) => create(item, dayKey, slotOf(start, start + Math.min(item.minutes, Math.ceil(((item.planned - item.placed) * 60) / 30) * 30))),
         }} />}
 
@@ -450,7 +480,7 @@ function ContextMenu({ menu, data, actions, onClose }) {
     <div className="fixed z-50 w-60 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-xl backdrop-blur" style={style} onClick={(e) => e.stopPropagation()} role="menu">
       {s ? (
         <>
-          <div className="px-3 py-1 text-[12px] font-semibold text-slate-500">{s.code} {s.type} {s.group} · {hhmm(s.start)}–{hhmm(s.end)}</div>
+          <div className="px-3 py-1 text-[12px] font-semibold text-slate-500">{s.kind === 'eval' ? 'Évaluation · ' : ''}{s.code} {s.type} {s.group} · {hhmm(s.start)}–{hhmm(s.end)}</div>
           <Item onClick={() => actions.lock(s)}>{s.locked ? 'Déverrouiller' : 'Verrouiller (garder au recalcul)'}</Item>
           <Sep />
           {sub === 'room' ? (
@@ -463,8 +493,9 @@ function ContextMenu({ menu, data, actions, onClose }) {
             [60, 90, 120, 150, 180, 240].map((m) => <Item key={m} onClick={() => actions.duration(s, m)}>{m === s.end - s.start ? '✓ ' : ''}{hhmm(m).replace('h00', ' h')}</Item>)
           ) : <button type="button" className="block w-full rounded-md px-3 py-1.5 text-left text-[13px] hover:bg-slate-100" onClick={() => setSub('dur')}>Durée ›</button>}
           <Sep />
-          <Item onClick={() => actions.repeat(s, 'following')}>Reproduire sur les semaines suivantes</Item>
-          <Item onClick={() => actions.repeat(s, 'all')}>Reproduire sur toutes les semaines</Item>
+          <Item onClick={() => actions.kind(s)}>{s.kind === 'eval' ? 'En faire une séance de cours' : 'En faire une séance d’évaluation'}</Item>
+          <Item disabled={s.kind === 'eval'} onClick={() => actions.repeat(s, 'following')}>Reproduire sur les semaines suivantes</Item>
+          <Item disabled={s.kind === 'eval'} onClick={() => actions.repeat(s, 'all')}>Reproduire sur toutes les semaines</Item>
           <Item onClick={() => actions.focus(s)}>Afficher l’emploi du temps de {s.teacher}</Item>
           <Item onClick={() => window.open(`/admin/fiche/${s.teacherId}`, '_self')}>Ouvrir la fiche de vœux de l’enseignant</Item>
           <Sep />

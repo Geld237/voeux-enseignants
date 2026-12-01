@@ -454,7 +454,7 @@ function Proposals({ run, onDone, onClose }) {
         <p className="rounded-xl bg-slate-50 p-3 text-sm text-slate-600">Aucune proposition : tous les groupes demandés sont déjà affectés, ou aucune fiche reçue ne porte sur des groupes libres.</p>
       ) : (
         <>
-          {conflicts > 0 && <p className="text-sm text-amber-800">{conflicts} groupe(s) demandé(s) par plusieurs enseignants : le mieux classé est proposé (rang du vœu dans sa fiche, disponibilités, heures déjà affectées) ; vérifiez puis cochez.</p>}
+          {conflicts > 0 && <p className="text-sm text-amber-800">{conflicts} groupe(s) demandé(s) par plusieurs enseignants : le mieux classé est proposé (priorité fixée par l’équipe dans Suivi des réponses, puis disponibilités et heures déjà affectées) ; vérifiez puis cochez.</p>}
           <div className="max-h-[28rem] overflow-y-auto rounded-xl ring-1 ring-slate-200">
             <table className="w-full text-sm">
               <thead className="sticky top-0 bg-slate-50 text-left text-xs text-slate-500 uppercase">

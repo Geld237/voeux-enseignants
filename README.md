@@ -239,5 +239,20 @@ Les enseignants remplissent leur fiche sur la même adresse. Plus besoin d'ordin
 - **Enseignements incomplets** : bouton « Suggestions » (meilleurs créneaux libres de la semaine affichée).
 - **Décompte des heures** par enseignant, à jour à chaque modification ; filtre par enseignant ou par groupe ;
   agenda .ics de l'enseignant (Outlook, Google Agenda) ; impression de la semaine.
-- **Répartition** : en cas de concurrence, le candidat proposé est le mieux classé (rang du vœu dans sa fiche,
-  disponibilités, heures déjà affectées). Les enseignants classent leurs vœux dans leur fiche (flèches ↑ ↓).
+- **Répartition** : en cas de concurrence, le candidat proposé est le mieux classé : d'abord la **priorité fixée par
+  l'équipe** (Suivi des réponses, colonne « Priorité », 1 = servi en premier), puis les disponibilités et les heures déjà affectées.
+
+## Nouveautés de la version 1.6
+
+- **Priorité des enseignants** : c'est l'équipe qui la fixe (Suivi des réponses, de 1 à 5, vide = normale), pas l'enseignant.
+- **E-mails depuis l'espace en ligne** avec [Brevo](https://www.brevo.com) (service français, gratuit jusqu'à 300 e-mails
+  par jour). À faire une fois : créer un compte Brevo, valider l'adresse d'expéditeur (« Expéditeurs, domaines »),
+  créer une clé API (« SMTP et API » → « Clés API »), puis la coller dans Réglages → E-mail et cliquer sur « Tester ».
+  La clé n'est jamais affichée ni exportée. Le logiciel de bureau peut aussi utiliser un serveur SMTP.
+- **Vue « salle »** : dans l'emploi du temps, menu « Afficher » → « Salle : … » montre l'occupation de la salle sur la
+  semaine, tous niveaux confondus, avec les créneaux réservés du planning des salles (hachures) et le taux d'occupation.
+- **Séances d'évaluation placées automatiquement** à la génération : contrôle commun (une séance pour la promotion, sur
+  le CM), soutenances / oraux (une par groupe). Durée de la fiche (2 h par défaut), semaines de la fiche, sinon semaines
+  « Évaluations » du calendrier, sinon les deux dernières semaines de cours. Elles apparaissent en violet, ne comptent
+  pas dans les heures du service ni dans la norme « une séance par semaine », et sont marquées « Évaluation » dans la
+  colonne « Nature » de l'export Hyperplanning. Clic droit sur une séance : « En faire une séance d'évaluation / de cours ».

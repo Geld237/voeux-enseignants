@@ -5,6 +5,7 @@ import { db } from '../../db/connection.js';
 import * as P from '../../lib/planner.js';
 import { getSetting, setSetting } from '../../lib/settings.js';
 import { campaignOf, parse } from './common.js';
+import { slotKey } from '../../../shared/schemas.js';
 
 const router = Router();
 
@@ -14,29 +15,43 @@ router.get('/planning', (req, res) => {
   const c = campaignOf();
   const ctx = P.loadContext(c.id);
   const level = ctx.levels.find((l) => l.level === req.query.level) || ctx.levels[0];
-  const weeks = P.levelWeeks(ctx.cfg, level);
+  // Vue « salle » : toutes les séances d'une salle, tous niveaux confondus, + son planning d'occupation.
+  const roomName = typeof req.query.room === 'string' && req.query.room ? req.query.room : null;
+  const room = roomName ? ctx.rooms.find((r) => r.name === roomName) : null;
+  if (roomName && !room) return res.status(404).json({ error: 'not_found', message: `Salle « ${roomName} » introuvable.` });
+  const weeks = room ? ctx.cfg.weeks.filter((w) => w.kind === 'teaching' || w.kind === 'exam') : P.levelViewWeeks(ctx.cfg, level);
   const levelIds = new Set(ctx.assignments.filter((a) => ctx.courses.get(a.courseId)?.semester === level.key).map((a) => a.id));
   const byId = new Map(ctx.assignments.map((a) => [a.id, a]));
-  const all = db.prepare('SELECT * FROM placements WHERE campaign_id = ? ORDER BY week, day, slot').all(c.id).filter((p) => levelIds.has(p.assignment_id));
+  const all = db.prepare('SELECT * FROM placements WHERE campaign_id = ? ORDER BY week, day, slot').all(c.id)
+    .filter((p) => (room ? p.room === room.name && byId.has(p.assignment_id) : levelIds.has(p.assignment_id)));
   const perWeek = Object.fromEntries(weeks.map((w) => [w.week, 0]));
   for (const p of all) perWeek[p.week] = (perWeek[p.week] || 0) + 1;
   const week = Number(req.query.week) || weeks.find((w) => perWeek[w.week])?.week || weeks[0]?.week || null;
   const ofWeek = all.filter((p) => p.week === week);
   const conflicts = P.conflictsMany(ctx, ofWeek);
   const sessions = ofWeek.map((p) => ({
-    id: p.id, week: p.week, day: p.day, slot: p.slot, room: p.room, locked: Boolean(p.locked), ...P.describe(ctx, byId.get(p.assignment_id)),
+    id: p.id, week: p.week, day: p.day, slot: p.slot, room: p.room, locked: Boolean(p.locked), kind: p.kind || null, ...P.describe(ctx, byId.get(p.assignment_id)),
     conflicts: conflicts.get(p.id) || [],
   }));
   // Séances rangées sur une semaine qui n'est plus une semaine de cours du niveau (calendrier modifié)
   const weekSet = new Set(weeks.map((w) => w.week));
   const outside = all.filter((p) => !weekSet.has(p.week)).length;
+  const courseHours = (list) => Math.round(list.filter((p) => p.kind !== 'eval').reduce((h, p) => h + P.slotHours(p.slot), 0) * 100) / 100;
+  const roomView = room && {
+    name: room.name, capacity: room.capacity || null,
+    // créneaux réservés à l'année dans le planning des salles (récurrents chaque semaine)
+    busy: ctx.cfg.days.flatMap((d) => ctx.cfg.slots.filter((s) => room.busy?.[slotKey(d.key, s)]).map((s) => ({ day: d.key, slot: s }))),
+    hoursWeek: Math.round(ofWeek.reduce((h, p) => h + P.slotHours(p.slot), 0) * 100) / 100,
+    openHours: (ctx.cfg.days.length * (P.dayWindow(ctx.cfg).last - P.dayWindow(ctx.cfg).first)) / 60,
+  };
   res.json({
-    levels: ctx.levels, level: level.level, semester: level.key, start: level.start,
-    weeks: weeks.map((w) => ({ week: w.week, monday: w.monday, count: perWeek[w.week] || 0 })),
+    levels: ctx.levels, level: level.level, semester: level.key, start: level.start, room: roomView || null,
+    weeks: weeks.map((w) => ({ week: w.week, monday: w.monday, count: perWeek[w.week] || 0, exam: w.kind === 'exam' })),
     week, days: ctx.cfg.days, slots: ctx.cfg.slots, rooms: ctx.rooms.map((r) => r.name),
     grid: { ...P.dayWindow(ctx.cfg), step: P.STEP },
     tally: P.tally(ctx, level.level),
-    sessions, total: all.length, hoursPlaced: Math.round(all.reduce((h, p) => h + P.slotHours(p.slot), 0) * 100) / 100, outside, missing: P.coverage(ctx, level.level),
+    sessions, total: all.length, hoursPlaced: courseHours(all), outside, missing: P.coverage(ctx, level.level),
+    evals: all.filter((p) => p.kind === 'eval').length,
     assignments: ctx.assignments.filter((a) => levelIds.has(a.id)).length,
   });
 });
@@ -48,7 +63,7 @@ router.post('/planning/generate', (req, res) => {
     if (level !== 'all') return res.json(P.generate(c.id, level));
     // Tous les niveaux d'un coup : chacun tient compte de ce qui est déjà placé pour les autres
     // (enseignants communs, salles). Les niveaux sont vidés d'abord pour repartir à égalité.
-    const out = { placed: 0, placedHours: 0, unplaced: [], warnings: [], byLevel: {} };
+    const out = { placed: 0, placedHours: 0, unplaced: [], warnings: [], byLevel: {}, evals: 0 };
     const ctx = P.loadContext(c.id);
     db.prepare('DELETE FROM placements WHERE campaign_id = ? AND locked = 0').run(c.id);
     for (const l of ctx.levels) {
@@ -57,6 +72,7 @@ router.post('/planning/generate', (req, res) => {
       out.unplaced.push(...r.unplaced);
       out.warnings.push(...r.warnings);
       out.placedHours += r.placedHours;
+      out.evals += r.evals || 0;
       out.byLevel[l.level] = { placed: r.placed, unplaced: r.unplaced.length };
     }
     res.json(out);
@@ -66,11 +82,12 @@ router.post('/planning/generate', (req, res) => {
 });
 
 /** Vérifie semaine, jour, créneau et salle d'une séance saisie à la main. Renvoie un message d'erreur ou null. */
-function checkSlot(ctx, a, { week, day, slot, room }) {
+function checkSlot(ctx, a, { week, day, slot, room }, kind = null) {
   const course = ctx.courses.get(a.courseId);
   const level = ctx.levels.find((l) => l.key === course?.semester);
   if (!level) return 'Cette ressource n’appartient pas à un semestre actif.';
-  if (!Number.isInteger(week) || !P.levelWeeks(ctx.cfg, level).some((w) => w.week === week)) return `La semaine doit être une semaine de cours de ${level.level}.`;
+  const allowed = kind === 'eval' ? P.levelViewWeeks(ctx.cfg, level) : P.levelWeeks(ctx.cfg, level);
+  if (!Number.isInteger(week) || !allowed.some((w) => w.week === week)) return kind === 'eval' ? `La semaine doit être une semaine de cours ou d’évaluations de ${level.level}.` : `La semaine doit être une semaine de cours de ${level.level}.`;
   if (!ctx.cfg.days.some((d) => d.key === day)) return 'Jour invalide.';
   const m = /^(\d{2}):(\d{2})-(\d{2}):(\d{2})$/.exec(String(slot || ''));
   if (!m) return 'Horaire invalide.';
@@ -88,15 +105,16 @@ function checkSlot(ctx, a, { week, day, slot, room }) {
 router.post('/planning/sessions', (req, res) => {
   const c = campaignOf();
   const { assignmentId, week, day, room = null, force = false } = req.body || {};
+  const kind = req.body?.kind === 'eval' ? 'eval' : null;
   const slot = req.body?.slot || (Number.isInteger(req.body?.start) && Number.isInteger(req.body?.minutes) ? P.spanOf(req.body.start, req.body.minutes) : '');
   const ctx = P.loadContext(c.id);
   const a = ctx.assignments.find((x) => x.id === Number(assignmentId));
   if (!a) return res.status(404).json({ error: 'not_found', message: 'Enseignement introuvable.' });
-  const bad = checkSlot(ctx, a, { week: Number(week), day, slot, room });
+  const bad = checkSlot(ctx, a, { week: Number(week), day, slot, room }, kind);
   if (bad) return res.status(422).json({ error: 'invalid', message: bad });
-  const conflicts = P.conflictsFor(ctx, 0, a, Number(week), day, slot, room);
+  const conflicts = P.conflictsFor(ctx, 0, a, Number(week), day, slot, room, kind);
   if (conflicts.length && !force) return res.status(409).json({ error: 'conflict', conflicts });
-  db.prepare('INSERT INTO placements (campaign_id, assignment_id, week, day, slot, room, locked) VALUES (?, ?, ?, ?, ?, ?, 1)').run(c.id, a.id, Number(week), day, slot, room || null);
+  db.prepare('INSERT INTO placements (campaign_id, assignment_id, week, day, slot, room, locked, kind) VALUES (?, ?, ?, ?, ?, ?, 1, ?)').run(c.id, a.id, Number(week), day, slot, room || null, kind);
   res.json({ ok: true, conflicts });
 });
 
@@ -114,15 +132,16 @@ router.put('/planning/sessions/:id', (req, res) => {
   if (b.from && (b.from.week !== p.week || b.from.day !== p.day || b.from.slot !== p.slot)) {
     return res.status(409).json({ error: 'stale', message: 'Cette séance vient d’être déplacée par un collègue : la page a été actualisée.' });
   }
-  const moved = next.week !== p.week || next.day !== p.day || next.slot !== p.slot || next.room !== p.room;
+  const kind = b.kind === undefined ? p.kind || null : b.kind === 'eval' ? 'eval' : null;
+  const moved = next.week !== p.week || next.day !== p.day || next.slot !== p.slot || next.room !== p.room || kind !== (p.kind || null);
   if (moved) {
-    const bad = checkSlot(ctx, a, next);
+    const bad = checkSlot(ctx, a, next, kind);
     if (bad) return res.status(422).json({ error: 'invalid', message: bad });
-    const conflicts = P.conflictsFor(ctx, p.id, a, next.week, next.day, next.slot, next.room);
+    const conflicts = P.conflictsFor(ctx, p.id, a, next.week, next.day, next.slot, next.room, kind);
     if (conflicts.length && !b.force) return res.status(409).json({ error: 'conflict', conflicts });
   }
   const locked = b.locked === undefined ? (moved ? 1 : p.locked) : b.locked ? 1 : 0;
-  db.prepare('UPDATE placements SET week = ?, day = ?, slot = ?, room = ?, locked = ? WHERE id = ?').run(next.week, next.day, next.slot, next.room, locked, p.id);
+  db.prepare('UPDATE placements SET week = ?, day = ?, slot = ?, room = ?, locked = ?, kind = ? WHERE id = ?').run(next.week, next.day, next.slot, next.room, locked, kind, p.id);
   res.json({ ok: true });
 });
 
@@ -142,6 +161,7 @@ router.post('/planning/sessions/:id/repeat', (req, res) => {
   const c = campaignOf();
   const p = db.prepare('SELECT * FROM placements WHERE id = ? AND campaign_id = ?').get(Number(req.params.id), c.id);
   if (!p) return res.status(404).json({ error: 'not_found' });
+  if (p.kind === 'eval') return res.status(422).json({ error: 'invalid', message: 'Une séance d’évaluation ne se reproduit pas sur les autres semaines.' });
   const ctx = P.loadContext(c.id);
   const a = ctx.assignments.find((x) => x.id === p.assignment_id);
   const level = ctx.levels.find((l) => l.key === ctx.courses.get(a.courseId)?.semester);
@@ -152,7 +172,7 @@ router.post('/planning/sessions/:id/repeat', (req, res) => {
   let created = 0;
   const skipped = [];
   for (const w of targets) {
-    const placedH = db.prepare('SELECT slot FROM placements WHERE assignment_id = ?').all(a.id).reduce((h, x) => h + P.slotHours(x.slot), 0);
+    const placedH = db.prepare("SELECT slot FROM placements WHERE assignment_id = ? AND (kind IS NULL OR kind <> 'eval')").all(a.id).reduce((h, x) => h + P.slotHours(x.slot), 0);
     if (placedH + P.slotHours(p.slot) > a.hours + 0.25) break; // toutes les heures sont placées
     const conflicts = P.conflictsFor(ctx, 0, a, w, p.day, p.slot, p.room);
     if (conflicts.length) skipped.push(`S${w} : ${conflicts[0]}`);
@@ -189,7 +209,7 @@ router.get('/planning/teacher/:id.ics', (req, res) => {
     const [s0, s1] = p.slot.split('-').map((x) => x.replace(':', '') + '00');
     lines.push('BEGIN:VEVENT', `UID:seance-${p.id}@voeux-enseignants`, `DTSTAMP:${stamp}`,
       `DTSTART;TZID=Europe/Paris:${date}T${s0}`, `DTEND;TZID=Europe/Paris:${date}T${s1}`,
-      `SUMMARY:${esc(`${d.code} ${d.type} ${d.group}`)}`, `DESCRIPTION:${esc(d.title)}`, ...(p.room ? [`LOCATION:${esc(p.room)}`] : []), 'END:VEVENT');
+      `SUMMARY:${esc(`${p.kind === 'eval' ? 'Évaluation · ' : ''}${d.code} ${d.type} ${d.group}`)}`, `DESCRIPTION:${esc(d.title)}`, ...(p.room ? [`LOCATION:${esc(p.room)}`] : []), 'END:VEVENT');
   }
   lines.push('END:VCALENDAR');
   res.set('Content-Type', 'text/calendar; charset=utf-8');

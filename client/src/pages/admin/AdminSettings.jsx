@@ -3,7 +3,7 @@
  */
 import { useEffect, useState } from 'react';
 import { api, formatDate } from '../../api.js';
-import { Alert, Button, Card, Field, SectionHeader, inputClass } from '../../components/ui.jsx';
+import { Alert, Button, Card, Chip, Field, SectionHeader, inputClass } from '../../components/ui.jsx';
 import { Badge, Feedback, Loading, PageTitle, useAction, useLoad } from './common.jsx';
 import { Icon } from './icons.jsx';
 
@@ -21,8 +21,8 @@ export default function AdminSettings() {
       <AccessSection s={s} run={run} onSaved={saved} />
       <TransferSection s={s} run={run} />
       {s.desktop && <BackupSection s={s} run={run} onSaved={saved} />}
-      {!s.cloud && <MailSection s={s} run={run} onSaved={saved} />}
-      {!s.cloud && <OutboxSection count={s.outboxCount} />}
+      <MailSection s={s} run={run} onSaved={saved} />
+      <OutboxSection count={s.outboxCount} />
       {s.cloud && <RestoreSection run={run} />}
       {!s.accounts && !s.cloud && <PasswordSection s={s} run={run} onSaved={saved} />}
       <AboutSection s={s} />
@@ -259,40 +259,59 @@ function BackupSection({ s, run, onSaved }) {
 }
 
 function MailSection({ s, run, onSaved }) {
-  const [f, setF] = useState({ smtpHost: s.smtpHost, smtpPort: s.smtpPort, smtpUser: s.smtpUser, smtpPass: '', mailFrom: s.mailFrom });
+  const [mode, setMode] = useState(s.cloud || s.mailProvider === 'brevo' || !s.smtpHost ? 'brevo' : 'smtp');
+  const [f, setF] = useState({ smtpHost: s.smtpHost, smtpPort: s.smtpPort, smtpUser: s.smtpUser, smtpPass: '', mailFrom: s.mailFrom, brevoKey: '' });
   const [to, setTo] = useState('');
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   const save = () => {
-    const body = { ...f };
-    if (!body.smtpPass) delete body.smtpPass; // vide = inchangé
-    return run(() => api('PUT', '/api/admin/settings', body), 'Réglages e-mail enregistrés.').then((r) => { onSaved(r); setF((x) => ({ ...x, smtpPass: '' })); });
+    const body = mode === 'brevo'
+      ? { mailFrom: f.mailFrom, ...(f.brevoKey ? { brevoKey: f.brevoKey } : {}) }
+      : { smtpHost: f.smtpHost, smtpPort: f.smtpPort, smtpUser: f.smtpUser, mailFrom: f.mailFrom, brevoKey: '', ...(f.smtpPass ? { smtpPass: f.smtpPass } : {}) };
+    return run(() => api('PUT', '/api/admin/settings', body), 'Réglages e-mail enregistrés.').then((r) => { onSaved(r); setF((x) => ({ ...x, smtpPass: '', brevoKey: '' })); });
   };
+  const disable = () => run(() => api('PUT', '/api/admin/settings', { smtpHost: '', smtpPass: '', brevoKey: '' }), 'Envoi des e-mails désactivé.').then(onSaved);
   return (
     <Section title="E-mail"
-      footer="Serveur d'envoi (SMTP) fourni par votre université ou votre messagerie. Sans serveur configuré, rien ne part : utilisez « Copier le lien » dans le suivi des réponses et envoyez les liens depuis votre propre messagerie.">
+      footer={mode === 'brevo'
+        ? <>Brevo est un service d&apos;envoi français, gratuit jusqu&apos;à 300 e-mails par jour. Créez un compte sur brevo.com, validez votre adresse d&apos;expéditeur
+          (menu « Expéditeurs, domaines »), puis créez une clé API (menu « SMTP et API » → « Clés API ») et collez-la ici. Sans envoi configuré, utilisez « Copier le lien » dans le suivi des réponses.</>
+        : "Serveur d'envoi (SMTP) fourni par votre université ou votre messagerie. Sans serveur configuré, rien ne part : utilisez « Copier le lien » dans le suivi des réponses."}>
       <div className="flex items-center gap-3">
         <span className={`grid size-9 place-items-center rounded-[9px] text-white ${s.mailConfigured ? 'bg-[#34c759]' : 'bg-[#8e8e93]'}`}><Icon name="envelope" className="size-5" /></span>
-        <p className="flex-1 text-[15px]">{s.mailConfigured ? 'Envoi des e-mails activé' : 'Envoi des e-mails non configuré'}</p>
+        <p className="flex-1 text-[15px]">{s.mailConfigured ? `Envoi des e-mails activé (${s.mailProvider === 'brevo' ? 'Brevo' : 'SMTP'})` : 'Envoi des e-mails non configuré'}</p>
         <Badge tone={s.mailConfigured ? 'green' : 'slate'}>{s.mailConfigured ? 'Activé' : 'Désactivé'}</Badge>
       </div>
-      <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
-        <Field label="Serveur SMTP"><input className={inputClass(false)} value={f.smtpHost} onChange={set('smtpHost')} placeholder="smtp.univ.fr" /></Field>
-        <Field label="Port"><input inputMode="numeric" className={inputClass(false)} value={f.smtpPort} onChange={set('smtpPort')} placeholder="587" /></Field>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Identifiant"><input className={inputClass(false)} value={f.smtpUser} onChange={set('smtpUser')} autoComplete="off" /></Field>
-        <Field label="Mot de passe" hint={s.hasSmtpPass ? 'Un mot de passe est enregistré : laissez vide pour le conserver.' : undefined}>
-          <input type="password" className={inputClass(false)} value={f.smtpPass} onChange={set('smtpPass')} autoComplete="new-password" placeholder={s.hasSmtpPass ? '••••••••' : ''} />
+      {!s.cloud && (
+        <div className="flex gap-2" role="radiogroup" aria-label="Service d'envoi">
+          {[['brevo', 'Brevo (recommandé)'], ['smtp', 'Serveur SMTP']].map(([k, l]) => (
+            <Chip key={k} active={mode === k} onClick={() => setMode(k)}>{l}</Chip>
+          ))}
+        </div>
+      )}
+      {mode === 'brevo' ? (
+        <Field label="Clé API Brevo" hint={s.hasBrevoKey ? 'Une clé est enregistrée : laissez vide pour la conserver.' : 'Commence par « xkeysib- ».'}>
+          <input type="password" className={inputClass(false)} value={f.brevoKey} onChange={set('brevoKey')} autoComplete="off" placeholder={s.hasBrevoKey ? '••••••••' : 'xkeysib-…'} />
         </Field>
-      </div>
-      <Field label="Expéditeur affiché"><input className={inputClass(false)} value={f.mailFrom} onChange={set('mailFrom')} placeholder="Équipe programme GEA <gea@univ.fr>" /></Field>
+      ) : (
+        <>
+          <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
+            <Field label="Serveur SMTP"><input className={inputClass(false)} value={f.smtpHost} onChange={set('smtpHost')} placeholder="smtp.univ.fr" /></Field>
+            <Field label="Port"><input inputMode="numeric" className={inputClass(false)} value={f.smtpPort} onChange={set('smtpPort')} placeholder="587" /></Field>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Identifiant"><input className={inputClass(false)} value={f.smtpUser} onChange={set('smtpUser')} autoComplete="off" /></Field>
+            <Field label="Mot de passe" hint={s.hasSmtpPass ? 'Un mot de passe est enregistré : laissez vide pour le conserver.' : undefined}>
+              <input type="password" className={inputClass(false)} value={f.smtpPass} onChange={set('smtpPass')} autoComplete="new-password" placeholder={s.hasSmtpPass ? '••••••••' : ''} />
+            </Field>
+          </div>
+        </>
+      )}
+      <Field label="Expéditeur affiché" hint={mode === 'brevo' ? 'L’adresse doit être validée dans Brevo.' : undefined}>
+        <input className={inputClass(false)} value={f.mailFrom} onChange={set('mailFrom')} placeholder="Équipe programme GEA <gea@univ.fr>" />
+      </Field>
       <div className="flex flex-wrap gap-2">
         <Button onClick={save}>Enregistrer</Button>
-        {s.mailConfigured && (
-          <Button variant="ghost" className="text-red-600" onClick={() => run(() => api('PUT', '/api/admin/settings', { smtpHost: '', smtpPass: '' }), 'Envoi des e-mails désactivé.').then(onSaved)}>
-            Désactiver l&apos;envoi
-          </Button>
-        )}
+        {s.mailConfigured && <Button variant="ghost" className="text-red-600" onClick={disable}>Désactiver l&apos;envoi</Button>}
       </div>
       {s.mailConfigured && (
         <div className="flex flex-wrap items-end gap-2 border-t border-black/5 pt-4">

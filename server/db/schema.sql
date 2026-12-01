@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS teachers (
   contact_email  TEXT,                                -- complété par l'enseignant
   phone          TEXT,                                -- complété par l'enseignant
   created_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-  updated_at     TEXT
+  updated_at     TEXT,
+  priority       INTEGER                              -- priorité fixée par l'équipe (1 = la plus haute)
 );
 
 -- Liens uniques : seul le hash SHA-256 du token est stocké.
@@ -202,7 +203,8 @@ CREATE TABLE IF NOT EXISTS placements (
   day            TEXT NOT NULL,
   slot           TEXT NOT NULL,
   room           TEXT,
-  locked         INTEGER NOT NULL DEFAULT 0
+  locked         INTEGER NOT NULL DEFAULT 0,
+  kind           TEXT                            -- NULL = cours, 'eval' = séance d'évaluation
 );
 CREATE INDEX IF NOT EXISTS placements_campaign ON placements (campaign_id, week);
 

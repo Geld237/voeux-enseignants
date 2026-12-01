@@ -1,11 +1,11 @@
 /**
- * Envoi d'e-mails. Sans serveur SMTP configuré (onglet « Réglages » ou .env), les messages ne partent pas :
+ * Envoi d'e-mails. Sans clé Brevo ni serveur SMTP configurés (onglet « Réglages » ou .env), les messages ne partent pas :
  * ils sont stockés dans dev_outbox (boîte d'envoi), et l'équipe peut copier les liens à la main.
  * Dans les deux cas, chaque envoi est tracé dans email_log.
  */
 import nodemailer from 'nodemailer';
 import { db } from '../db/connection.js';
-import { getSetting, mailConfigured } from './settings.js';
+import { getSetting, mailConfigured, mailProvider } from './settings.js';
 
 // Transport recréé à chaque envoi : les réglages peuvent changer pendant que l'application tourne.
 function getTransport() {
@@ -17,6 +17,35 @@ function getTransport() {
     secure: port === 465,
     auth: user ? { user, pass: getSetting('smtpPass') || '' } : undefined,
   });
+}
+
+/** « Nom <adresse> » ou « adresse » → { name, email } (format attendu par Brevo). */
+export function parseSender(v) {
+  const m = String(v || '').trim().match(/^(?:"?([^"<]*?)"?\s*<)?\s*([^\s<>@]+@[^\s<>@]+\.[^\s<>@]+)\s*>?$/);
+  if (!m) return null;
+  return m[1]?.trim() ? { name: m[1].trim(), email: m[2] } : { email: m[2] };
+}
+
+/** Envoi par l'API HTTP de Brevo (fonctionne aussi dans l'espace en ligne, où SMTP est impossible). */
+async function sendBrevo({ to, subject, text, html }) {
+  const sender = parseSender(getSetting('mailFrom'));
+  if (!sender) throw new Error('Renseignez l\'expéditeur (adresse validée dans Brevo), par ex. « Département GEA <gea@exemple.fr> ».');
+  const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: { 'api-key': getSetting('brevoKey'), 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ sender, to: [{ email: to }], subject, textContent: text, ...(html ? { htmlContent: html } : {}) }),
+  });
+  if (!res.ok) {
+    let msg = `Brevo a répondu ${res.status}`;
+    try { const j = await res.json(); if (j?.message) msg += ` : ${j.message}`; } catch { /* corps vide */ }
+    if (res.status === 401) msg += ' (clé API incorrecte ?)';
+    throw new Error(msg);
+  }
+}
+
+async function deliver({ to, subject, text, html }) {
+  if (mailProvider() === 'brevo') return sendBrevo({ to, subject, text, html });
+  return getTransport().sendMail({ from: getSetting('mailFrom') || getSetting('smtpUser'), to, subject, text, html });
 }
 
 const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -32,7 +61,7 @@ export async function sendMail({ teacherId = null, kind, to, subject, text, html
       ).run(teacherId, kind, to, subject, text, html ?? null);
       console.log(`[e-mail non envoyé — boîte d'envoi] ${kind} → ${to} : ${subject}`);
     } else {
-      await getTransport().sendMail({ from: getSetting('mailFrom') || getSetting('smtpUser'), to, subject, text, html });
+      await deliver({ to, subject, text, html });
     }
     log.run(teacherId, kind, to, subject, mailConfigured() ? 'sent' : 'queued', null);
     return mailConfigured() ? 'sent' : 'queued';
@@ -84,9 +113,8 @@ L'équipe programme`;
 
 /** Envoie un message de test (onglet « Réglages »). Lève une erreur lisible en cas d'échec. */
 export async function sendTestEmail(to) {
-  if (!mailConfigured()) throw new Error('Aucun serveur SMTP renseigné.');
-  await getTransport().sendMail({
-    from: getSetting('mailFrom') || getSetting('smtpUser'),
+  if (!mailConfigured()) throw new Error('Aucun service d\'envoi renseigné (clé Brevo ou serveur SMTP).');
+  await deliver({
     to,
     subject: 'Test — Vœux et disponibilités',
     text: 'Ce message confirme que l\'envoi des e-mails fonctionne.',
