@@ -12,7 +12,7 @@ const { app, BrowserWindow, Menu, shell, dialog, ipcMain, nativeTheme } = requir
 const path = require('node:path');
 const fs = require('node:fs');
 
-const ONLINE_URL = 'https://voeux-enseignants.voeux-gea-6d9ead.workers.dev';
+const ONLINE_URL = (!app.isPackaged && process.env.VOEUX_URL) || 'https://voeux-enseignants.voeux-gea-6d9ead.workers.dev'; // VOEUX_URL : essais en développement
 const RELEASES_URL = 'https://github.com/Geld237/voeux-enseignants/releases/latest';
 let mainWindow = null;
 let updateState = { status: 'idle' };
@@ -154,9 +154,13 @@ function createWindow() {
     minHeight: 600,
     title: 'Vœux enseignants',
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#000000' : '#F2F2F7',
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    // Windows / Linux : pas de barre « Fichier, Édition… » au-dessus des onglets de l'application (ils font doublon).
-    // Les raccourcis (Ctrl+C, Ctrl+F, Ctrl+1…) restent actifs ; la touche Alt affiche la barre au besoin.
+    // Une seule ligne en haut : la barre de l'application sert de barre de titre (on la tire pour déplacer la fenêtre),
+    // avec les boutons de la fenêtre au bout (Windows : à droite ; Mac : pastilles à gauche).
+    // Pas de barre « Fichier, Édition… » non plus : les raccourcis (Ctrl+C, Ctrl+F, Ctrl+1…) restent actifs.
+    titleBarStyle: 'hidden',
+    ...(process.platform === 'darwin'
+      ? { trafficLightPosition: { x: 16, y: 20 } }
+      : { titleBarOverlay: { color: '#f2f2f7', symbolColor: '#3a3a3c', height: 56 } }),
     autoHideMenuBar: true,
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     show: false,
@@ -385,6 +389,11 @@ function installUpdate() {
 
 ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, update: updateState, online: true }));
 ipcMain.handle('app:old-data', () => offerOldDataExport(true));
+// Couleur derrière les boutons de la fenêtre (Windows / Linux) : celle du haut de la page affichée.
+ipcMain.handle('titlebar:color', (_e, color) => {
+  if (process.platform === 'darwin' || typeof color !== 'string' || !/^#[0-9a-f]{6}$/i.test(color)) return;
+  try { mainWindow?.setTitleBarOverlay({ color }); } catch { /* fenêtre sans barre personnalisée */ }
+});
 ipcMain.handle('update:install', () => installUpdate());
 ipcMain.handle('update:check', () => checkUpdates(true));
 ipcMain.handle('update:download-page', () => shell.openExternal(RELEASES_URL));

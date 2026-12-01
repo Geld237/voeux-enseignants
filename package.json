@@ -1,6 +1,6 @@
 {
   "name": "voeux-enseignants",
-  "version": "1.9.1",
+  "version": "1.9.2",
   "description": "Vœux et disponibilités des enseignants — collecte, répartition et préparation des emplois du temps (export Hyperplanning)",
   "private": true,
   "type": "module",

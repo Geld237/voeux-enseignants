@@ -2,6 +2,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('desktop', {
+  /** Système (win32, darwin, linux) : la page laisse la place aux boutons de la fenêtre. */
+  platform: process.platform,
   info: () => ipcRenderer.invoke('app:info'),
   onUpdate: (cb) => {
     const listener = (_e, state) => cb(state);
@@ -13,6 +15,7 @@ contextBridge.exposeInMainWorld('desktop', {
   openDownloadPage: () => ipcRenderer.invoke('update:download-page'),
   /** Données saisies dans une ancienne version, sur cet ordinateur : export pour les importer en ligne. */
   oldData: () => ipcRenderer.invoke('app:old-data'),
+  setTitleBarColor: (color) => ipcRenderer.invoke('titlebar:color', color),
   relaunch: () => ipcRenderer.invoke('app:relaunch'),
   /** Menus du logiciel : aller à un écran, rechercher. */
   onNavigate: (cb) => {

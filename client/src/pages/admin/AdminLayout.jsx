@@ -91,6 +91,12 @@ export default function AdminLayout() {
     window.scrollTo(0, 0);
   }, [location.pathname]);
 
+  // Logiciel de bureau : fond des boutons de la fenêtre = blanc de la barre (connecté) ou gris de la page (connexion).
+  useEffect(() => {
+    window.desktop?.setTitleBarColor?.(auth?.admin ? '#ffffff' : '#f2f2f7');
+    return () => window.desktop?.setTitleBarColor?.('#f2f2f7');
+  }, [auth?.admin]);
+
   if (!auth) return <CenteredPage><div className="flex justify-center"><Spinner /></div></CenteredPage>;
   if (!auth.admin) return <AdminLogin auth={auth} onLogged={loadAuth} />;
 
@@ -102,7 +108,7 @@ export default function AdminLayout() {
   return (
     <div className="min-h-dvh">
       {/* Barre du haut : application, onglets, compte (ordinateur) */}
-      <header className="sticky top-0 z-30 hidden border-b border-slate-200 bg-white/90 backdrop-blur md:block">
+      <header className="app-bar sticky top-0 z-30 hidden border-b border-slate-200 bg-white md:block">
         <div className="mx-auto flex h-14 max-w-[1680px] items-center gap-5 px-5">
           <Link to="/admin" onClick={guard} className="flex shrink-0 items-center gap-2.5">
             <img src="/icon-64.png" alt="" className="size-8 rounded-[8px]" />
@@ -129,7 +135,7 @@ export default function AdminLayout() {
         </div>
       </header>
       {/* Barre du haut (téléphone) */}
-      <header className="ios-bar hairline-b sticky top-0 z-20 md:hidden">
+      <header className="app-bar ios-bar hairline-b sticky top-0 z-20 md:hidden">
         <div className="flex items-center justify-between gap-3 px-4 py-2.5">
           <p className="truncate text-[15px] font-semibold">{campaign?.label || 'Équipe programme'}</p>
           <button type="button" onClick={() => window.confirm('Se déconnecter ?') && logout()} className="min-h-11 shrink-0 px-2 text-[15px] text-blue-900">Déconnexion</button>

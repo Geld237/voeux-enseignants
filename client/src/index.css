@@ -137,3 +137,18 @@
   .print-area { position: absolute; inset: 0; box-shadow: none; }
   .session { box-shadow: none !important; }
 }
+
+/* ---------- Logiciel de bureau : une seule ligne en haut ----------
+   La barre de l'application (.app-bar) sert de barre de titre : on la tire pour déplacer la fenêtre.
+   Les boutons de la fenêtre sont dessinés par le système : à droite sous Windows, à gauche sur Mac. */
+.desktop-app .app-bar { -webkit-app-region: drag; user-select: none; }
+.desktop-app a, .desktop-app button, .desktop-app input, .desktop-app select, .desktop-app textarea,
+.desktop-app label, .desktop-app summary, .desktop-app [role='menu'] { -webkit-app-region: no-drag; }
+.os-win32 .app-bar > div, .os-linux .app-bar > div { padding-right: 150px; }
+.os-darwin .app-bar > div { padding-left: 84px; }
+/* Pages sans barre (connexion, hors connexion) : bande invisible en haut pour déplacer la fenêtre. */
+.desktop-app body::before {
+  content: ''; position: fixed; top: 0; left: 0; right: 150px; height: 36px; z-index: 60; -webkit-app-region: drag;
+}
+.os-darwin body::before { right: 0; }
+@media print { .desktop-app body::before { display: none; } }
