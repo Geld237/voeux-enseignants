@@ -9,7 +9,7 @@ import { tokenTtlDays } from '../../lib/tokens.js';
 import { sendTestEmail } from '../../lib/mailer.js';
 import * as B from '../../lib/backup.js';
 import { dataVersion } from '../../lib/changes.js';
-import { appUrl, getSetting, setSetting, lanAddresses, isDesktop, mailConfigured, passwordSource, checkPassword, hashPassword, demoMode } from '../../lib/settings.js';
+import { appUrl, getSetting, setSetting, lanAddresses, isDesktop, mailConfigured, mailProvider, passwordSource, checkPassword, hashPassword, demoMode } from '../../lib/settings.js';
 import { conflict, parse, str } from './common.js';
 
 const router = Router();
@@ -33,6 +33,8 @@ function settingsView() {
     smtpUser: getSetting('smtpUser') || '',
     hasSmtpPass: Boolean(getSetting('smtpPass')),
     mailFrom: getSetting('mailFrom') || '',
+    hasBrevoKey: Boolean(getSetting('brevoKey')),
+    mailProvider: mailProvider(),
     mailConfigured: mailConfigured(),
     demo: demoMode(),
     passwordSource: passwordSource(),
@@ -53,13 +55,14 @@ const settingsSchema = z.object({
   smtpUser: str(200).optional(),
   smtpPass: z.string().max(200).optional(), // absent = inchangé, '' = effacé
   mailFrom: str(200).optional(),
+  brevoKey: z.string().trim().max(300).optional(), // absent = inchangée, '' = effacée
   tokenTtlDays: z.string().regex(/^\d{1,3}$/, 'Nombre de jours invalide').refine((v) => Number(v) >= 1 && Number(v) <= 365, 'Entre 1 et 365 jours').optional(),
 });
 
 router.put('/settings', (req, res) => {
   const d = parse(settingsSchema, req.body, res);
   if (!d) return;
-  if (d.smtpHost && passwordSource() === 'demo') {
+  if ((d.smtpHost || d.brevoKey) && passwordSource() === 'demo') {
     // Sinon le mode démo s'arrête et le mot de passe « demo » cesse de fonctionner : plus personne ne pourrait se connecter.
     return conflict(res, 'Choisissez d\u2019abord un vrai mot de passe (section « Mot de passe » ci-dessous), puis configurez l\u2019e-mail.');
   }

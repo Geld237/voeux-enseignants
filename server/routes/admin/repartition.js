@@ -221,11 +221,14 @@ function proposals(c) {
     } catch { /* fiche illisible */ }
   }
   const assigned = new Map(db.prepare('SELECT teacher_id, SUM(hours) AS h FROM assignments WHERE campaign_id = ? GROUP BY teacher_id').all(c.id).map((r) => [r.teacher_id, r.h || 0]));
+  // Priorité fixée par l'équipe (Suivi des réponses) ; vide = 3 (normale).
+  const prio = new Map(db.prepare('SELECT id, priority FROM teachers').all().map((t) => [t.id, t.priority]));
   const rankOf = (w) => {
     const slots = avail.get(w.teacherId) ?? 0;
     const h = assigned.get(w.teacherId) ?? 0;
-    const score = -3 * (w.priority || 9) + slots / 8 - h / 60;
-    return { score, why: `vœu n°${w.priority || '?'} · ${slots} créneau(x) disponible(s) · ${Math.round(h)} h déjà affectées` };
+    const p = prio.get(w.teacherId);
+    const score = -10 * (p ?? 3) + slots / 8 - h / 60;
+    return { score, why: `${p ? `priorité ${p}` : 'priorité normale'} · ${slots} créneau(x) disponible(s) · ${Math.round(h)} h déjà affectées` };
   };
   const items = [];
   for (const course of rows) {

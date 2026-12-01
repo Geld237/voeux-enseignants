@@ -14,7 +14,7 @@ const router = Router();
 export function teacherRows(c) {
   const rows = db
     .prepare(
-      `SELECT t.id, t.last_name AS lastName, t.first_name AS firstName, t.email, t.contact_email AS contactEmail, t.phone,
+      `SELECT t.id, t.last_name AS lastName, t.first_name AS firstName, t.email, t.contact_email AS contactEmail, t.phone, t.priority,
               COALESCE(r.state, 'not_started') AS state, r.submitted_at AS submittedAt, r.updated_at AS updatedAt, r.data,
               (SELECT MAX(sent_at) FROM email_log e WHERE e.teacher_id = t.id AND e.kind = 'invitation' AND e.status IN ('sent', 'queued')) AS invitedAt
          FROM teachers t LEFT JOIN responses r ON r.teacher_id = t.id AND r.campaign_id = ?
@@ -111,6 +111,14 @@ router.post('/invite', async (req, res) => {
 });
 
 /** Liens de plusieurs enseignants d'un coup (« Nom Prénom : lien »), à coller dans un e-mail ou un tableau. */
+/** Priorité de l'enseignant fixée par l'équipe (1 = la plus haute ; vide = normale) : départage les vœux concurrents. */
+router.put('/teachers/:id/priority', (req, res) => {
+  const p = req.body?.priority;
+  if (p !== null && !(Number.isInteger(p) && p >= 1 && p <= 5)) return res.status(422).json({ error: 'invalid', message: 'Priorité de 1 à 5, ou vide.' });
+  db.prepare('UPDATE teachers SET priority = ?, updated_at = ? WHERE id = ?').run(p, nowIso(), Number(req.params.id));
+  res.json({ teachers: teacherRows(campaignOf()) });
+});
+
 router.post('/teachers/links', (req, res) => {
   const c = campaignOf();
   const rows = teacherRows(c).filter((t) => (req.body?.mode === 'all' ? true : t.state !== 'submitted'));

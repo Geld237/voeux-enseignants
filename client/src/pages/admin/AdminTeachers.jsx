@@ -37,6 +37,15 @@ export default function AdminTeachers() {
     (t) => (filter === 'all' || t.state === filter) && (!q || `${t.lastName} ${t.firstName} ${t.email}`.toLowerCase().includes(q))
   );
   const update = (r) => r?.teachers && setData((d) => ({ ...d, teachers: r.teachers }));
+  const setPriority = (t, v) => run(() => api('PUT', `/api/admin/teachers/${t.id}/priority`, { priority: v === '' ? null : Number(v) }).then((r) => { update(r); return null; }));
+  const prioritySelect = (t) => (
+    <select aria-label={`Priorité de ${t.firstName} ${t.lastName}`} title="Priorité fixée par l'équipe (1 = servi en premier dans les propositions)"
+      className="h-8 rounded-lg border border-black/10 bg-white px-1.5 text-[13px]" value={t.priority ?? ''} disabled={action.busy}
+      onChange={(e) => setPriority(t, e.target.value)}>
+      <option value="">—</option>
+      {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}
+    </select>
+  );
 
   const invite = (body, label) =>
     run(() => api('POST', '/api/admin/invite', body), (r) =>
@@ -93,7 +102,8 @@ export default function AdminTeachers() {
       {settings && !settings.mailConfigured && !settings.demo && (
         <Alert tone="info" title={settings.cloud ? 'Envoyer les liens aux enseignants' : 'L\'envoi des e-mails n\'est pas configuré'}>
           {settings.cloud
-            ? <>Chaque enseignant a son lien personnel. Copiez-les (un par un avec <strong>Copier le lien</strong>, ou tous d&apos;un coup ci-dessous) et envoyez-les depuis votre messagerie.</>
+            ? <>Chaque enseignant a son lien personnel. Copiez-les (un par un avec <strong>Copier le lien</strong>, ou tous d&apos;un coup ci-dessous) et envoyez-les depuis votre messagerie,
+              ou activez l&apos;envoi automatique (Brevo, gratuit) dans <Link to="../reglages" className="font-semibold text-blue-900">Réglages</Link>.</>
             : <>Les invitations ne partent pas. Utilisez <strong>Copier le lien</strong> pour chaque enseignant et envoyez-le depuis votre messagerie,
               ou configurez l&apos;e-mail dans <Link to="../reglages" className="font-semibold text-blue-900">Réglages</Link>.</>}
         </Alert>
@@ -144,6 +154,7 @@ export default function AdminTeachers() {
                 Vœux {t.requestedEqTD ? fmtHours(t.requestedEqTD) : '—'} · Affecté <span className={sv.tone ? 'font-semibold text-red-700' : ''}>{sv.text}</span>
                 {' '}· {t.invitedAt ? `invité le ${formatDate(t.invitedAt)}` : 'jamais invité'}
               </p>
+              <label className="flex items-center gap-2 text-[13px] text-slate-600">Priorité (équipe) {prioritySelect(t)}</label>
               <div className="flex flex-wrap gap-2">
                 <Link to={`/admin/fiche/${t.id}`} className="inline-flex h-10 items-center rounded-full bg-blue-900/10 px-3.5 text-[14px] font-semibold text-blue-900">
                   {t.state === 'not_started' ? 'Saisir la fiche' : 'Voir la fiche'}
@@ -166,6 +177,7 @@ export default function AdminTeachers() {
               <th className="px-4 py-3 font-medium">Enseignant</th>
               <th className="px-3 py-3 font-medium">Fiche</th>
               <th className="px-3 py-3 font-medium">Statut</th>
+              <th className="px-3 py-3 font-medium" title="Fixée par l'équipe : 1 = servi en premier">Priorité</th>
               <th className="px-3 py-3 text-right font-medium">Vœux</th>
               <th className="px-3 py-3 text-right font-medium">Affecté / service</th>
               <th className="px-3 py-3 font-medium">Invité le</th>
@@ -173,7 +185,7 @@ export default function AdminTeachers() {
             </tr>
           </thead>
           <tbody className="divide-y divide-black/5">
-            {shown.length === 0 && <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-500">Aucun enseignant.</td></tr>}
+            {shown.length === 0 && <tr><td colSpan={8} className="px-4 py-6 text-center text-slate-500">Aucun enseignant.</td></tr>}
             {shown.map((t) => {
               const [label, tone] = STATE[t.state];
               const sv = service(t);
@@ -188,6 +200,7 @@ export default function AdminTeachers() {
                     {t.submittedAt && <p className="text-xs text-slate-500">{formatDate(t.submittedAt)}</p>}
                   </td>
                   <td className="px-3 py-2.5 text-xs text-slate-600">{statusLabel[t.teacherStatus] || '—'}</td>
+                  <td className="px-3 py-2.5">{prioritySelect(t)}</td>
                   <td className="px-3 py-2.5 text-right tabular-nums">{t.requestedEqTD ? fmtHours(t.requestedEqTD) : '—'}</td>
                   <td className="px-3 py-2.5 text-right tabular-nums" title={sv.title}>
                     {sv.tone ? <Badge tone="red">{sv.text}</Badge> : sv.text}

@@ -180,3 +180,63 @@ test('grille de 30 min : une séance par semaine, pause des étudiants, suggesti
     assert.ok(mv.body.conflicts.some((c) => /semaine/.test(c)), JSON.stringify(mv.body));
   }
 });
+
+test('évaluations placées automatiquement, hors décompte ; vue « salle » ; priorité fixée par l’équipe', async () => {
+  const cm = db.prepare(`SELECT a.* FROM assignments a JOIN courses c ON c.id = a.course_id WHERE c.semester = 'S1' AND a.type = 'CM' LIMIT 1`).get();
+  const td = db.prepare(`SELECT a.* FROM assignments a JOIN courses c ON c.id = a.course_id WHERE c.semester = 'S1' AND a.type = 'TD' AND a.teacher_id <> ? LIMIT 1`).get(cm.teacher_id);
+  const camp = db.prepare('SELECT id FROM campaigns LIMIT 1').get().id;
+  const setWish = (tid, courseId, evaluation) => {
+    const row = db.prepare('SELECT data FROM responses WHERE teacher_id = ? AND campaign_id = ?').get(tid, camp);
+    const data = row ? JSON.parse(row.data || '{}') : {};
+    data.wishes = (data.wishes || []).filter((w) => w.courseId !== courseId);
+    data.wishes.push({ courseId, interventions: [], evaluation, rooms: [] });
+    if (row) db.prepare('UPDATE responses SET data = ? WHERE teacher_id = ? AND campaign_id = ?').run(JSON.stringify(data), tid, camp);
+    else db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, ?, 'draft', ?)").run(tid, camp, JSON.stringify(data));
+  };
+  setWish(cm.teacher_id, cm.course_id, { kind: 'common', duration: 1.5, weeks: [], note: '' });
+  setWish(td.teacher_id, td.course_id, { kind: 'oral', duration: null, weeks: [], note: '' });
+
+  const g = await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  assert.equal(g.status, 200, JSON.stringify(g.body));
+  const oralGroups = db.prepare("SELECT COUNT(*) n FROM assignments WHERE teacher_id = ? AND course_id = ? AND type <> 'CM'").get(td.teacher_id, td.course_id).n;
+  const expected = 1 + oralGroups; // contrôle commun : une fois (CM) ; oral : une par groupe
+  assert.equal(g.body.evals, expected, JSON.stringify(g.body.warnings));
+  assert.ok(!g.body.warnings.some((w) => /à placer à la main/.test(w) && /évaluation demandée/.test(w)));
+  const evals = db.prepare("SELECT * FROM placements WHERE kind = 'eval'").all();
+  assert.equal(evals.length, expected);
+  const m = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const len = (slot) => m(slot.slice(6)) - m(slot.slice(0, 5));
+  assert.equal(len(evals.find((p) => p.assignment_id === cm.id).slot), 90); // durée de la fiche
+  assert.equal(len(evals.find((p) => p.assignment_id === td.id).slot), 120); // 2 h par défaut
+  // hors décompte : les heures de cours restent égales aux heures affectées
+  const view = await api('GET', '/api/admin/planning?level=BUT1');
+  const row = view.body.tally.assignments.find((x) => x.assignmentId === cm.id);
+  assert.ok(Math.abs(row.placed - cm.hours) <= 0.25, `${row.placed} h pour ${cm.hours} h`);
+  assert.equal(view.body.evals, expected);
+  // une évaluation ne se reproduit pas
+  const rep = await api('POST', `/api/admin/planning/sessions/${evals[0].id}/repeat`, { scope: 'all' });
+  assert.equal(rep.status, 422);
+  // export : colonne « Nature »
+  const csv = await api('GET', '/api/admin/planning/hyperplanning.csv?level=BUT1&columns=code,type,nature,jour&sep=;');
+  assert.equal(csv.status, 200);
+  assert.match(csv.body, /Nature/);
+  assert.match(csv.body, /Évaluation/);
+
+  // vue « salle »
+  const withRoom = db.prepare('SELECT * FROM placements WHERE room IS NOT NULL LIMIT 1').get();
+  if (withRoom) {
+    const rv = await api('GET', `/api/admin/planning?level=BUT1&room=${encodeURIComponent(withRoom.room)}&week=${withRoom.week}`);
+    assert.equal(rv.status, 200);
+    assert.equal(rv.body.room.name, withRoom.room);
+    assert.ok(rv.body.sessions.length >= 1 && rv.body.sessions.every((s) => s.room === withRoom.room));
+    assert.ok(Array.isArray(rv.body.room.busy));
+  }
+  assert.equal((await api('GET', '/api/admin/planning?room=Inexistante')).status, 404);
+
+  // priorité fixée par l'équipe
+  const p1 = await api('PUT', `/api/admin/teachers/${td.teacher_id}/priority`, { priority: 1 });
+  assert.equal(p1.status, 200);
+  assert.equal(p1.body.teachers.find((t) => t.id === td.teacher_id).priority, 1);
+  assert.equal((await api('PUT', `/api/admin/teachers/${td.teacher_id}/priority`, { priority: 9 })).status, 422);
+  assert.equal((await api('PUT', `/api/admin/teachers/${td.teacher_id}/priority`, { priority: null })).status, 200);
+});
