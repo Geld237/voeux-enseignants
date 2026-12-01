@@ -196,9 +196,9 @@ function aboutBox() {
 
 function buildMenu(dataDir) {
   const isMac = process.platform === 'darwin';
-  // Même ordre que les onglets de l'application (Ctrl+1 … Ctrl+7)
+  // Même ordre que les onglets de l'application (Ctrl+1 … Ctrl+8)
   const tabs = [
-    ['Suivi des réponses', '/admin/enseignants'], ['Répartition', '/admin/repartition'], ['Calendrier', '/admin/calendrier'],
+    ['Suivi des réponses', '/admin/enseignants'], ['Messages', '/admin/messages'], ['Répartition', '/admin/repartition'], ['Calendrier', '/admin/calendrier'],
     ['Groupes', '/admin/groupes'], ['Salles', '/admin/salles'], ['Emploi du temps', '/admin/emploi-du-temps'], ['Réglages', '/admin/reglages'],
   ];
   const template = [

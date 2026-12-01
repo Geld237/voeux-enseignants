@@ -1,6 +1,6 @@
 {
   "name": "voeux-enseignants",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Vœux et disponibilités des enseignants — collecte, répartition et préparation des emplois du temps (export Hyperplanning)",
   "private": true,
   "type": "module",
@@ -31,7 +31,6 @@
     "electron-updater": "^6.8.11",
     "exceljs": "^4.4.0",
     "express": "^5.2.1",
-    "nodemailer": "^10.0.14",
     "zod": "^4.6.5"
   },
   "devDependencies": {

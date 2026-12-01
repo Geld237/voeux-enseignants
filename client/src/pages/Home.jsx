@@ -1,26 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { api } from '../api.js';
-import { Alert, Button, Card, CenteredPage } from '../components/ui.jsx';
+import { Alert, Card, CenteredPage } from '../components/ui.jsx';
 
 export default function Home() {
   const [demo, setDemo] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const navigate = useNavigate();
 
   useEffect(() => {
     api('GET', '/api/demo/status').then((r) => setDemo(r.demo)).catch(() => setDemo(false));
   }, []);
-
-  async function sendInvites() {
-    setBusy(true);
-    try {
-      await api('POST', '/api/demo/invite');
-      navigate('/demo/boite');
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
     <CenteredPage>
@@ -48,18 +36,18 @@ export default function Home() {
       {demo && (
         <Card className="mt-6 space-y-4 p-6">
           <Alert tone="warning" title="Mode démonstration">
-            Aucun e-mail réel n&apos;est envoyé : les messages arrivent dans une boîte de réception de démo.
+            L&apos;application n&apos;envoie jamais d&apos;e-mail : elle prépare les messages, que l&apos;équipe copie dans sa messagerie.
+            Ici, les invitations préparées pour les enseignants fictifs s&apos;affichent dans une boîte de démo.
             Mot de passe de l&apos;espace équipe programme : <strong>demo</strong>.
           </Alert>
           <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-700">
-            <li>Envoyez les invitations aux enseignants fictifs.</li>
-            <li>Ouvrez un e-mail dans la boîte de démo et cliquez sur le lien.</li>
+            <li>Ouvrez la boîte de démo : une invitation est préparée pour chaque enseignant fictif.</li>
+            <li>Cliquez sur le lien d&apos;un message, comme le ferait l&apos;enseignant.</li>
             <li>Remplissez la fiche comme le ferait un enseignant, puis suivez-la dans l&apos;espace équipe programme.</li>
           </ol>
           <div className="flex flex-col gap-2 sm:flex-row">
-            <Button onClick={sendInvites} disabled={busy}>{busy ? 'Envoi…' : 'Envoyer les invitations'}</Button>
             <Link to="/demo/boite" className="inline-flex items-center justify-center rounded-lg px-4 py-2.5 text-sm font-medium text-blue-900 ring-1 ring-slate-300 hover:bg-slate-50">
-              Ouvrir la boîte de démo
+              Ouvrir la boîte de démo (invitations préparées)
             </Link>
           </div>
         </Card>

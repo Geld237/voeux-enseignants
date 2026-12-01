@@ -1,12 +1,13 @@
 /**
- * Onglet « Suivi des réponses » : liste des enseignants, import, invitations, export.
+ * Onglet « Suivi des réponses » : liste des enseignants, import, liens personnels, export.
+ * Les e-mails ne partent pas de l'application : « E-mail » ouvre le message préparé dans l'onglet Messages.
  */
 import { useMemo, useState } from 'react';
 import { api, formatDate } from '../../api.js';
 import { Button, Card, Chip, Field, inputClass } from '../../components/ui.jsx';
 import { Badge, Feedback, Loading, PageTitle, Stat, copyText, fmtHours, useAction, useIsPhone, useLoad } from './common.jsx';
 import { Alert } from '../../components/ui.jsx';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 
 const STATE = {
   submitted: ['Envoyée', 'green'],
@@ -17,7 +18,7 @@ const STATE = {
 export default function AdminTeachers() {
   const phone = useIsPhone();
   const [data, setData, { error }] = useLoad('/api/admin/teachers');
-  const [settings] = useLoad('/api/admin/settings');
+  const navigate = useNavigate();
   const [action, run, clear] = useAction();
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
@@ -47,15 +48,11 @@ export default function AdminTeachers() {
     </select>
   );
 
-  const invite = (body, label) =>
-    run(() => api('POST', '/api/admin/invite', body), (r) =>
-      r.sent
-        ? `${r.sent} invitation(s) envoyée(s)${label ? ` ${label}` : ''}. Les liens transmis auparavant restent valables.`
-        : settings?.demo
-          ? `${r.queued} invitation(s) déposée(s) dans la boîte de démo (mode démonstration : aucun e-mail réel).`
-          : `${r.queued} invitation(s) préparée(s) mais NON envoyée(s) : l'e-mail n'est pas configuré (voir Réglages).`
-    ).then(update);
-  const canInvite = settings?.mailConfigured || settings?.demo;
+  /** Message préparé pour cet enseignant (invitation s'il n'a jamais été invité, sinon relance ou accusé de réception). */
+  const mailTo = (t) => {
+    const kind = t.state === 'submitted' ? 'recu' : t.invitedAt ? 'relance' : 'invitation';
+    navigate(`../messages?kind=${kind}&ids=${t.id}`);
+  };
   /** Copie « Nom Prénom <e-mail> : lien », une ligne par enseignant, à coller dans un e-mail ou un tableau. */
   const copyLinks = (mode) => run(async () => {
     const r = await api('POST', '/api/admin/teachers/links', { mode });
@@ -89,7 +86,7 @@ export default function AdminTeachers() {
             <a href="/api/admin/export.json" className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Export JSON</a>
           </>
         }>
-        Importez la liste des enseignants, envoyez les liens personnels et suivez qui a répondu. L&apos;export CSV (point-virgule, UTF-8) s&apos;ouvre dans Excel et sert à préparer l&apos;import Hyperplanning.
+        Importez la liste des enseignants, transmettez-leur leur lien personnel (onglet Messages : e-mails prêts à copier) et suivez qui a répondu. L&apos;export CSV (point-virgule, UTF-8) s&apos;ouvre dans Excel et sert à préparer l&apos;import Hyperplanning.
       </PageTitle>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -99,15 +96,6 @@ export default function AdminTeachers() {
         <Stat label="Pas commencées" value={counts.not_started} tone={counts.not_started ? 'red' : 'slate'} />
       </div>
 
-      {settings && !settings.mailConfigured && !settings.demo && (
-        <Alert tone="info" title={settings.cloud ? 'Envoyer les liens aux enseignants' : 'L\'envoi des e-mails n\'est pas configuré'}>
-          {settings.cloud
-            ? <>Chaque enseignant a son lien personnel. Copiez-les (un par un avec <strong>Copier le lien</strong>, ou tous d&apos;un coup ci-dessous) et envoyez-les depuis votre messagerie,
-              ou activez l&apos;envoi automatique (Brevo, gratuit) dans <Link to="../reglages" className="font-semibold text-blue-900">Réglages</Link>.</>
-            : <>Les invitations ne partent pas. Utilisez <strong>Copier le lien</strong> pour chaque enseignant et envoyez-le depuis votre messagerie,
-              ou configurez l&apos;e-mail dans <Link to="../reglages" className="font-semibold text-blue-900">Réglages</Link>.</>}
-        </Alert>
-      )}
       <Feedback state={action} onClose={clear} />
       {panel === 'add' && <AddTeacher onDone={(r) => { update(r); setPanel(null); }} run={run} />}
       {panel === 'excel' && <ExcelFiches teachers={teachers} onDone={update} />}
@@ -120,18 +108,10 @@ export default function AdminTeachers() {
           ))}
           <input type="search" placeholder="Rechercher…" className={`${inputClass(false)} sm:ml-auto sm:max-w-xs`} value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
-        {!canInvite && teachers.length > 0 && <div className="flex flex-wrap gap-2">
-          <Button size="sm" disabled={action.busy} onClick={() => copyLinks('pending')}>Copier les liens des non-répondants</Button>
+        {teachers.length > 0 && <div className="flex flex-wrap gap-2">
+          <Button size="sm" onClick={() => navigate(`../messages?kind=${counts.submitted === teachers.length ? 'recu' : 'relance'}`)}>Préparer les e-mails</Button>
+          <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLinks('pending')}>Copier les liens des non-répondants</Button>
           <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLinks('all')}>Copier les liens de tous</Button>
-        </div>}
-        {canInvite && <div className="flex flex-wrap gap-2">
-          <Button size="sm" disabled={action.busy || !teachers.length} onClick={() => invite({ mode: 'pending' }, 'aux enseignants qui n’ont pas encore envoyé leur fiche')}>
-            Inviter / relancer les non-répondants
-          </Button>
-          <Button size="sm" variant="secondary" disabled={action.busy || !teachers.length}
-            onClick={() => window.confirm('Envoyer une invitation à tous les enseignants, y compris ceux qui ont déjà répondu ?') && invite({ mode: 'all' })}>
-            Inviter tout le monde
-          </Button>
         </div>}
       </Card>
 
@@ -161,7 +141,7 @@ export default function AdminTeachers() {
                 </Link>
                 <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLink(t)}>Copier le lien</Button>
                 <a href={`/api/admin/excel/fiche.xlsx?teacherId=${t.id}`} className="inline-flex h-10 items-center rounded-full bg-blue-900/10 px-3.5 text-[14px] font-semibold text-blue-900">Excel</a>
-                {canInvite && <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => invite({ ids: [t.id] }, `à ${t.firstName} ${t.lastName}`)}>{t.invitedAt ? 'Renvoyer' : 'Inviter'}</Button>}
+                <Button size="sm" variant="secondary" onClick={() => mailTo(t)}>E-mail</Button>
                 <Button size="sm" variant="danger" onClick={() => remove(t)}>Supprimer</Button>
               </div>
             </Card>
@@ -212,11 +192,7 @@ export default function AdminTeachers() {
                     </Link>
                     <a href={`/api/admin/excel/fiche.xlsx?teacherId=${t.id}`} className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8" title="Fiche Excel pré-remplie">Excel</a>
                     <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => copyLink(t)}>Copier le lien</Button>
-                    {canInvite && (
-                      <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => invite({ ids: [t.id] }, `à ${t.firstName} ${t.lastName}`)}>
-                        {t.invitedAt ? 'Renvoyer' : 'Inviter'}
-                      </Button>
-                    )}
+                    <Button size="sm" variant="ghost" onClick={() => mailTo(t)}>E-mail</Button>
                     <Button size="sm" variant="ghost" className="text-red-700" onClick={() => remove(t)}>Supprimer</Button>
                   </td>
                 </tr>

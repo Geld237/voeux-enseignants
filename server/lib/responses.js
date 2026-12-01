@@ -207,7 +207,7 @@ export function markSubmitted(teacherId, campaignId) {
 export function summarize(draft, courses, config) {
   const byId = new Map(courses.map((c) => [c.id, c]));
   const status = config.statuses.find((s) => s.value === draft.teacherStatus);
-  const lines = [`Statut : ${status?.label ?? '—'}`, '', 'Vœux (par ordre de priorité) :'];
+  const lines = [`Statut : ${status?.label ?? '—'}`, '', 'Vœux :'];
   draft.wishes.forEach((w, i) => {
     const c = byId.get(w.courseId);
     lines.push(`  ${i + 1}. ${c?.code} — ${c?.title}`);

@@ -1,10 +1,10 @@
 /**
- * Onglet « Réglages » : adresse d'accès des enseignants, e-mail, boîte d'envoi, mot de passe, version.
+ * Onglet « Réglages » : adresse d'accès des enseignants, comptes, sauvegarde, mot de passe, version.
  */
 import { useEffect, useState } from 'react';
 import { api, formatDate } from '../../api.js';
-import { Alert, Button, Card, Chip, Field, SectionHeader, inputClass } from '../../components/ui.jsx';
-import { Badge, Feedback, Loading, PageTitle, useAction, useLoad } from './common.jsx';
+import { Alert, Button, Card, Field, SectionHeader, inputClass } from '../../components/ui.jsx';
+import { Feedback, Loading, PageTitle, useAction, useLoad } from './common.jsx';
 import { Icon } from './icons.jsx';
 
 export default function AdminSettings() {
@@ -21,8 +21,6 @@ export default function AdminSettings() {
       <AccessSection s={s} run={run} onSaved={saved} />
       <TransferSection s={s} run={run} />
       {s.desktop && <BackupSection s={s} run={run} onSaved={saved} />}
-      <MailSection s={s} run={run} onSaved={saved} />
-      <OutboxSection count={s.outboxCount} />
       {s.cloud && <RestoreSection run={run} />}
       {!s.accounts && !s.cloud && <PasswordSection s={s} run={run} onSaved={saved} />}
       <AboutSection s={s} />
@@ -253,106 +251,6 @@ function BackupSection({ s, run, onSaved }) {
             ))}
           </ul>
         </details>
-      )}
-    </Section>
-  );
-}
-
-function MailSection({ s, run, onSaved }) {
-  const [mode, setMode] = useState(s.cloud || s.mailProvider === 'brevo' || !s.smtpHost ? 'brevo' : 'smtp');
-  const [f, setF] = useState({ smtpHost: s.smtpHost, smtpPort: s.smtpPort, smtpUser: s.smtpUser, smtpPass: '', mailFrom: s.mailFrom, brevoKey: '' });
-  const [to, setTo] = useState('');
-  const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
-  const save = () => {
-    const body = mode === 'brevo'
-      ? { mailFrom: f.mailFrom, ...(f.brevoKey ? { brevoKey: f.brevoKey } : {}) }
-      : { smtpHost: f.smtpHost, smtpPort: f.smtpPort, smtpUser: f.smtpUser, mailFrom: f.mailFrom, brevoKey: '', ...(f.smtpPass ? { smtpPass: f.smtpPass } : {}) };
-    return run(() => api('PUT', '/api/admin/settings', body), 'Réglages e-mail enregistrés.').then((r) => { onSaved(r); setF((x) => ({ ...x, smtpPass: '', brevoKey: '' })); });
-  };
-  const disable = () => run(() => api('PUT', '/api/admin/settings', { smtpHost: '', smtpPass: '', brevoKey: '' }), 'Envoi des e-mails désactivé.').then(onSaved);
-  return (
-    <Section title="E-mail"
-      footer={mode === 'brevo'
-        ? <>Brevo est un service d&apos;envoi français, gratuit jusqu&apos;à 300 e-mails par jour. Créez un compte sur brevo.com, validez votre adresse d&apos;expéditeur
-          (menu « Expéditeurs, domaines »), puis créez une clé API (menu « SMTP et API » → « Clés API ») et collez-la ici. Sans envoi configuré, utilisez « Copier le lien » dans le suivi des réponses.</>
-        : "Serveur d'envoi (SMTP) fourni par votre université ou votre messagerie. Sans serveur configuré, rien ne part : utilisez « Copier le lien » dans le suivi des réponses."}>
-      <div className="flex items-center gap-3">
-        <span className={`grid size-9 place-items-center rounded-[9px] text-white ${s.mailConfigured ? 'bg-[#34c759]' : 'bg-[#8e8e93]'}`}><Icon name="envelope" className="size-5" /></span>
-        <p className="flex-1 text-[15px]">{s.mailConfigured ? `Envoi des e-mails activé (${s.mailProvider === 'brevo' ? 'Brevo' : 'SMTP'})` : 'Envoi des e-mails non configuré'}</p>
-        <Badge tone={s.mailConfigured ? 'green' : 'slate'}>{s.mailConfigured ? 'Activé' : 'Désactivé'}</Badge>
-      </div>
-      {!s.cloud && (
-        <div className="flex gap-2" role="radiogroup" aria-label="Service d'envoi">
-          {[['brevo', 'Brevo (recommandé)'], ['smtp', 'Serveur SMTP']].map(([k, l]) => (
-            <Chip key={k} active={mode === k} onClick={() => setMode(k)}>{l}</Chip>
-          ))}
-        </div>
-      )}
-      {mode === 'brevo' ? (
-        <Field label="Clé API Brevo" hint={s.hasBrevoKey ? 'Une clé est enregistrée : laissez vide pour la conserver.' : 'Commence par « xkeysib- ».'}>
-          <input type="password" className={inputClass(false)} value={f.brevoKey} onChange={set('brevoKey')} autoComplete="off" placeholder={s.hasBrevoKey ? '••••••••' : 'xkeysib-…'} />
-        </Field>
-      ) : (
-        <>
-          <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
-            <Field label="Serveur SMTP"><input className={inputClass(false)} value={f.smtpHost} onChange={set('smtpHost')} placeholder="smtp.univ.fr" /></Field>
-            <Field label="Port"><input inputMode="numeric" className={inputClass(false)} value={f.smtpPort} onChange={set('smtpPort')} placeholder="587" /></Field>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Identifiant"><input className={inputClass(false)} value={f.smtpUser} onChange={set('smtpUser')} autoComplete="off" /></Field>
-            <Field label="Mot de passe" hint={s.hasSmtpPass ? 'Un mot de passe est enregistré : laissez vide pour le conserver.' : undefined}>
-              <input type="password" className={inputClass(false)} value={f.smtpPass} onChange={set('smtpPass')} autoComplete="new-password" placeholder={s.hasSmtpPass ? '••••••••' : ''} />
-            </Field>
-          </div>
-        </>
-      )}
-      <Field label="Expéditeur affiché" hint={mode === 'brevo' ? 'L’adresse doit être validée dans Brevo.' : undefined}>
-        <input className={inputClass(false)} value={f.mailFrom} onChange={set('mailFrom')} placeholder="Équipe programme GEA <gea@univ.fr>" />
-      </Field>
-      <div className="flex flex-wrap gap-2">
-        <Button onClick={save}>Enregistrer</Button>
-        {s.mailConfigured && <Button variant="ghost" className="text-red-600" onClick={disable}>Désactiver l&apos;envoi</Button>}
-      </div>
-      {s.mailConfigured && (
-        <div className="flex flex-wrap items-end gap-2 border-t border-black/5 pt-4">
-          <div className="min-w-56 flex-1">
-            <Field label="Envoyer un message de test à"><input type="email" className={inputClass(false)} value={to} onChange={(e) => setTo(e.target.value)} placeholder="vous@univ.fr" /></Field>
-          </div>
-          <Button variant="secondary" disabled={!to} onClick={() => run(() => api('POST', '/api/admin/settings/test-email', { to }), `Message de test envoyé à ${to}.`)}>Tester</Button>
-        </div>
-      )}
-    </Section>
-  );
-}
-
-function OutboxSection({ count }) {
-  const [open, setOpen] = useState(false);
-  const [emails, setEmails] = useState(null);
-  useEffect(() => {
-    if (open && !emails) api('GET', '/api/admin/outbox').then((r) => setEmails(r.emails)).catch(() => setEmails([]));
-  }, [open, emails]);
-  if (!count) return null;
-  return (
-    <Section title="Boîte d'envoi" footer="Messages préparés quand l'envoi des e-mails n'était pas configuré. Ils ne sont jamais partis.">
-      <button type="button" className="flex w-full items-center justify-between text-left text-[15px]" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
-        <span>{count} message{count > 1 ? 's' : ''} non envoyé{count > 1 ? 's' : ''}</span>
-        <Icon name="chevron" className={`size-4 text-slate-400 transition-transform ${open ? 'rotate-90' : ''}`} />
-      </button>
-      {open && (
-        <ul className="divide-y divide-black/5">
-          {(emails || []).map((e) => {
-            const link = e.text.match(/https?:\/\/\S+\/acces\/\S+/)?.[0];
-            return (
-              <li key={e.id} className="flex flex-wrap items-center gap-2 py-2.5 text-[14px]">
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">{e.recipient}</span>
-                  <span className="block truncate text-[13px] text-slate-500">{e.subject} · {formatDate(e.createdAt, true)}</span>
-                </span>
-                {link && <Button size="sm" variant="secondary" onClick={() => navigator.clipboard?.writeText(link)}>Copier le lien</Button>}
-              </li>
-            );
-          })}
-        </ul>
       )}
     </Section>
   );

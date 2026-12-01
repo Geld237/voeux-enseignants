@@ -1,7 +1,7 @@
-/** Boîte de réception du mode démo : affiche les e-mails « envoyés » par le serveur. */
+/** Boîte du mode démo : les invitations préparées pour les enseignants fictifs (l'application n'envoie aucun e-mail). */
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api, formatDate } from '../api.js';
+import { api } from '../api.js';
 import { Alert, Button, Card } from '../components/ui.jsx';
 
 const KIND_LABEL = { invitation: 'Invitation', confirmation: 'Confirmation', reminder: 'Relance', change_alert: 'Modification' };
@@ -20,8 +20,8 @@ export default function DemoOutbox() {
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
-    api('GET', '/api/demo/outbox')
-      .then((r) => setEmails(r.emails))
+    api('GET', '/api/demo/messages')
+      .then((r) => setEmails(r.messages.map((m, i) => ({ id: i + 1, kind: 'invitation', recipient: m.to.join(', '), subject: m.subject, text: m.body }))))
       .catch((e) => setError(e.status === 404 ? 'La boîte de démo n’est disponible qu’en mode démonstration.' : 'Chargement impossible.'));
   }, []);
   useEffect(load, [load]);
@@ -45,11 +45,10 @@ export default function DemoOutbox() {
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <Link to="/" className="text-sm text-slate-500 hover:text-slate-800">← Accueil</Link>
-          <h1 className="text-xl font-semibold">Boîte de réception de démo</h1>
+          <h1 className="text-xl font-semibold">Invitations préparées (démo)</h1>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" size="sm" onClick={load}>Actualiser</Button>
-          <Button size="sm" onClick={() => run('invite')} disabled={busy}>Envoyer les invitations</Button>
+          <Button variant="secondary" size="sm" onClick={load}>Préparer de nouveau</Button>
           <Button variant="danger" size="sm" onClick={() => window.confirm('Effacer toutes les données de démo (réponses, répartition, e-mails) ?') && run('reset')} disabled={busy}>
             Réinitialiser la démo
           </Button>
@@ -57,7 +56,7 @@ export default function DemoOutbox() {
       </div>
 
       {error && <Alert tone="error">{error}</Alert>}
-      {emails?.length === 0 && <Alert>Aucun e-mail pour l&apos;instant. Cliquez sur « Envoyer les invitations ».</Alert>}
+      {emails?.length === 0 && <Alert>Aucun enseignant dans la démo.</Alert>}
 
       {emails?.length > 0 && (
         <div className="grid gap-4 md:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
@@ -70,8 +69,7 @@ export default function DemoOutbox() {
                   <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">{KIND_LABEL[e.kind] || e.kind}</span>
                 </div>
                 <p className="truncate text-sm text-slate-600">{e.subject}</p>
-                <p className="text-xs text-slate-400">{formatDate(e.createdAt, true)}</p>
-              </button>
+                              </button>
             ))}
           </Card>
           {selected ? (

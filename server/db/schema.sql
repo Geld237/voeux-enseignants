@@ -120,6 +120,7 @@ CREATE TABLE IF NOT EXISTS planning_entries (
   updated_at   TEXT
 );
 
+-- Trace des liens transmis (« invité le ») : l'application n'envoie aucun e-mail, l'équipe copie les messages préparés.
 CREATE TABLE IF NOT EXISTS email_log (
   id           INTEGER PRIMARY KEY,
   teacher_id   INTEGER REFERENCES teachers(id) ON DELETE SET NULL,
@@ -129,19 +130,6 @@ CREATE TABLE IF NOT EXISTS email_log (
   status       TEXT NOT NULL CHECK (status IN ('sent','queued','failed')),
   error        TEXT,
   sent_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-);
-
--- Boîte d'envoi de démonstration : quand aucun SMTP n'est configuré, les e-mails
--- sont stockés ici et consultables dans l'application (/demo/boite).
-CREATE TABLE IF NOT EXISTS dev_outbox (
-  id          INTEGER PRIMARY KEY,
-  teacher_id  INTEGER REFERENCES teachers(id) ON DELETE SET NULL,
-  kind        TEXT NOT NULL,
-  recipient   TEXT NOT NULL,
-  subject     TEXT NOT NULL,
-  body_text   TEXT NOT NULL,
-  body_html   TEXT,
-  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 
 -- ===================== v3 : paramétrage par l'équipe programme =====================

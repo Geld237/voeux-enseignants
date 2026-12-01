@@ -7,6 +7,7 @@ import NotFound from './pages/NotFound.jsx';
 import AdminLayout from './pages/admin/AdminLayout.jsx';
 import AdminTeachers from './pages/admin/AdminTeachers.jsx';
 import AdminRepartition from './pages/admin/AdminRepartition.jsx';
+import AdminMessages from './pages/admin/AdminMessages.jsx';
 import AdminCalendar from './pages/admin/AdminCalendar.jsx';
 import AdminGroups from './pages/admin/AdminGroups.jsx';
 import AdminPlanning from './pages/admin/AdminPlanning.jsx';
@@ -26,6 +27,7 @@ export default function App() {
       <Route path="/admin" element={<AdminLayout />}>
         <Route index element={<Navigate to="enseignants" replace />} />
         <Route path="enseignants" element={<AdminTeachers />} />
+        <Route path="messages" element={<AdminMessages />} />
         <Route path="repartition" element={<AdminRepartition />} />
         <Route path="calendrier" element={<AdminCalendar />} />
         <Route path="groupes" element={<AdminGroups />} />

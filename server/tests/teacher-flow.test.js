@@ -161,9 +161,9 @@ test('parcours complet enseignant', async () => {
   assert.deepEqual(flat.map((f) => [f.type, f.sessions]), [['CM', 8], ['TD', 10], ['TD', 2]]);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM availabilities WHERE day = 'XXX'").get().n, 0);
 
-  // E-mail de confirmation dans la boîte de démo
-  const outbox = (await api('GET', '/api/demo/outbox')).body.emails;
-  assert.ok(outbox.some((e) => e.kind === 'confirmation' && e.recipient === 'claire@exemple.fr'));
+  // Aucun e-mail envoyé ; la boîte de démo montre les invitations préparées
+  const demo = (await api('GET', '/api/demo/messages')).body.messages;
+  assert.ok(demo.length >= 1 && demo.every((m) => /\/acces\//.test(m.body) && m.to.length === 1));
 
   // Modifier après soumission repasse en brouillon
   await api('PUT', '/api/teacher/draft', good, c);

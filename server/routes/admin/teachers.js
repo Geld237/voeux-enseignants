@@ -1,8 +1,7 @@
-/** Enseignants, invitations et liens personnels (onglet Suivi des réponses). */
+/** Enseignants et liens personnels (onglet Suivi des réponses). */
 import { Router } from 'express';
 import { z } from 'zod';
 import { db, nowIso } from '../../db/connection.js';
-import { inviteTeachers } from '../../lib/invitations.js';
 import { equivalentTD } from '../../../shared/schemas.js';
 import { issueToken } from '../../lib/tokens.js';
 import { campaignOf, conflict, isUnique, parse, splitRows, str } from './common.js';
@@ -101,16 +100,6 @@ router.delete('/teachers/:id', (req, res) => {
   res.json({ teachers: teacherRows(campaignOf()) });
 });
 
-router.post('/invite', async (req, res) => {
-  const c = campaignOf();
-  let ids = Array.isArray(req.body?.ids) ? req.body.ids.map(Number) : [];
-  if (req.body?.mode === 'all') ids = db.prepare('SELECT id FROM teachers').all().map((t) => t.id);
-  if (req.body?.mode === 'pending') ids = teacherRows(c).filter((t) => t.state !== 'submitted').map((t) => t.id);
-  const r = await inviteTeachers(c, ids);
-  res.json({ ...r, teachers: teacherRows(c) });
-});
-
-/** Liens de plusieurs enseignants d'un coup (« Nom Prénom : lien »), à coller dans un e-mail ou un tableau. */
 /** Priorité de l'enseignant fixée par l'équipe (1 = la plus haute ; vide = normale) : départage les vœux concurrents. */
 router.put('/teachers/:id/priority', (req, res) => {
   const p = req.body?.priority;
@@ -119,6 +108,7 @@ router.put('/teachers/:id/priority', (req, res) => {
   res.json({ teachers: teacherRows(campaignOf()) });
 });
 
+/** Liens de plusieurs enseignants d'un coup (« Nom Prénom : lien »), à coller dans un e-mail ou un tableau. */
 router.post('/teachers/links', (req, res) => {
   const c = campaignOf();
   const rows = teacherRows(c).filter((t) => (req.body?.mode === 'all' ? true : t.state !== 'submitted'));
