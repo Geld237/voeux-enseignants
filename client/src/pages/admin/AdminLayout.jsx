@@ -1,6 +1,6 @@
 /**
  * Espace « Équipe programme ».
- * Grand écran : barre latérale façon Réglages iPadOS. Téléphone : barre d'onglets en bas.
+ * Grand écran : onglets en haut, regroupés (sous-onglets sous la barre). Téléphone : barre d'onglets en bas.
  * Gère aussi la connexion, la création du mot de passe au premier lancement et
  * le bandeau de mise à jour du logiciel de bureau.
  */
@@ -10,22 +10,28 @@ import { api, errorMessage, getSeenVersion, REMOTE_CHANGE } from '../../api.js';
 import { Alert, Button, Card, CenteredPage, Field, Spinner, inputClass } from '../../components/ui.jsx';
 import { Icon } from './icons.jsx';
 
-export const TABS = [
-  { to: 'enseignants', label: 'Suivi des réponses', short: 'Suivi', icon: 'people', color: 'bg-[#007aff]' },
-  { to: 'messages', label: 'Messages', short: 'Messages', icon: 'envelope', color: 'bg-[#0a84ff]' },
-  { to: 'repartition', label: 'Répartition', short: 'Répartition', icon: 'table', color: 'bg-[#34c759]' },
-  { to: 'calendrier', label: 'Calendrier', short: 'Calendrier', icon: 'calendar', color: 'bg-[#ff3b30]' },
-  { to: 'groupes', label: 'Groupes', short: 'Groupes', icon: 'groups', color: 'bg-[#ff9500]' },
-  { to: 'salles', label: 'Salles', short: 'Salles', icon: 'door', color: 'bg-[#5856d6]' },
-  { to: 'emploi-du-temps', label: 'Emploi du temps', short: 'EDT', icon: 'clock', color: 'bg-[#ff2d55]' },
-  { to: 'reglages', label: 'Réglages', short: 'Réglages', icon: 'gear', color: 'bg-[#8e8e93]' },
+/**
+ * Onglets regroupés par étape du travail ; les écrans d'un même groupe sont des sous-onglets.
+ * Répartition et Emploi du temps restent seuls : ce sont de grands tableaux qui ont besoin de toute la largeur.
+ */
+export const GROUPS = [
+  { key: 'enseignants', label: 'Enseignants', short: 'Enseignants', icon: 'people',
+    pages: [{ to: 'enseignants', label: 'Suivi des réponses', icon: 'people' }, { to: 'messages', label: 'Messages', icon: 'envelope' }] },
+  { key: 'repartition', label: 'Répartition', short: 'Répartition', icon: 'table', pages: [{ to: 'repartition', label: 'Répartition' }] },
+  { key: 'organisation', label: 'Organisation', short: 'Organisation', icon: 'calendar',
+    pages: [{ to: 'calendrier', label: 'Calendrier', icon: 'calendar' }, { to: 'groupes', label: 'Groupes', icon: 'groups' }, { to: 'salles', label: 'Salles', icon: 'door' }] },
+  { key: 'edt', label: 'Emploi du temps', short: 'EDT', icon: 'clock', pages: [{ to: 'emploi-du-temps', label: 'Emploi du temps' }] },
+  { key: 'reglages', label: 'Réglages', short: 'Réglages', icon: 'gear', pages: [{ to: 'reglages', label: 'Réglages' }], menuOnly: true },
 ];
+const pageOf = (pathname) => pathname.replace(/^\/admin\/?/, '').split('/')[0];
+const groupOf = (pathname) => GROUPS.find((g) => g.pages.some((p) => p.to === pageOf(pathname)));
 
 export default function AdminLayout() {
   const [auth, setAuth] = useState(null);
   const [campaign, setCampaign] = useState(null);
   const [dirty, setDirty] = useState(false); // modifications non enregistrées dans l'onglet courant
   const location = useLocation();
+  const group = groupOf(location.pathname);
   useEffect(() => {
     const warn = (e) => {
       if (dirty) e.preventDefault();
@@ -106,14 +112,18 @@ export default function AdminLayout() {
             </div>
           </Link>
           <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto" aria-label="Sections">
-            {TABS.map((t, i) => (
-              <NavLink key={t.to} to={t.to} onClick={guard} title={`${t.label}${window.desktop ? ` (Ctrl+${i + 1})` : ''}`}
-                className={({ isActive }) => `flex shrink-0 items-center gap-2 rounded-md px-3 py-1.5 text-[13.5px] font-medium transition-colors ${
-                  isActive ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'}`}>
-                <Icon name={t.icon} className="size-4" />
-                <span>{t.label}</span>
-              </NavLink>
-            ))}
+            {GROUPS.filter((g) => !g.menuOnly).map((g) => {
+              const active = group?.key === g.key;
+              return (
+                <Link key={g.key} to={g.pages[0].to} onClick={guard} aria-current={active ? 'page' : undefined}
+                  title={g.pages.length > 1 ? g.pages.map((p) => p.label).join(' · ') : g.label}
+                  className={`flex shrink-0 items-center gap-2 rounded-md px-3 py-1.5 text-[13.5px] font-medium transition-colors ${
+                    active ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'}`}>
+                  <Icon name={g.icon} className="size-4" />
+                  <span>{g.label}</span>
+                </Link>
+              );
+            })}
           </nav>
           <UserMenu auth={auth} onLogout={logout} />
         </div>
@@ -129,6 +139,18 @@ export default function AdminLayout() {
       <div className="min-w-0 pb-24 md:pb-10">
         <UpdateBanner />
         <main className="mx-auto max-w-[1680px] space-y-5 px-4 pt-5 md:px-6 md:pt-6">
+          {group && group.pages.length > 1 && (
+            <nav className="mb-2 flex gap-1 overflow-x-auto border-b border-slate-200 print:hidden" aria-label={`Sous-onglets ${group.label}`}>
+              {group.pages.map((p) => (
+                <NavLink key={p.to} to={p.to} onClick={guard}
+                  className={({ isActive }) => `-mb-px flex shrink-0 items-center gap-1.5 border-b-2 px-3 pb-2 pt-1 text-[14px] font-medium transition-colors ${
+                    isActive ? 'border-blue-900 text-blue-900' : 'border-transparent text-slate-500 hover:text-slate-900'}`}>
+                  {p.icon && <Icon name={p.icon} className="size-4" />}
+                  {p.label}
+                </NavLink>
+              ))}
+            </nav>
+          )}
           {remote && (
             <Alert tone="info" title="Un collègue a modifié des données">
               Enregistrez ou abandonnez vos modifications en cours, puis actualisez pour voir les siennes.
@@ -141,12 +163,12 @@ export default function AdminLayout() {
 
       {/* Barre d'onglets iOS (téléphone) */}
       <nav className="ios-bar hairline-t fixed inset-x-0 bottom-0 z-20 flex justify-around pt-1.5 pb-[max(env(safe-area-inset-bottom),8px)] md:hidden" aria-label="Sections">
-        {TABS.map((t) => (
-          <NavLink key={t.to} to={t.to} onClick={guard}
-            className={({ isActive }) => `flex min-h-11 min-w-0 flex-1 flex-col items-center gap-0.5 text-[10px] font-medium ${isActive ? 'text-blue-900' : 'text-slate-400'}`}>
-            <Icon name={t.icon} className="size-6" />
-            <span className="truncate">{t.short}</span>
-          </NavLink>
+        {GROUPS.map((g) => (
+          <Link key={g.key} to={g.pages[0].to} onClick={guard} aria-current={group?.key === g.key ? 'page' : undefined}
+            className={`flex min-h-11 min-w-0 flex-1 flex-col items-center gap-0.5 text-[10px] font-medium ${group?.key === g.key ? 'text-blue-900' : 'text-slate-400'}`}>
+            <Icon name={g.icon} className="size-6" />
+            <span className="truncate">{g.short}</span>
+          </Link>
         ))}
       </nav>
     </div>

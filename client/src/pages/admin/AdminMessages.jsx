@@ -2,7 +2,7 @@
  * Onglet « Messages » : l'application n'envoie aucun e-mail. Elle prépare, pour chaque situation, des messages
  * complets (destinataires, objet, texte personnalisé, lien) que l'équipe copie et envoie depuis sa messagerie.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, formatDate } from '../../api.js';
 import { Alert, Button, Card, Chip, Field, Segmented, inputClass } from '../../components/ui.jsx';
 import { Badge, Feedback, Loading, PageTitle, copyText, useAction, useLoad } from './common.jsx';
@@ -32,8 +32,11 @@ export default function AdminMessages() {
   const eligible = useMemo(() => (data && k ? data.teachers.filter((t) => k.eligible.includes(t.id)) : []), [data, k]);
 
   // Destinataires proposés à chaque changement de situation (ou ceux passés dans l'adresse, depuis le Suivi des réponses).
+  // Seulement au chargement et au changement de situation : pas quand la liste est simplement rafraîchie
+  // (sinon les messages qui viennent d'être préparés disparaissaient aussitôt).
+  const ready = Boolean(data);
   useEffect(() => {
-    if (!data) return;
+    if (!ready) return;
     const fromUrl = params().get('ids');
     if (fromUrl && params().get('kind') === kind) {
       setChosen(new Set(fromUrl.split(',').map(Number)));
@@ -41,19 +44,22 @@ export default function AdminMessages() {
     } else setChosen(new Set(data.kinds[kind].suggested));
     setMessages(null);
     if (!data.kinds[kind].grouped) setGrouped(false);
-  }, [data, kind]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, kind]);
   useEffect(() => { if (data && signature === null) setSignature(data.signature); }, [data, signature]);
 
   if (!data || !chosen) return <Loading error={error} />;
 
   const ids = eligible.filter((t) => chosen.has(t.id)).map((t) => t.id);
+  const tplKey = grouped && k.grouped ? `${kind}_groupe` : kind;
   const toggle = (id) => setChosen((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const prepare = () => run(() => api('POST', '/api/admin/messages/prepare', { kind, ids, grouped: grouped && k.grouped }), null)
     .then((r) => {
       if (!r) return;
-      setMessages(r.messages.map((m, i) => ({ ...m, key: `${kind}-${i}-${Date.now()}`, body: m.body, done: false })));
-      // les dates « invité le » ont pu changer
+      setMessages(r.messages.map((m, i) => ({ ...m, key: `${kind}-${i}-${Date.now()}`, done: false })));
+      // les dates « lien transmis le » ont pu changer (rafraîchit la liste sans effacer les messages)
       api('GET', '/api/admin/messages').then(setData).catch(() => {});
+      setTimeout(() => document.getElementById('messages-prets')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
     });
   const saveSignature = () => run(() => api('PUT', '/api/admin/messages/signature', { signature }), 'Signature enregistrée : elle figurera dans les prochains messages préparés.')
     .then((r) => r && setData((d) => ({ ...d, signature: r.signature })));
@@ -125,6 +131,9 @@ export default function AdminMessages() {
           </div>
         )}
 
+        <TemplateEditor key={tplKey} tplKey={tplKey} tpl={data.templates[tplKey]} run={run}
+          step={k.grouped ? 4 : 3} onSaved={(templates) => setData((d) => ({ ...d, templates }))} />
+
         <div className="flex flex-wrap items-center gap-3 border-t border-black/5 pt-4">
           <Button disabled={!ids.length || action.busy} onClick={prepare}>
             {grouped && k.grouped ? 'Préparer le message groupé' : `Préparer ${ids.length} message${ids.length > 1 ? 's' : ''}`}
@@ -134,7 +143,7 @@ export default function AdminMessages() {
       </Card>
 
       {messages && (
-        <section className="space-y-3">
+        <section id="messages-prets" className="scroll-mt-20 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-[17px] font-semibold">{messages.length} message{messages.length > 1 ? 's' : ''} prêt{messages.length > 1 ? 's' : ''}</h2>
             <span className="text-[13px] text-slate-500">{messages.filter((m) => m.done).length} marqué(s) comme envoyé(s)</span>
@@ -152,12 +161,80 @@ export default function AdminMessages() {
       )}
 
       <Card className="space-y-3 p-4 sm:p-5">
-        <Field label="Signature des messages" hint="Ajoutée à la fin de chaque message préparé (nom de l’équipe, département, téléphone…).">
+        <Field label="Signature des messages" hint="Remplace {signature} dans les modèles (nom de l’équipe, département, téléphone…).">
           <textarea rows={3} className={`${inputClass(false)} h-auto py-2`} value={signature ?? ''} onChange={(e) => setSignature(e.target.value)} />
         </Field>
         <Button size="sm" variant="secondary" disabled={signature === data.signature} onClick={saveSignature}>Enregistrer la signature</Button>
       </Card>
     </>
+  );
+}
+
+/** Modèle de la situation : objet et texte avec {variables}, corrigé et enregistré par l'équipe. */
+function TemplateEditor({ tplKey, tpl, step, run, onSaved }) {
+  const [subject, setSubject] = useState(tpl.subject);
+  const [body, setBody] = useState(tpl.body);
+  const [open, setOpen] = useState(false);
+  const area = useRef(null);
+  const focused = useRef('body');
+  const subj = useRef(null);
+  useEffect(() => { setSubject(tpl.subject); setBody(tpl.body); }, [tpl.subject, tpl.body]);
+  const dirty = subject !== tpl.subject || body !== tpl.body;
+  const names = new Set(tpl.vars.map((v) => v.name));
+  const unknown = [...new Set([...`${subject}\n${body}`.matchAll(/\{([\p{L}_]+)\}/gu)].map((m) => m[1]).filter((n) => !names.has(n)))];
+  const insert = (name) => {
+    const el = focused.current === 'subject' ? subj.current : area.current;
+    const [value, set] = focused.current === 'subject' ? [subject, setSubject] : [body, setBody];
+    const at = el?.selectionStart ?? value.length;
+    const end = el?.selectionEnd ?? at;
+    set(`${value.slice(0, at)}{${name}}${value.slice(end)}`);
+    requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(at + name.length + 2, at + name.length + 2); });
+  };
+  const save = () => run(() => api('PUT', `/api/admin/messages/templates/${tplKey}`, { subject, body }), 'Modèle enregistré : il servira pour tous les prochains messages de cette situation.')
+    .then((r) => r && onSaved(r.templates));
+  const reset = () => window.confirm('Revenir au texte d’origine pour ce modèle ?')
+    && run(() => api('DELETE', `/api/admin/messages/templates/${tplKey}`), 'Texte d’origine rétabli.').then((r) => r && onSaved(r.templates));
+
+  return (
+    <div>
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <p className="text-[13px] font-semibold text-slate-500 uppercase">{step}. Modèle du message</p>
+        {tpl.custom ? <Badge tone="blue">Modifié par l’équipe</Badge> : <Badge>Texte d’origine</Badge>}
+        <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setOpen((o) => !o)}>{open ? 'Fermer' : 'Modifier le modèle'}</Button>
+      </div>
+      {!open ? (
+        <div className="rounded-lg bg-slate-50 px-3 py-2.5 text-[13px] leading-relaxed whitespace-pre-wrap text-slate-600">
+          <strong className="text-slate-800">{tpl.subject}</strong>{'\n\n'}{tpl.body}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <p className="text-[13px] text-slate-500">
+            Les mots entre accolades sont remplacés pour chaque enseignant. Cliquez sur une variable pour l’insérer à l’endroit du curseur.
+            Une ligne qui ne contient qu’une variable vide est retirée.
+          </p>
+          <div className="flex flex-wrap gap-1.5">
+            {tpl.vars.map((v) => (
+              <button key={v.name} type="button" title={v.help} onMouseDown={(e) => e.preventDefault()} onClick={() => insert(v.name)}
+                className="rounded-full bg-blue-900/8 px-2.5 py-1 font-mono text-[12px] text-blue-900 hover:bg-blue-900/15">{`{${v.name}}`}</button>
+            ))}
+          </div>
+          <Field label="Objet">
+            <input ref={subj} className={inputClass(false)} value={subject} onFocus={() => { focused.current = 'subject'; }} onChange={(e) => setSubject(e.target.value)} />
+          </Field>
+          <Field label="Texte">
+            <textarea ref={area} rows={Math.min(18, body.split('\n').length + 2)} className={`${inputClass(false)} h-auto py-2.5 leading-relaxed`}
+              value={body} onFocus={() => { focused.current = 'body'; }} onChange={(e) => setBody(e.target.value)} />
+          </Field>
+          {unknown.length > 0 && <Alert tone="warning">Variable(s) inconnue(s), laissée(s) telle(s) quelle(s) : {unknown.map((n) => `{${n}}`).join(', ')}.</Alert>}
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" disabled={!dirty || !subject.trim() || !body.trim()} onClick={save}>Enregistrer le modèle</Button>
+            {dirty && <Button size="sm" variant="ghost" onClick={() => { setSubject(tpl.subject); setBody(tpl.body); }}>Annuler les changements</Button>}
+            {tpl.custom && <Button size="sm" variant="danger" onClick={reset}>Rétablir le texte d’origine</Button>}
+          </div>
+          {dirty && <p className="text-[13px] text-amber-700">Modifications non enregistrées : les messages préparés utilisent le modèle enregistré.</p>}
+        </div>
+      )}
+    </div>
   );
 }
 

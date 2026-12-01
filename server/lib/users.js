@@ -11,7 +11,7 @@ import { hashToken } from './tokens.js';
 const normEmail = (e) => String(e || '').trim().toLowerCase();
 export const validEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normEmail(e));
 export const hasAccounts = () => Boolean(db.prepare('SELECT 1 FROM users WHERE password_hash IS NOT NULL LIMIT 1').get());
-const view = (u) => u && ({ id: u.id, email: u.email, name: u.name, active: Boolean(u.password_hash), lastLoginAt: u.last_login_at, createdAt: u.created_at });
+const view = (u) => u && ({ id: u.id, email: u.email, name: u.name, active: Boolean(u.password_hash), lastLoginAt: u.last_login_at, createdAt: u.created_at, inviteExpires: u.password_hash ? null : u.invite_expires || null });
 
 export const listUsers = () => db.prepare('SELECT * FROM users ORDER BY name, email').all().map(view);
 

@@ -151,6 +151,9 @@ function createWindow() {
     title: 'Vœux enseignants',
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#000000' : '#F2F2F7',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    // Windows / Linux : pas de barre « Fichier, Édition… » au-dessus des onglets de l'application (ils font doublon).
+    // Les raccourcis (Ctrl+C, Ctrl+F, Ctrl+1…) restent actifs ; la touche Alt affiche la barre au besoin.
+    autoHideMenuBar: true,
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     show: false,
     webPreferences: {
@@ -371,7 +374,7 @@ function installUpdate() {
   });
 }
 
-ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, update: updateState }));
+ipcMain.handle('app:info', () => ({ version: app.getVersion(), platform: process.platform, update: updateState, dataDir: app.getPath('userData') }));
 ipcMain.handle('update:install', () => installUpdate());
 ipcMain.handle('update:check', () => checkUpdates(true));
 ipcMain.handle('update:download-page', () => shell.openExternal(RELEASES_URL));

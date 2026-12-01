@@ -17,7 +17,7 @@ export default function AdminSettings() {
     <>
       <PageTitle title="Réglages" />
       <Feedback state={action} onClose={clear} />
-      <AccountsSection run={run} />
+      <AccountsSection s={s} run={run} />
       <AccessSection s={s} run={run} onSaved={saved} />
       <TransferSection s={s} run={run} />
       {s.desktop && <BackupSection s={s} run={run} onSaved={saved} />}
@@ -84,7 +84,7 @@ function AccessSection({ s, run, onSaved }) {
   );
 }
 
-function AccountsSection({ run }) {
+function AccountsSection({ s, run }) {
   const [data, setData] = useState(null);
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
@@ -99,15 +99,30 @@ function AccountsSection({ run }) {
     .then((r) => { if (r) { setData((d) => ({ ...d, users: r.users, me: r.me || d.me })); setLink(r.link || null); setEmail(''); setName(''); setPw(''); } });
   return (
     <Section title="Comptes de l’équipe programme"
-      footer={first
+      footer={s.desktop
+        ? 'Ces comptes ne concernent que le logiciel installé sur cet ordinateur. Pour travailler à plusieurs, utilisez l’espace en ligne : ses comptes (les vôtres et ceux de vos collègues) sont séparés de ceux-ci et ne sont jamais touchés par les mises à jour.'
+        : first
         ? 'Créez d’abord votre compte (adresse e-mail + mot de passe), puis invitez vos collègues : chacun aura son propre mot de passe et les mêmes droits. Le mot de passe unique actuel ne servira plus.'
         : 'Chaque membre se connecte avec son adresse e-mail et son mot de passe ; tous ont les mêmes droits. Pour inviter un collègue : saisissez son adresse, puis envoyez-lui le lien obtenu (valable 7 jours) ; il y choisira son mot de passe.'}>
       {data.users.length > 0 && (
         <ul className="divide-y divide-slate-100">
           {data.users.map((u) => (
             <li key={u.id} className="flex flex-wrap items-center gap-2 py-2 text-[15px]">
-              <span className="min-w-0 flex-1 truncate">{u.name ? `${u.name} · ` : ''}<span className="text-slate-500">{u.email}</span></span>
-              {data.me?.id === u.id ? <span className="text-[13px] text-slate-500">vous</span> : !u.active ? <span className="text-[13px] text-amber-700">invitation envoyée</span> : null}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{u.name ? `${u.name} · ` : ''}<span className="text-slate-500">{u.email}</span></span>
+                <span className={`block text-[12px] ${u.active ? 'text-emerald-700' : u.inviteExpires && u.inviteExpires > new Date().toISOString() ? 'text-amber-700' : 'text-red-700'}`}>
+                  {u.active
+                    ? `Compte actif — accès conservé${u.lastLoginAt ? ` · dernière connexion le ${formatDate(u.lastLoginAt, true)}` : ' · pas encore connecté'}`
+                    : u.inviteExpires && u.inviteExpires > new Date().toISOString()
+                      ? `Invitation en attente : le mot de passe n’a pas encore été choisi (lien valable jusqu’au ${formatDate(u.inviteExpires)})`
+                      : 'Invitation expirée : créez un nouveau lien'}
+                </span>
+              </span>
+              {data.me?.id === u.id && <span className="text-[13px] text-slate-500">vous</span>}
+              {!u.active && (
+                <Button size="sm" variant="secondary" onClick={() => run(() => api('POST', '/api/admin/users', { email: u.email, name: u.name }), 'Nouveau lien d’invitation créé : envoyez-le à votre collègue.')
+                  .then((r) => { if (r) { setData((d) => ({ ...d, users: r.users })); setLink(r.link || null); } })}>Nouveau lien</Button>
+              )}
               {data.me?.id !== u.id && (
                 <Button size="sm" variant="ghost" onClick={() => window.confirm(`Supprimer le compte de ${u.name || u.email} ?`) &&
                   run(() => api('DELETE', `/api/admin/users/${u.id}`), 'Compte supprimé.').then((r) => r && setData((d) => ({ ...d, users: r.users })))}>Supprimer</Button>
@@ -116,6 +131,7 @@ function AccountsSection({ run }) {
           ))}
         </ul>
       )}
+      {!(s.desktop && !first) && <>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label={first ? 'Votre adresse e-mail' : 'Adresse e-mail du collègue'}>
           <input type="email" className={inputClass(false)} value={email} onChange={(e) => setEmail(e.target.value)} autoComplete={first ? 'username' : 'off'} />
@@ -130,6 +146,7 @@ function AccountsSection({ run }) {
         )}
       </div>
       <Button disabled={!email || (first && !pw)} onClick={add}>{first ? 'Créer mon compte' : 'Inviter'}</Button>
+      </>}
       {link && (
         <div className="rounded-xl bg-emerald-50 p-3 text-sm">
           <p className="font-medium text-emerald-900">Lien d’invitation à envoyer (valable 7 jours) :</p>
@@ -285,7 +302,7 @@ function AboutSection({ s }) {
   }, []);
   return (
     <Section title="À propos"
-      footer={desktop ? 'Les mises à jour se téléchargent automatiquement et s’installent au redémarrage. Vos données et une sauvegarde par lancement sont conservées dans le dossier utilisateur (menu Fichier).' : undefined}>
+      footer={desktop ? 'Les mises à jour se téléchargent automatiquement et s’installent au redémarrage. Vos données (dont les comptes) et une sauvegarde par lancement sont conservées sur cet ordinateur, dans le dossier des données : une mise à jour n’y touche pas.' : undefined}>
       <div className="flex items-center gap-3">
         <img src="/icon-64.png" alt="" className="size-12 rounded-[12px]" />
         <div className="flex-1">
@@ -294,6 +311,13 @@ function AboutSection({ s }) {
         </div>
         {desktop && <Button size="sm" variant="secondary" onClick={() => window.desktop.checkUpdates()}>Rechercher une mise à jour</Button>}
       </div>
+      {desktop && (
+        <div className="flex flex-wrap gap-2">
+          {desktop.dataDir && <Button size="sm" variant="ghost" onClick={() => window.desktop.openFolder(desktop.dataDir)}>Ouvrir le dossier des données et sauvegardes</Button>}
+          <a href="https://voeux-enseignants.voeux-gea-6d9ead.workers.dev/admin" target="_blank" rel="noreferrer" className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8">Ouvrir l’espace en ligne</a>
+          <a href="https://github.com/Geld237/voeux-enseignants#readme" target="_blank" rel="noreferrer" className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8">Guide d’utilisation</a>
+        </div>
+      )}
     </Section>
   );
 }

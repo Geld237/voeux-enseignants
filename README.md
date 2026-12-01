@@ -266,3 +266,16 @@ Chaque message affiche l'adresse, l'objet, le texte (modifiable) et le lien pers
 l'adresse**, **Copier l'objet**, **Copier le texte**, **Copier le lien**, **Copier tout** et **Ouvrir dans ma
 messagerie** (nouveau message déjà rempli). Cochez « Envoyé » au fur et à mesure. La signature se règle en bas de la page.
 Depuis le Suivi des réponses, le bouton **E-mail** d'un enseignant ouvre directement le bon message.
+
+## Version 1.8
+
+- **Onglets regroupés** : Enseignants (Suivi des réponses, Messages), Répartition, Organisation (Calendrier, Groupes,
+  Salles), Emploi du temps ; Réglages dans le menu du compte (en haut à droite). Sur téléphone, 5 onglets en bas.
+- **Logiciel de bureau (Windows)** : la barre « Fichier, Édition, Affichage… » est masquée, elle faisait doublon avec les
+  onglets. Les raccourcis restent actifs (Ctrl+C/V, Ctrl+F, Ctrl+1…8) et la touche Alt l'affiche au besoin. Le dossier des
+  données, l'espace en ligne et le guide s'ouvrent depuis Réglages › À propos.
+- **Messages** : modèles courts qui s'adaptent à la situation grâce à des variables ({prénom}, {lien}, {situation},
+  {échéance}, {récapitulatif}, {enseignements}, {créneaux}…). L'équipe peut corriger un modèle et l'enregistrer
+  (« Modifier le modèle »), puis revenir au texte d'origine. Correction : les messages préparés s'affichent bien.
+- **Comptes** : l'état de chaque compte est affiché (actif et dernière connexion, invitation en attente ou expirée, avec
+  « Nouveau lien »). Les comptes de l'espace en ligne et ceux du logiciel installé sont séparés ; une mise à jour ne les modifie pas.

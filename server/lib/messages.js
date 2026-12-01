@@ -2,6 +2,10 @@
  * Messages préparés : l'application n'envoie aucun e-mail. Elle rédige, pour chaque situation, un message complet
  * (destinataires, objet, texte personnalisé, lien) que l'équipe copie et envoie depuis sa propre messagerie.
  *
+ * Chaque situation a un modèle court (objet + texte) avec des variables entre accolades, par ex. {prénom}, {lien},
+ * {situation}. L'équipe peut le corriger et l'enregistrer (réglage « modele:<clé> ») ; « Rétablir » revient au texte d'origine.
+ * Une ligne qui ne contient qu'une variable vide disparaît (ex. {évaluations} quand il n'y en a pas).
+ *
  * Situations :
  *   invitation  Invitation à remplir la fiche (lien personnel)
  *   relance     Fiche pas encore envoyée (lien personnel ; ou message groupé en Cci, sans lien)
@@ -14,6 +18,7 @@ import { issueToken } from './tokens.js';
 import { getSetting } from './settings.js';
 import * as R from './responses.js';
 import * as P from './planner.js';
+import { equivalentTD } from '../../shared/schemas.js';
 
 export const MESSAGE_KINDS = {
   invitation: { label: 'Invitation à remplir la fiche', short: 'Invitation', link: true, grouped: false,
@@ -90,140 +95,188 @@ export function audience(c) {
   };
 }
 
+/* ---------- modèles ---------- */
+
+const SIGN = '{signature}';
+export const DEFAULT_TEMPLATES = {
+  invitation: {
+    subject: 'Vos vœux d’enseignement — {campagne}',
+    body: `Bonjour {prénom},
+
+Merci de remplir votre fiche de vœux et de disponibilités avant le {date_limite} :
+{lien}
+
+Ce lien est personnel. Vos réponses sont enregistrées au fur et à mesure ; pensez à cliquer sur « Envoyer ma fiche » à la fin.
+
+${SIGN}`,
+  },
+  relance: {
+    subject: 'Rappel : vos vœux d’enseignement — {campagne}',
+    body: `Bonjour {prénom},
+
+{situation} {échéance}
+
+Votre lien personnel : {lien}
+
+${SIGN}`,
+  },
+  relance_groupe: {
+    subject: 'Rappel : vos vœux d’enseignement — {campagne}',
+    body: `Bonjour à toutes et à tous,
+
+Certaines fiches de vœux ne nous sont pas encore parvenues. {échéance}
+
+Utilisez le lien personnel reçu par e-mail ; si vous ne le retrouvez plus, répondez simplement à ce message.
+
+${SIGN}`,
+  },
+  recu: {
+    subject: 'Fiche de vœux reçue — {campagne}',
+    body: `Bonjour {prénom},
+
+Nous avons bien reçu votre fiche de vœux, merci.
+{récapitulatif}
+
+Vous pouvez encore la modifier jusqu’au {date_limite} : {lien}
+
+${SIGN}`,
+  },
+  service: {
+    subject: 'Votre service prévisionnel — {campagne}',
+    body: `Bonjour {prénom},
+
+Voici les enseignements qui vous sont attribués :
+{enseignements}
+
+Total : {total}. {écart}
+
+Merci de nous signaler rapidement tout désaccord.
+
+${SIGN}`,
+  },
+  edt: {
+    subject: 'Votre emploi du temps — {campagne}',
+    body: `Bonjour {prénom},
+
+Voici votre emploi du temps :
+{créneaux}
+{évaluations}
+
+Total : {total}.
+
+Merci de nous signaler au plus vite toute impossibilité.
+
+${SIGN}`,
+  },
+  edt_groupe: {
+    subject: 'Emplois du temps — {campagne}',
+    body: `Bonjour à toutes et à tous,
+
+Les emplois du temps de « {campagne} » sont prêts ; chacun recevra le détail de ses séances.
+
+Merci de nous signaler au plus vite toute impossibilité.
+
+${SIGN}`,
+  },
+};
+
+const COMMON_VARS = [['campagne', 'Nom de la campagne'], ['date_limite', 'Date limite de la campagne'], ['signature', 'Signature de l’équipe']];
+const PERSON_VARS = [['prénom', 'Prénom de l’enseignant'], ['nom', 'Nom de l’enseignant']];
+export const TEMPLATE_VARS = {
+  invitation: [...PERSON_VARS, ['lien', 'Lien personnel vers la fiche'], ...COMMON_VARS],
+  relance: [...PERSON_VARS, ['situation', 'Fiche pas commencée ou commencée mais pas envoyée'], ['échéance', 'Date limite, jours restants ou dépassement'], ['lien', 'Lien personnel'], ...COMMON_VARS],
+  relance_groupe: [['échéance', 'Date limite, jours restants ou dépassement'], ...COMMON_VARS],
+  recu: [...PERSON_VARS, ['récapitulatif', 'Vœux reçus et total en éq. TD'], ['lien', 'Lien pour modifier la fiche'], ...COMMON_VARS],
+  service: [...PERSON_VARS, ['enseignements', 'Liste des enseignements attribués'], ['total', 'Heures de face-à-face et éq. TD'], ['écart', 'Comparaison au service du statut'], ...COMMON_VARS],
+  edt: [...PERSON_VARS, ['créneaux', 'Séances : jour, heure, salle, semaines, dates'], ['évaluations', 'Séances d’évaluation (vide s’il n’y en a pas)'], ['total', 'Nombre de séances et heures'], ...COMMON_VARS],
+  edt_groupe: [...COMMON_VARS],
+};
+
+export function getTemplate(key) {
+  const saved = getSetting(`modele:${key}`);
+  if (saved) {
+    try {
+      const t = JSON.parse(saved);
+      if (t?.subject !== undefined && t?.body !== undefined) return { ...t, custom: true };
+    } catch { /* modèle illisible : texte d'origine */ }
+  }
+  return { ...DEFAULT_TEMPLATES[key], custom: false };
+}
+
+export function templatesView() {
+  return Object.fromEntries(Object.keys(DEFAULT_TEMPLATES).map((k) => [k, {
+    ...getTemplate(k), default: DEFAULT_TEMPLATES[k], vars: TEMPLATE_VARS[k].map(([name, help]) => ({ name, help })),
+  }]));
+}
+
+/** Remplace les {variables} ; une ligne réduite à une variable vide disparaît. */
+export function render(text, vars) {
+  const known = (name) => Object.prototype.hasOwnProperty.call(vars, name);
+  return text
+    .split('\n')
+    .filter((line) => {
+      const only = line.trim().match(/^\{([\p{L}_]+)\}$/u);
+      return !(only && known(only[1]) && !String(vars[only[1]] ?? '').trim());
+    })
+    .join('\n')
+    .replace(/\{([\p{L}_]+)\}/gu, (m, name) => (known(name) ? String(vars[name] ?? '') : m))
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/* ---------- variables selon la situation ---------- */
+
 function deadlineSentence(c) {
   if (!c.closesAt) return '';
   const days = Math.ceil((new Date(c.closesAt) - Date.now()) / 86400000);
-  if (days < 0) return `La date limite (${fmtDate(c.closesAt)}) est dépassée : merci de compléter votre fiche au plus vite, nous en avons besoin pour bâtir les emplois du temps.`;
-  if (days === 0) return `La date limite est aujourd’hui (${fmtDate(c.closesAt)}).`;
-  return `La date limite est le ${fmtDate(c.closesAt)}${days <= 14 ? ` (dans ${days} jour${days > 1 ? 's' : ''})` : ''}.`;
+  if (days < 0) return `La date limite (${fmtDate(c.closesAt)}) est passée : merci de le faire au plus vite.`;
+  if (days === 0) return 'Date limite : aujourd’hui.';
+  return `Date limite : ${fmtDate(c.closesAt)}${days <= 14 ? ` (dans ${days} jour${days > 1 ? 's' : ''})` : ''}.`;
 }
 
-const hello = (t) => `Bonjour ${t.firstName} ${t.lastName},`;
-
 function personalLink(t, c, kind) {
-  const { url, expiresAt } = issueToken({ teacherId: t.id, campaignId: c.id, revokePrevious: false });
-  // Trace « invité le » dans le suivi des réponses (l'équipe a préparé le message avec le lien).
+  const { url } = issueToken({ teacherId: t.id, campaignId: c.id, revokePrevious: false });
+  // Trace « lien transmis le » dans le suivi des réponses.
   if (kind === 'invitation' || kind === 'relance') {
     db.prepare("INSERT INTO email_log (teacher_id, kind, recipient, subject, status) VALUES (?, 'invitation', ?, ?, 'sent')")
       .run(t.id, addressOf(t), kind === 'invitation' ? 'Invitation préparée (copiée par l’équipe)' : 'Relance préparée (copiée par l’équipe)');
   }
-  return { url, expiresAt };
+  return url;
 }
 
-/* ---------- textes ---------- */
+const commonVars = (c) => ({ campagne: c.label, date_limite: c.closesAt ? fmtDate(c.closesAt) : 'la date indiquée', signature: signature() });
+const personVars = (t) => ({ prénom: t.firstName, nom: t.lastName });
 
-function invitation(t, c) {
-  const { url, expiresAt } = personalLink(t, c, 'invitation');
-  const subject = `Vos vœux d’enseignement — ${c.label}`;
-  const body = `${hello(t)}
-
-L’équipe programme prépare les emplois du temps de « ${c.label} ».
-Merci de renseigner vos vœux d’enseignement et vos disponibilités${c.closesAt ? ` avant le ${fmtDate(c.closesAt)}` : ''}.
-
-Votre lien personnel (ne le transférez pas) :
-${url}
-
-Il est valable jusqu’au ${fmtDate(expiresAt)} et peut être utilisé plusieurs fois : vos réponses sont enregistrées
-au fur et à mesure, vous pouvez vous arrêter et reprendre plus tard. N’oubliez pas de cliquer sur « Envoyer ma fiche » à la fin.
-
-Pour toute question, répondez simplement à ce message.
-
-Merci,
-${signature()}`;
-  return { subject, body, link: url };
-}
-
-function relance(t, c) {
-  const { url } = personalLink(t, c, 'relance');
-  const situation = t.state === 'draft'
-    ? `Vous avez commencé votre fiche de vœux${t.updatedAt ? ` (dernier enregistrement le ${fmtDate(t.updatedAt)})` : ''}, mais elle n’a pas encore été envoyée.
-Il ne reste qu’à la vérifier et à cliquer sur « Envoyer ma fiche » à la dernière étape.`
-    : 'Nous n’avons pas encore reçu votre fiche de vœux et de disponibilités.';
-  const subject = `Rappel : vos vœux d’enseignement — ${c.label}`;
-  const body = `${hello(t)}
-
-${situation}
-${deadlineSentence(c)}
-
-Votre lien personnel :
-${url}
-
-Si vous rencontrez une difficulté, répondez à ce message.
-
-Merci,
-${signature()}`;
-  return { subject, body, link: url };
-}
-
-function relanceGroup(c) {
-  return {
-    subject: `Rappel : vos vœux d’enseignement — ${c.label}`,
-    body: `Bonjour à toutes et à tous,
-
-Nous n’avons pas encore reçu votre fiche de vœux et de disponibilités pour « ${c.label} ».
-${deadlineSentence(c)}
-
-Utilisez le lien personnel que vous avez reçu par e-mail. Si vous ne le retrouvez plus, répondez à ce message :
-nous vous en enverrons un nouveau.
-
-Merci,
-${signature()}`,
-  };
-}
-
-function recu(t, c) {
+function recapOf(t, c) {
   const r = R.getResponse(t.id, c.id);
-  const courses = R.getCourses(c.id);
-  const summary = r.draft ? R.summarize(r.draft, courses, c.config) : '';
-  const { url } = personalLink(t, c, 'recu');
-  const subject = `Fiche de vœux bien reçue — ${c.label}`;
-  const body = `${hello(t)}
-
-Nous avons bien reçu votre fiche de vœux et de disponibilités pour « ${c.label} »${t.submittedAt ? ` (envoyée le ${fmtDate(t.submittedAt)})` : ''}.
-
-Récapitulatif :
-${summary}
-
-${c.closesAt ? `Vous pouvez encore la modifier jusqu’au ${fmtDate(c.closesAt)}` : 'Vous pouvez encore la modifier'} avec votre lien personnel ; pensez alors à l’envoyer de nouveau :
-${url}
-
-Merci,
-${signature()}`;
-  return { subject, body, link: url };
+  const wishes = r.draft?.wishes || [];
+  if (!wishes.length) return '';
+  const byId = new Map(R.getCourses(c.id).map((x) => [x.id, x]));
+  const codes = wishes.map((w) => byId.get(w.courseId)?.code).filter(Boolean);
+  return `Vœux : ${codes.join(', ')} (${fmtH(equivalentTD(wishes, c.config.coefficients))} éq. TD).`;
 }
 
-function service(t, c, ctx) {
+function serviceVars(t, c, ctx) {
   const mine = ctx.assignments.filter((a) => a.teacherId === t.id);
   const coef = (type) => c.config.coefficients[type.toLowerCase()] ?? 1;
   const lines = mine
     .map((a) => ({ a, d: P.describe(ctx, a) }))
     .sort((x, y) => `${x.d.semester}${x.d.code}${x.a.type}${x.d.group}`.localeCompare(`${y.d.semester}${y.d.code}${y.a.type}${y.d.group}`, 'fr'))
-    .map(({ a, d }) => `- ${d.code} ${d.title} — ${TYPE_TEXT[a.type]} ${a.type === 'CM' ? d.group : `groupe ${d.group}`} — ${fmtH(a.hours)}`);
+    .map(({ a, d }) => `- ${d.code} ${d.title} — ${TYPE_TEXT[a.type]} ${a.type === 'CM' ? d.group : `groupe ${d.group}`} : ${fmtH(a.hours)}`);
   const eqTD = mine.reduce((h, a) => h + a.hours * coef(a.type), 0);
   const raw = mine.reduce((h, a) => h + a.hours, 0);
-  const draft = ctx.drafts.get(t.id);
-  const st = c.config.statuses.find((x) => x.value === draft?.teacherStatus);
-  let compare = '';
-  if (st?.serviceHours) compare = `\nPour votre statut (${st.label}), le service de référence est de ${st.serviceHours} h équivalent TD`
-    + (eqTD > st.serviceHours ? ` : ${fmtH(eqTD - st.serviceHours)} au-delà (heures complémentaires).` : eqTD < st.serviceHours ? ` : il reste ${fmtH(st.serviceHours - eqTD)} à compléter.` : ' : il est atteint.');
-  if (st?.maxHours && eqTD > st.maxHours) compare += `\nAttention : le plafond de votre statut (${st.maxHours} h) est dépassé.`;
-  const subject = `Votre service prévisionnel — ${c.label}`;
-  const body = `${hello(t)}
-
-Voici les enseignements qui vous sont attribués pour « ${c.label} », d’après vos vœux et la répartition de l’équipe :
-
-${lines.join('\n')}
-
-Total : ${fmtH(raw)} de face-à-face, soit ${fmtH(eqTD)} équivalent TD.${compare}
-
-Si quelque chose ne vous convient pas, merci de nous répondre rapidement : les emplois du temps sont construits à partir de cette répartition.
-
-Merci,
-${signature()}`;
-  return { subject, body };
+  const st = c.config.statuses.find((x) => x.value === ctx.drafts.get(t.id)?.teacherStatus);
+  let ecart = '';
+  if (st?.serviceHours) {
+    ecart = `Service de référence (${st.label}) : ${st.serviceHours} h éq. TD`
+      + (eqTD > st.serviceHours ? `, soit ${fmtH(eqTD - st.serviceHours)} au-delà.` : eqTD < st.serviceHours ? `, il reste ${fmtH(st.serviceHours - eqTD)}.` : ', atteint.');
+  }
+  if (st?.maxHours && eqTD > st.maxHours) ecart += ` Attention : plafond de ${st.maxHours} h dépassé.`;
+  return { enseignements: lines.join('\n'), total: `${fmtH(raw)} de face-à-face, soit ${fmtH(eqTD)} éq. TD`, écart: ecart.trim() };
 }
 
-function edt(t, c, ctx) {
+function edtVars(t, c, ctx) {
   const mineIds = new Set(ctx.assignments.filter((a) => a.teacherId === t.id).map((a) => a.id));
   const byId = new Map(ctx.assignments.map((a) => [a.id, a]));
   const rows = db.prepare('SELECT * FROM placements WHERE campaign_id = ? ORDER BY week, day, slot').all(c.id).filter((p) => mineIds.has(p.assignment_id));
@@ -232,15 +285,14 @@ function edt(t, c, ctx) {
   const monday = new Map(c.config.weeks.map((w) => [w.week, w.monday]));
   const dateText = (w, day) => (monday.get(w) ? fmtShort(P.dateOf(monday.get(w), dayIdx.get(day) ?? 0)).replace(/^\p{L}+ /u, '') : null);
   const datesOf = (weeks, day) => {
-    const s = [...weeks].sort((a, b) => a - b);
-    const first = dateText(s[0], day);
-    const last = dateText(s[s.length - 1], day);
+    const sorted = [...weeks].sort((a, b) => a - b);
+    const first = dateText(sorted[0], day);
     if (!first) return '';
-    return s.length > 1 ? `, du ${first} au ${last}` : `, le ${first}`;
+    return sorted.length > 1 ? `, du ${first} au ${dateText(sorted[sorted.length - 1], day)}` : `, le ${first}`;
   };
   const courses = rows.filter((p) => p.kind !== 'eval');
   const evals = rows.filter((p) => p.kind === 'eval');
-  // Regroupe les séances identiques (même enseignement, jour, heure, salle) sur plusieurs semaines.
+  // Séances identiques (même enseignement, jour, heure, salle) regroupées sur plusieurs semaines.
   const patterns = new Map();
   for (const p of courses) {
     const k = `${p.assignment_id}|${p.day}|${p.slot}|${p.room || ''}`;
@@ -263,33 +315,25 @@ function edt(t, c, ctx) {
     return `- ${d.code} ${d.title} — ${d.type === 'CM' ? d.group : `groupe ${d.group}`} : ${date}, ${slotText(p.slot)}${p.room ? `, salle ${p.room}` : ''}`;
   });
   const hours = courses.reduce((h, p) => h + P.slotHours(p.slot), 0);
-  const subject = `Votre emploi du temps — ${c.label}`;
-  const body = `${hello(t)}
-
-Voici votre emploi du temps pour « ${c.label} » (numéros de semaine du calendrier) :
-
-${blocks.join('\n\n')}
-${evalLines.length ? `\nÉvaluations :\n${evalLines.join('\n')}\n` : ''}
-Total : ${courses.length} séance${courses.length > 1 ? 's' : ''}, ${fmtH(hours)}.
-
-Merci de nous signaler au plus vite toute impossibilité.
-
-${signature()}`;
-  return { subject, body };
+  return {
+    créneaux: blocks.join('\n\n'),
+    évaluations: evalLines.length ? `\nÉvaluations :\n${evalLines.join('\n')}` : '',
+    total: `${courses.length} séance${courses.length > 1 ? 's' : ''}, ${fmtH(hours)}`,
+  };
 }
 
-function edtGroup(c) {
-  return {
-    subject: `Emplois du temps — ${c.label}`,
-    body: `Bonjour à toutes et à tous,
-
-Les emplois du temps de « ${c.label} » sont prêts. Vous recevrez le détail de vos séances dans un message personnel
-(ou dans Hyperplanning dès leur import).
-
-Merci de nous signaler au plus vite toute impossibilité.
-
-${signature()}`,
-  };
+function varsFor(kind, t, c, ctx) {
+  const base = { ...commonVars(c), ...personVars(t) };
+  if (kind === 'invitation') return { ...base, lien: personalLink(t, c, kind) };
+  if (kind === 'relance') {
+    return { ...base, lien: personalLink(t, c, kind), échéance: deadlineSentence(c),
+      situation: t.state === 'draft'
+        ? 'Votre fiche de vœux est commencée mais pas encore envoyée : il reste à cliquer sur « Envoyer ma fiche ».'
+        : 'Nous n’avons pas encore reçu votre fiche de vœux et de disponibilités.' };
+  }
+  if (kind === 'recu') return { ...base, récapitulatif: recapOf(t, c), lien: personalLink(t, c, kind) };
+  if (kind === 'service') return { ...base, ...serviceVars(t, c, ctx) };
+  return { ...base, ...edtVars(t, c, ctx) };
 }
 
 /**
@@ -303,12 +347,16 @@ export function prepareMessages(c, kind, ids, grouped = false) {
   const wanted = new Set(ids.map(Number));
   const list = teacherList(c).filter((t) => wanted.has(t.id));
   if (grouped && MESSAGE_KINDS[kind].grouped) {
-    const m = kind === 'relance' ? relanceGroup(c) : edtGroup(c);
-    return [{ grouped: true, teacherIds: list.map((t) => t.id), name: `${list.length} enseignant(s)`, to: [], bcc: list.map(addressOf), ...m }];
+    const tpl = getTemplate(`${kind}_groupe`);
+    const vars = { ...commonVars(c), échéance: deadlineSentence(c) };
+    return [{ grouped: true, teacherIds: list.map((t) => t.id), name: `${list.length} enseignant(s)`, to: [], bcc: list.map(addressOf),
+      subject: render(tpl.subject, vars), body: render(tpl.body, vars), link: null }];
   }
+  const tpl = getTemplate(kind);
   const ctx = kind === 'service' || kind === 'edt' ? P.loadContext(c.id) : null;
   return db.transaction(() => list.map((t) => {
-    const m = kind === 'invitation' ? invitation(t, c) : kind === 'relance' ? relance(t, c) : kind === 'recu' ? recu(t, c) : kind === 'service' ? service(t, c, ctx) : edt(t, c, ctx);
-    return { grouped: false, teacherIds: [t.id], name: `${t.firstName} ${t.lastName}`, to: [addressOf(t)], bcc: [], link: null, ...m };
+    const vars = varsFor(kind, t, c, ctx);
+    return { grouped: false, teacherIds: [t.id], name: `${t.firstName} ${t.lastName}`, to: [addressOf(t)], bcc: [],
+      subject: render(tpl.subject, vars), body: render(tpl.body, vars), link: vars.lien || null };
   }))();
 }

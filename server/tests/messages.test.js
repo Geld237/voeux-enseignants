@@ -68,7 +68,7 @@ test('invitation, relance personnalisée ou groupée, accusé de réception, ser
   const r1 = r.body.messages.find((x) => x.teacherIds[0] === t1.id);
   const r2 = r.body.messages.find((x) => x.teacherIds[0] === t2.id);
   assert.match(r1.body, /pas encore reçu/);
-  assert.match(r2.body, /commencé votre fiche/);
+  assert.match(r2.body, /commencée mais pas encore envoyée/);
   assert.ok(r2.link);
   // Relance groupée : un seul message, adresses en Cci, sans lien
   r = await prepare('relance', [t1.id, t2.id], true);
@@ -82,7 +82,7 @@ test('invitation, relance personnalisée ou groupée, accusé de réception, ser
   const draft = { teacherStatus: 'MCF', wishes: [{ courseId: course.id, interventions: [{ type: 'CM', groups: [], hoursPerGroup: 10, sessionLength: 2, rhythm: 'weekly', weeks: [], anyWeeks: true }] }], availability: {}, exceptions: [] };
   db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data, submitted_at) VALUES (?, ?, 'submitted', ?, ?)").run(t3.id, camp, JSON.stringify(draft), new Date().toISOString());
   r = await prepare('recu', [t3.id]);
-  assert.match(r.body.messages[0].subject, /bien reçue/);
+  assert.match(r.body.messages[0].subject, /reçue/);
   assert.ok(r.body.messages[0].body.includes(course.code));
 
   // Service : enseignements et total
@@ -100,6 +100,25 @@ test('invitation, relance personnalisée ou groupée, accusé de réception, ser
   assert.match(edt, /du \d+(er)? \p{L}+ au \d+(er)? \p{L}+\)/u);
   assert.match(edt, /\d+h\d{2}–\d+h\d{2}/);
   assert.match(edt, /Total : \d+ séances?, 10 h/);
+
+  // Modèle corrigé et enregistré par l'équipe, puis rétabli
+  m = await api('GET', '/api/admin/messages');
+  assert.match(m.body.templates.invitation.body, /\{lien\}/);
+  assert.equal(m.body.templates.invitation.custom, false);
+  assert.ok(m.body.templates.relance.vars.some((v) => v.name === 'situation'));
+  let t = await api('PUT', '/api/admin/messages/templates/invitation', { subject: 'Fiche {campagne}', body: 'Salut {prénom} !\n{lien}\n{inconnue}\n{signature}' });
+  assert.equal(t.status, 200);
+  assert.equal(t.body.templates.invitation.custom, true);
+  r = await prepare('invitation', [t1.id]);
+  assert.match(r.body.messages[0].subject, /^Fiche /);
+  assert.match(r.body.messages[0].body, /^Salut \p{L}+ !\nhttp.*\/acces\/.*\n\{inconnue\}\nÉquipe programme GEA/u);
+  assert.equal((await api('PUT', '/api/admin/messages/templates/invitation', { subject: '', body: 'x' })).status, 422);
+  assert.equal((await api('PUT', '/api/admin/messages/templates/pirate', { subject: 'a', body: 'b' })).status, 404);
+  t = await api('DELETE', '/api/admin/messages/templates/invitation');
+  assert.equal(t.body.templates.invitation.custom, false);
+  // Messages par défaut courts
+  r = await prepare('invitation', [t1.id]);
+  assert.ok(r.body.messages[0].body.split('\n').length <= 12, r.body.messages[0].body);
 
   // Situation inconnue refusée ; aucune route d'envoi
   assert.equal((await prepare('spam', [t1.id])).status, 422);
