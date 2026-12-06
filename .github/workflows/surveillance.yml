@@ -1,0 +1,55 @@
+# Surveillance de l'espace en ligne : toutes les heures, chaque écran est vérifié (sans aucune donnée personnelle).
+# En cas de problème : ce contrôle échoue (GitHub vous prévient par e-mail) et une « issue » d'alerte est ouverte
+# dans le dépôt ; elle se ferme toute seule quand tout refonctionne.
+name: Surveillance
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Vérifier l'espace en ligne
+        id: health
+        run: |
+          URL="https://voeux-enseignants.voeux-gea-6d9ead.workers.dev/api/health"
+          OK=false
+          for i in 1 2 3; do
+            BODY=$(curl -s --max-time 30 "$URL" || true)
+            if [ "$(echo "$BODY" | jq -r '.ok // false' 2>/dev/null)" = "true" ]; then OK=true; break; fi
+            sleep 20
+          done
+          echo "ok=$OK" >> "$GITHUB_OUTPUT"
+          {
+            echo "body<<FIN"
+            if [ -n "$BODY" ]; then echo "$BODY" | jq -r '.checks[]? | (if .ok then "✓ " else "✗ " end) + .name' 2>/dev/null || echo "Réponse illisible : $BODY"; else echo "Espace en ligne injoignable."; fi
+            echo "FIN"
+          } >> "$GITHUB_OUTPUT"
+          echo "Tout fonctionne : $OK"
+
+      - name: Ouvrir ou mettre à jour l'alerte
+        if: steps.health.outputs.ok != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DETAIL: ${{ steps.health.outputs.body }}
+        run: |
+          N=$(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "Alerte surveillance in:title" --json number -q '.[0].number')
+          TEXT=$(printf 'Contrôle du %s (UTC) :\n\n%s\n\nPour le détail : espace équipe › Réglages › Diagnostic.' "$(date -u '+%d/%m/%Y %H:%M')" "$DETAIL")
+          if [ -n "$N" ]; then gh issue comment "$N" -R "$GITHUB_REPOSITORY" --body "$TEXT"
+          else gh issue create -R "$GITHUB_REPOSITORY" --title "Alerte surveillance : un écran de l'espace en ligne ne fonctionne pas" --body "$TEXT"; fi
+          exit 1
+
+      - name: Fermer l'alerte si tout refonctionne
+        if: steps.health.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for N in $(gh issue list -R "$GITHUB_REPOSITORY" --state open --search "Alerte surveillance in:title" --json number -q '.[].number'); do
+            gh issue close "$N" -R "$GITHUB_REPOSITORY" --comment "Tout refonctionne ($(date -u '+%d/%m/%Y %H:%M') UTC)."
+          done

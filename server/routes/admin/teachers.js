@@ -2,7 +2,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db, nowIso } from '../../db/connection.js';
-import { equivalentTD } from '../../../shared/schemas.js';
+import { equivalentTD, normalizeDraft } from '../../../shared/schemas.js';
+import { safeJson } from '../../lib/safe.js';
 import { issueToken } from '../../lib/tokens.js';
 import { campaignOf, conflict, isUnique, parse, splitRows, str } from './common.js';
 
@@ -22,11 +23,11 @@ export function teacherRows(c) {
     .all(c.id);
   const assigned = new Map();
   for (const a of db.prepare('SELECT teacher_id, type, hours FROM assignments WHERE campaign_id = ?').all(c.id)) {
-    const k = c.config.coefficients[a.type.toLowerCase()] ?? 1;
+    const k = c.config.coefficients[String(a.type || '').toLowerCase()] ?? 1;
     assigned.set(a.teacher_id, (assigned.get(a.teacher_id) || 0) + a.hours * k);
   }
   return rows.map(({ data, ...t }) => {
-    const d = data ? JSON.parse(data) : null;
+    const d = data ? normalizeDraft(safeJson(data, {}, `fiche de l'enseignant ${t.id}`)) : null;
     const st = c.config.statuses.find((x) => x.value === d?.teacherStatus);
     return {
       ...t,

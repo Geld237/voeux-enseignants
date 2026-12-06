@@ -157,19 +157,61 @@ export function newWish(course) {
 }
 
 /** Complète un brouillon enregistré avec les champs ajoutés depuis. */
+/**
+ * Répare un objet champ par champ : chaque champ valide est gardé, un champ invalide reprend sa valeur par défaut.
+ * Renvoie null si un champ obligatoire (sans valeur par défaut) manque ou est illisible.
+ */
+function repairObject(schema, v) {
+  const out = {};
+  for (const [k, s] of Object.entries(schema.shape)) {
+    const r = s.safeParse(v?.[k]);
+    if (r.success) { out[k] = r.data; continue; }
+    const d = s.safeParse(undefined);
+    if (!d.success) return null;
+    out[k] = d.data;
+  }
+  return out;
+}
+
+const clampNum = (x, min, max, dflt) => (Number.isFinite(Number(x)) ? Math.min(max, Math.max(min, Number(x))) : dflt);
+
+/** Un vœu enregistré par une version plus ancienne (ou abîmé) est réparé au lieu de bloquer la fiche. */
+export function repairWish(w) {
+  const ok = wishSchema.safeParse(w);
+  if (ok.success) return ok.data;
+  if (!w || typeof w !== 'object') return null;
+  const interventions = (Array.isArray(w.interventions) ? w.interventions : [])
+    .map((iv) => repairObject(interventionSchema, {
+      ...iv,
+      type: typeof iv?.type === 'string' ? iv.type.toUpperCase() : iv?.type,
+      sessionLength: clampNum(iv?.sessionLength, 0.5, 9, iv?.type === 'CM' ? 2 : 1.5),
+      hoursPerGroup: clampNum(iv?.hoursPerGroup, 0, 500, 0),
+      groups: Array.isArray(iv?.groups) ? iv.groups.map(String).slice(0, 20) : [],
+    }))
+    .filter(Boolean)
+    .slice(0, 3);
+  return repairObject(wishSchema, { ...w, interventions, evaluation: evaluationSchema.safeParse(w.evaluation).success ? w.evaluation : undefined });
+}
+
 export function normalizeDraft(d) {
   const base = emptyDraft();
-  return {
-    ...base,
-    ...d,
-    organisation: { ...base.organisation, ...(d?.organisation || {}) },
-    wishes: (d?.wishes || []).map((w) => wishSchema.parse(w)),
-  };
+  const src = d && typeof d === 'object' && !Array.isArray(d) ? d : {};
+  const out = { ...base };
+  // Champ par champ : une valeur d'un ancien format reprend sa valeur par défaut au lieu de tout bloquer.
+  for (const [k, s] of Object.entries(draftSchema.shape)) {
+    if (k === 'wishes' || k === 'organisation' || src[k] === undefined) continue;
+    const r = s.safeParse(src[k]);
+    if (r.success && r.data !== undefined) out[k] = r.data;
+  }
+  out.organisation = repairObject(organisationSchema, { ...(src.organisation && typeof src.organisation === 'object' ? src.organisation : {}) }) || base.organisation;
+  out.wishes = (Array.isArray(src.wishes) ? src.wishes : []).map(repairWish).filter(Boolean);
+  for (const k of Object.keys(src)) if (!(k in draftSchema.shape) && !(k in out)) out[k] = src[k]; // champs inconnus conservés
+  return out;
 }
 
 /* ======================= Calculs ======================= */
 
-export const groupCount = (iv) => (iv.type === 'CM' ? 1 : iv.groups.length || iv.anyGroups || 0);
+export const groupCount = (iv) => (iv.type === 'CM' ? 1 : iv.groups?.length || iv.anyGroups || 0);
 export const sessionsPerGroup = (iv) => (iv.sessionLength > 0 ? Math.ceil((iv.hoursPerGroup || 0) / iv.sessionLength - 1e-9) : 0);
 export const interventionHours = (iv) => (iv.hoursPerGroup || 0) * groupCount(iv);
 
@@ -177,7 +219,7 @@ export function equivalentTD(wishes, coefficients = { cm: 1.5, td: 1, tp: 1 }) {
   let total = 0;
   for (const w of wishes || []) {
     for (const iv of w.interventions || []) {
-      total += interventionHours(iv) * (coefficients[iv.type.toLowerCase()] ?? 1);
+      total += interventionHours(iv) * (coefficients?.[String(iv?.type || '').toLowerCase()] ?? 1);
     }
   }
   return Math.round(total * 100) / 100;

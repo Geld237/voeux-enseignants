@@ -1,4 +1,7 @@
 import dotenv from 'dotenv';
+import { rateLimit } from './lib/rateLimit.js';
+import { logIssue } from './lib/errors.js';
+import { runHealthChecks } from './lib/health.js';
 import express from 'express';
 import cookieParser from 'cookie-parser';
 import fs from 'node:fs';
@@ -69,6 +72,12 @@ export function createApp() {
     next();
   });
 
+  // Surveillance : état de chaque écran, sans aucune donnée (noms des contrôles et oui / non).
+  app.get('/api/health', rateLimit({ windowMs: 60_000, max: 20 }), (_req, res) => {
+    const h = runHealthChecks();
+    res.status(h.ok ? 200 : 503).json({ ok: h.ok, version: process.env.APP_VERSION || null, at: h.at, checks: h.checks.map(({ name, ok }) => ({ name, ok })) });
+  });
+
   app.use('/api/auth', authRoutes);
   app.use('/api/teacher', teacherRoutes);
   app.use('/api/admin', adminRoutes);
@@ -86,6 +95,7 @@ export function createApp() {
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'bad_json' });
     if (err.status && err.status < 500) return res.status(err.status).json({ error: err.type || 'bad_request', ...(err.expose && { message: err.message }) });
     console.error(req.method, req.originalUrl, err);
+    logIssue('erreur serveur', String(err?.message || err), `${req.method} ${req.path}`);
     // Espace équipe : la cause technique est affichée (sans détail interne côté enseignants), pour pouvoir la corriger.
     const admin = req.originalUrl.startsWith('/api/admin/');
     res.status(500).json({ error: 'server_error', ...(admin && { detail: `${req.method} ${req.path} — ${String(err?.message || err).slice(0, 300)}` }) });

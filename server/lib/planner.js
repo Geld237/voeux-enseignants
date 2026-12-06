@@ -16,7 +16,8 @@
  */
 import { db } from '../db/connection.js';
 import * as R from './responses.js';
-import { slotKey } from '../../shared/schemas.js';
+import { normalizeDraft, slotKey } from '../../shared/schemas.js';
+import { safeJson } from './safe.js';
 import { activeSemesters, weekBeforeStart } from '../../shared/levels.js';
 
 const NEED_FEATURE = { projector: 'projector', computer: 'computer', hybrid: 'hybrid' };
@@ -43,7 +44,7 @@ export function loadContext(campaignId) {
   const drafts = new Map();
   for (const r of db.prepare('SELECT teacher_id, data FROM responses WHERE campaign_id = ?').all(campaignId)) {
     try {
-      drafts.set(r.teacher_id, JSON.parse(r.data || 'null'));
+      drafts.set(r.teacher_id, r.data ? normalizeDraft(safeJson(r.data, {}, `fiche de l'enseignant ${r.teacher_id}`)) : null);
     } catch { /* fiche illisible : ignorée */ }
   }
   const rooms = R.getRooms(campaignId);

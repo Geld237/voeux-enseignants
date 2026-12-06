@@ -1,4 +1,5 @@
 /** Campagne et calendrier (onglet Calendrier). */
+import { safeJson } from '../../lib/safe.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../../db/connection.js';
@@ -63,7 +64,7 @@ router.put('/campaign', (req, res) => {
   data.slots = [...data.slots].sort();
   const row = db.prepare('SELECT config FROM campaigns WHERE id = ?').get(c.id);
   const config = {
-    ...JSON.parse(row.config), weeks: data.weeks, publicHolidays: data.publicHolidays, slots: data.slots, saeFromWeek: data.saeFromWeek,
+    ...safeJson(row.config, {}, 'réglages de la campagne'), weeks: data.weeks, publicHolidays: data.publicHolidays, slots: data.slots, saeFromWeek: data.saeFromWeek,
     ...(data.parity ? { parity: data.parity } : {}), ...(data.levels ? { levels: data.levels } : {}),
   };
   delete config.semesters; // déduits des niveaux et de la parité

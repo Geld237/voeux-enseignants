@@ -2,7 +2,7 @@
  * Onglet « Réglages » : adresse d'accès des enseignants, comptes, sauvegarde, mot de passe, version.
  */
 import { useEffect, useState } from 'react';
-import { api, formatDate } from '../../api.js';
+import { api, errorMessage, formatDate } from '../../api.js';
 import { Alert, Button, Card, Field, SectionHeader, inputClass } from '../../components/ui.jsx';
 import { Feedback, Loading, PageTitle, useAction, useLoad } from './common.jsx';
 import { Icon } from './icons.jsx';
@@ -23,6 +23,7 @@ export default function AdminSettings() {
       {s.desktop && <BackupSection s={s} run={run} onSaved={saved} />}
       {s.cloud && <RestoreSection run={run} />}
       {!s.accounts && !s.cloud && <PasswordSection s={s} run={run} onSaved={saved} />}
+      <DiagnosticSection run={run} />
       <AboutSection s={s} />
     </>
   );
@@ -291,6 +292,52 @@ function PasswordSection({ s, run, onSaved }) {
         onClick={() => run(() => api('PUT', '/api/admin/password', { current: f.current, next: f.next }), 'Mot de passe modifié.').then((r) => { if (r) { onSaved(r); setF({ current: '', next: '', confirm: '' }); } })}>
         Changer le mot de passe
       </Button>
+    </Section>
+  );
+}
+
+/** Diagnostic : chaque écran recalculé à blanc, et le journal des erreurs (à envoyer en capture en cas de souci). */
+function DiagnosticSection({ run }) {
+  const [h, setH] = useState(null);
+  const [err, setErr] = useState(null);
+  const load = () => api('GET', '/api/admin/health').then((r) => { setH(r); setErr(null); }).catch((e) => setErr(errorMessage(e)));
+  useEffect(() => { load(); }, []);
+  return (
+    <Section title="Diagnostic"
+      footer="Vérifié aussi automatiquement toutes les heures et après chaque mise à jour : en cas de problème, une alerte part par e-mail (GitHub) et la version précédente est remise en place.">
+      {err && <Alert tone="error">{err}</Alert>}
+      {h && (
+        <>
+          <div className="flex items-center gap-3">
+            <span className={`grid size-9 place-items-center rounded-[9px] text-white ${h.ok ? 'bg-[#34c759]' : 'bg-[#ff3b30]'}`}><Icon name={h.ok ? 'check' : 'warning'} className="size-5" /></span>
+            <p className="flex-1 text-[15px]">{h.ok ? 'Tous les écrans fonctionnent' : 'Un écran ne peut pas s’afficher : envoyez une capture de cette section'}</p>
+            <Button size="sm" variant="secondary" onClick={load}>Vérifier</Button>
+          </div>
+          <ul className="grid gap-1 text-[14px] sm:grid-cols-2">
+            {h.checks.map((c) => (
+              <li key={c.name} className={c.ok ? 'text-slate-600' : 'font-medium text-red-700'}>
+                {c.ok ? '✓' : '✗'} {c.name}{c.ok ? '' : ` — ${c.error}`}
+              </li>
+            ))}
+          </ul>
+          <div className="border-t border-black/5 pt-3">
+            <div className="mb-1.5 flex items-center gap-2">
+              <p className="flex-1 text-[14px] font-medium">Journal des erreurs {h.issues.length ? `(${h.issues.length})` : ''}</p>
+              {h.issues.length > 0 && <Button size="sm" variant="ghost" onClick={() => run(() => api('DELETE', '/api/admin/health/issues'), 'Journal vidé.').then((r) => r && setH(r))}>Vider</Button>}
+            </div>
+            {h.issues.length === 0 ? <p className="text-[13px] text-slate-500">Aucune erreur enregistrée.</p> : (
+              <ul className="max-h-60 space-y-1.5 overflow-y-auto text-[13px]">
+                {h.issues.map((i) => (
+                  <li key={i.id} className="rounded-md bg-slate-50 px-2.5 py-1.5">
+                    <span className="text-slate-500">{formatDate(i.lastAt, true)}{i.count > 1 ? ` · ${i.count} fois` : ''} · {i.kind}{i.place ? ` · ${i.place}` : ''}</span>
+                    <span className="block break-words text-slate-800">{i.message}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </>
+      )}
     </Section>
   );
 }

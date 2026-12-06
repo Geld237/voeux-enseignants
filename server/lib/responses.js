@@ -4,6 +4,8 @@ import { activeSemesters, allSemesters, levelsOf, parityOf } from '../../shared/
  * Le format échangé avec le navigateur est celui de emptyDraft() (shared/schemas.js).
  */
 import { db, nowIso } from '../db/connection.js';
+import { defaultCampaignConfig } from '../db/seed.js';
+import { safeJson } from './safe.js';
 import {
   normalizeDraft, sessionsPerGroup, equivalentTD, formatWeeks, fmtH, availabilityStats,
 } from '../../shared/schemas.js';
@@ -14,7 +16,11 @@ export function getCampaign(id) {
   const row = db.prepare('SELECT * FROM campaigns WHERE id = ?').get(id);
   if (!row) return null;
   const now = nowIso();
-  const config = JSON.parse(row.config);
+  // Réglages de la campagne : les éléments manquants (ancienne version, import partiel) reprennent leur valeur par défaut.
+  const saved = safeJson(row.config, {}, `réglages de la campagne ${row.id}`);
+  const config = { ...defaultCampaignConfig, ...(saved && typeof saved === 'object' ? saved : {}) };
+  for (const k of ['weeks', 'days', 'slots', 'statuses', 'sessionLengths', 'publicHolidays', 'levels']) if (!Array.isArray(config[k])) config[k] = defaultCampaignConfig[k];
+  config.coefficients = { ...defaultCampaignConfig.coefficients, ...(config.coefficients && typeof config.coefficients === 'object' ? config.coefficients : {}) };
   // Niveaux et parité : les semestres actifs (et leur date de début) en sont déduits.
   config.levels = levelsOf(config);
   config.parity = parityOf(config);
@@ -49,7 +55,7 @@ export function getRooms(campaignId) {
   return db
     .prepare('SELECT id, name, kind, capacity, features, busy, note FROM rooms WHERE campaign_id = ? ORDER BY kind, name')
     .all(campaignId)
-    .map((r) => ({ ...r, features: JSON.parse(r.features), busy: JSON.parse(r.busy) }));
+    .map((r) => ({ ...r, features: safeJson(r.features, [], `salle ${r.name}`) || [], busy: safeJson(r.busy, {}, `salle ${r.name}`) || {} }));
 }
 
 export function getCurrentCampaign() {
@@ -121,7 +127,7 @@ export function getResponse(teacherId, campaignId) {
     state: r.state,
     submittedAt: r.submitted_at,
     updatedAt: r.updated_at,
-    draft: sanitizeDraft(normalizeDraft(JSON.parse(r.data || '{}')), campaignId),
+    draft: sanitizeDraft(normalizeDraft(safeJson(r.data, {}, `fiche de l'enseignant ${teacherId}`)), campaignId),
   };
 }
 
@@ -129,7 +135,7 @@ export function getResponse(teacherId, campaignId) {
 export function purgeCourseFromResponses(campaignId, courseId) {
   const rows = db.prepare('SELECT id, data FROM responses WHERE campaign_id = ?').all(campaignId);
   for (const r of rows) {
-    const d = JSON.parse(r.data || '{}');
+    const d = normalizeDraft(safeJson(r.data, {}, 'fiche enseignant'));
     if (!(d.wishes || []).some((w) => w.courseId === courseId || w.afterCourseId === courseId)) continue;
     const cleaned = {
       ...d,

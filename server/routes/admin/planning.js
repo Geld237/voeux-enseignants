@@ -1,4 +1,5 @@
 /** Emploi du temps : proposition par niveau, séances, export Hyperplanning. */
+import { safeJson } from '../../lib/safe.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../../db/connection.js';
@@ -237,7 +238,7 @@ router.post('/planning/clear', (req, res) => {
 
 function hpConfig() {
   try {
-    const v = JSON.parse(getSetting('hpExport') || 'null');
+    const v = safeJson(getSetting('hpExport'), null, 'réglage export Hyperplanning');
     if (v?.columns?.length) return { ...P.HP_DEFAULT, ...v, columns: v.columns.filter((k) => P.HP_COLUMNS[k]) };
   } catch { /* valeur illisible : défaut */ }
   return P.HP_DEFAULT;

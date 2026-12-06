@@ -56,6 +56,12 @@ const PATHS = {
       <path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" />
     </>
   ),
+  warning: (
+    <>
+      <path d="M12 4 21 19.5H3L12 4Z" />
+      <path d="M12 10v4.5M12 17v.01" />
+    </>
+  ),
   check: <path d="M5 12.5 10 17.5 19 7" />,
   envelope: (
     <>

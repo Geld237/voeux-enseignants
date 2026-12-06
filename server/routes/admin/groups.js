@@ -1,4 +1,5 @@
 /** Groupes TD / TP (onglet Groupes). */
+import { safeJson } from '../../lib/safe.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../../db/connection.js';
@@ -136,7 +137,7 @@ function renameGroupEverywhere(campaignId, semester, oldName, newName) {
   ).run(newName, campaignId, oldName, campaignId, semester);
   const courseIds = new Set(db.prepare('SELECT id FROM courses WHERE campaign_id = ? AND semester = ?').all(campaignId, semester).map((x) => x.id));
   for (const r of db.prepare('SELECT id, data FROM responses WHERE campaign_id = ?').all(campaignId)) {
-    const d = JSON.parse(r.data || '{}');
+    const d = safeJson(r.data, {}, 'fiche enseignant') || {};
     let changed = false;
     for (const w of d.wishes || []) {
       if (!courseIds.has(w.courseId)) continue;
@@ -151,7 +152,7 @@ function renameGroupEverywhere(campaignId, semester, oldName, newName) {
     // la vue « à plat » suit
     if (changed) {
       for (const w of db.prepare('SELECT id, groups FROM wishes WHERE response_id = ? AND course_id IN (' + [...courseIds].join(',') + ')').all(r.id)) {
-        const gs = JSON.parse(w.groups).map((x) => (x === oldName ? newName : x));
+        const gs = (safeJson(w.groups, [], 'groupes d’un vœu') || []).map((x) => (x === oldName ? newName : x));
         db.prepare('UPDATE wishes SET groups = ? WHERE id = ?').run(JSON.stringify(gs), w.id);
       }
     }

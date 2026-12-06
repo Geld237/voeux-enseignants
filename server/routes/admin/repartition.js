@@ -1,4 +1,5 @@
 /** Tableau de répartition : ressources, affectations, propositions depuis les fiches. */
+import { safeJson } from '../../lib/safe.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db, nowIso } from '../../db/connection.js';
@@ -33,7 +34,7 @@ export function repartition(c) {
     const wishes = wishRows
       .filter((w) => w.course_id === course.id)
       .map((w) => {
-        const g = JSON.parse(w.groups);
+        const g = safeJson(w.groups, [], 'groupes d’un vœu') || [];
         const n = w.type === 'CM' ? 1 : g.length || w.any_groups || 0;
         return {
           teacherId: w.teacher_id, teacher: teachers.get(w.teacher_id), state: w.state, type: w.type, priority: w.priority,
@@ -208,7 +209,7 @@ router.put('/assignments', (req, res) => {
  * complètent ensuite les groupes restants. Plusieurs candidats pour le même groupe → « à arbitrer ».
  * Les fiches encore en brouillon (y compris les imports Excel non validés) ne sont pas utilisées.
  */
-function proposals(c) {
+export function proposals(c) {
   const rows = repartition(c);
   const active = new Set(c.config.semesters.map((s) => s.key));
   const drafts = db.prepare("SELECT COUNT(*) AS n FROM responses WHERE campaign_id = ? AND state = 'draft'").get(c.id).n;
@@ -216,7 +217,7 @@ function proposals(c) {
   const avail = new Map();
   for (const r of db.prepare('SELECT teacher_id, data FROM responses WHERE campaign_id = ?').all(c.id)) {
     try {
-      const a = JSON.parse(r.data || '{}').availability || {};
+      const a = safeJson(r.data, {}, 'fiche enseignant')?.availability || {};
       avail.set(r.teacher_id, Object.values(a).filter((v) => v === 'preferred' || v === 'possible').length);
     } catch { /* fiche illisible */ }
   }

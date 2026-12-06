@@ -293,3 +293,14 @@ n'embarque plus le serveur.
 Les liens personnels des enseignants sont courts et lisibles : `…/v/k7qm-2tra-p9xe` (au lieu de 43 caractères).
 Les anciens liens restent valables. Dans Messages, « Copier le texte » copie l'e-mail avec un lien cliquable
 « Ouvrir ma fiche de vœux » : collé dans Outlook ou Gmail, l'adresse n'apparaît plus en entier.
+
+## Version 1.9.4 : fiabilité
+
+- **Données imparfaites tolérées** : une fiche enregistrée par une ancienne version, incomplète ou abîmée est réparée
+  à la lecture (champ par champ) au lieu de bloquer un écran. Ce qui est illisible est noté dans le journal.
+- **Réglages › Diagnostic** : état de chaque écran (✓ / ✗) et journal des erreurs récentes, à envoyer en capture en cas de souci.
+- **Mise en ligne sûre** : tous les tests (dont « données abîmées » sur tous les écrans) passent avant toute mise en ligne ;
+  après, chaque écran est contrôlé et, s'il fonctionnait avant et plus maintenant, la version précédente est remise
+  en place automatiquement.
+- **Surveillance toutes les heures** (Actions › Surveillance) : en cas de problème, e-mail de GitHub et « issue » d'alerte,
+  fermée automatiquement quand tout refonctionne. `GET /api/health` : état des écrans, sans aucune donnée.

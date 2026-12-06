@@ -1,4 +1,6 @@
 /** Réglages, sauvegarde, version des données (travail à plusieurs). */
+import { runHealthChecks } from '../../lib/health.js';
+import { clearIssues, recentIssues } from '../../lib/errors.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db, projectRoot, dbPath, isCloud } from '../../db/connection.js';
@@ -12,6 +14,13 @@ import { appUrl, getSetting, setSetting, lanAddresses, isDesktop, passwordSource
 import { conflict, parse, str } from './common.js';
 
 const router = Router();
+
+/** Diagnostic (Réglages) : état de chaque écran + journal des erreurs récentes. */
+router.get('/health', (_req, res) => res.json({ ...runHealthChecks(), issues: recentIssues(50) }));
+router.delete('/health/issues', (_req, res) => {
+  clearIssues();
+  res.json({ ...runHealthChecks(), issues: [] });
+});
 
 /* ---------- réglages ---------- */
 

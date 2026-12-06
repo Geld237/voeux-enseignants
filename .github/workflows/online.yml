@@ -15,7 +15,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 1. Rien n'est mis en ligne si un seul test échoue (dont le test « données abîmées » sur tous les écrans).
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --ignore-scripts
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      - run: npm test
+
   deploy:
+    needs: tests
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -73,6 +88,15 @@ jobs:
         continue-on-error: true
         run: npx wrangler d1 delete voeux-enseignants -y || echo "Déjà supprimée."
 
+      # 2. État de l'espace en ligne AVANT la mise à jour (pour savoir si une panne viendrait de la mise à jour).
+      - name: Contrôle avant mise à jour
+        run: |
+          SUB=$(curl -fsS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain" | jq -r '.result.subdomain // empty' || true)
+          echo "HEALTH_URL=https://voeux-enseignants.$SUB.workers.dev/api/health" >> "$GITHUB_ENV"
+          PRE=$(curl -s --max-time 30 "https://voeux-enseignants.$SUB.workers.dev/api/health" | jq -r '.ok // false' 2>/dev/null || echo false)
+          echo "Avant : tout fonctionne = $PRE"
+          echo "PRE_OK=$PRE" >> "$GITHUB_ENV"
+
       - name: Mettre en ligne
         working-directory: online
         run: |
@@ -96,3 +120,28 @@ jobs:
             echo "Premier compte : code d'installation à lire dans Cloudflare › Compute › Workers › voeux-enseignants › Settings › Variables (SETUP_CODE)."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "Adresse : $URL"
+
+      # 3. Contrôle APRÈS la mise à jour : chaque écran est recalculé. Si tout marchait avant et plus maintenant,
+      #    la version précédente est remise en place automatiquement, et ce déploiement échoue (e-mail de GitHub).
+      - name: Contrôle après mise à jour (retour automatique en cas de problème)
+        working-directory: online
+        run: |
+          OK=false
+          for i in 1 2 3 4 5 6; do
+            sleep 15
+            BODY=$(curl -s --max-time 30 "$HEALTH_URL" || true)
+            echo "Essai $i : $BODY"
+            if [ "$(echo "$BODY" | jq -r '.ok // false' 2>/dev/null)" = "true" ]; then OK=true; break; fi
+          done
+          if [ "$OK" = "true" ]; then
+            echo "✓ Tous les écrans fonctionnent après la mise à jour." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$PRE_OK" = "true" ]; then
+            echo "::error::Un écran ne fonctionne plus après la mise à jour : retour automatique à la version précédente."
+            npx wrangler rollback -y --message "Retour automatique : contrôle après mise à jour échoué ($GITHUB_SHA)"
+            echo "✗ Mise à jour annulée automatiquement : la version précédente est en place." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::error::L'espace en ligne avait déjà un problème avant cette mise à jour, et l'a toujours : voir Réglages › Diagnostic."
+          fi
+          exit 1

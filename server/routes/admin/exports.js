@@ -1,8 +1,9 @@
 /** Exports CSV / JSON (suivi, répartition). */
+import { safeJson } from '../../lib/safe.js';
 import { Router } from 'express';
 import { db } from '../../db/connection.js';
 import * as R from '../../lib/responses.js';
-import { formatWeeks } from '../../../shared/schemas.js';
+import { formatWeeks, normalizeDraft } from '../../../shared/schemas.js';
 import { campaignOf } from './common.js';
 import { repartition } from './repartition.js';
 
@@ -70,7 +71,7 @@ router.get('/export.csv', (_req, res) => {
     .all(c.id);
   const assignments = db.prepare('SELECT * FROM assignments WHERE campaign_id = ?').all(c.id);
   for (const r of rows) {
-    const d = JSON.parse(r.data);
+    const d = normalizeDraft(safeJson(r.data, {}, 'fiche enseignant'));
     for (const w of d.wishes || []) {
       const course = courses.get(w.courseId);
       if (!course) continue;
@@ -99,7 +100,7 @@ router.get('/export.json', (_req, res) => {
          FROM responses r JOIN teachers t ON t.id = r.teacher_id WHERE r.campaign_id = ?`
     )
     .all(c.id)
-    .map(({ data, ...r }) => ({ ...r, fiche: JSON.parse(data) }));
+    .map(({ data, ...r }) => ({ ...r, fiche: safeJson(data, null, 'fiche enseignant') }));
   res.set('Content-Disposition', 'attachment; filename="voeux-export.json"');
   res.json({
     campaign: { label: c.label, opensAt: c.opensAt, closesAt: c.closesAt, config: c.config },
