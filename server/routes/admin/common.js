@@ -4,7 +4,11 @@ import * as R from '../../lib/responses.js';
 
 /* ---------- utilitaires ---------- */
 
-export const campaignOf = () => R.getCurrentCampaign();
+export const campaignOf = () => {
+  const c = R.getCurrentCampaign();
+  if (!c) throw Object.assign(new Error('Aucune campagne en cours : créez-la dans Organisation › Calendrier, ou importez vos données (Réglages › Transférer les données).'), { status: 409, expose: true, type: 'no_campaign' });
+  return c;
+};
 export function parse(schema, body, res) {
   const p = schema.safeParse(body);
   if (!p.success) {

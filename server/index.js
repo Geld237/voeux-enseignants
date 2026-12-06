@@ -82,11 +82,13 @@ export function createApp() {
     app.get(/^\/(?!api\/).*/, (_req, res) => res.sendFile(path.join(dist, 'index.html')));
   }
 
-  app.use((err, _req, res, _next) => {
+  app.use((err, req, res, _next) => {
     if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'bad_json' });
-    if (err.status && err.status < 500) return res.status(err.status).json({ error: err.type || 'bad_request' });
-    console.error(err);
-    res.status(500).json({ error: 'server_error' });
+    if (err.status && err.status < 500) return res.status(err.status).json({ error: err.type || 'bad_request', ...(err.expose && { message: err.message }) });
+    console.error(req.method, req.originalUrl, err);
+    // Espace équipe : la cause technique est affichée (sans détail interne côté enseignants), pour pouvoir la corriger.
+    const admin = req.originalUrl.startsWith('/api/admin/');
+    res.status(500).json({ error: 'server_error', ...(admin && { detail: `${req.method} ${req.path} — ${String(err?.message || err).slice(0, 300)}` }) });
   });
   return app;
 }

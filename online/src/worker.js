@@ -57,9 +57,15 @@ export class VoeuxApp extends DurableObject {
   }
 
   async fetch(request) {
-    await this.ready;
-    if (Math.random() < 0.02) this.purge();
-    return this.handler.fetch(request, this.env, this.ctx);
+    try {
+      await this.ready;
+      if (Math.random() < 0.02) this.purge();
+      return await this.handler.fetch(request, this.env, this.ctx);
+    } catch (e) {
+      // Erreur au démarrage de la base ou hors d'Express : réponse lisible plutôt qu'une page d'erreur muette.
+      console.error('Objet VoeuxApp :', e);
+      return Response.json({ error: 'server_error', detail: `démarrage — ${String(e?.message || e).slice(0, 300)}` }, { status: 500 });
+    }
   }
 }
 
@@ -77,7 +83,13 @@ export default {
         region = 'local';
         console.warn(e.message);
       }
-      const res = await ns.get(ns.idFromName('principal')).fetch(request);
+      let res;
+      try {
+        res = await ns.get(ns.idFromName('principal')).fetch(request);
+      } catch (e) {
+        console.error('Accès à la base :', e);
+        return Response.json({ error: 'server_error', detail: `accès à la base — ${String(e?.message || e).slice(0, 300)}` }, { status: 500 });
+      }
       const out = new Response(res.body, res);
       out.headers.set('X-Data-Region', region);
       return out;
