@@ -7,7 +7,7 @@
  */
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { api } from '../../api.js';
-import { Button, Card, Chip, Field, Select, inputClass } from '../../components/ui.jsx';
+import { Button, Card, Chip, Field, Segmented, Select, inputClass } from '../../components/ui.jsx';
 import { Badge, Feedback, Loading, NumberCell, PageTitle, Stat, fmtHours, parseDecimal, useAction, useIsPhone, useLoad } from './common.jsx';
 
 const EMPTY = { code: '', apogee: '', title: '', semester: 'S1', parcours: null, kind: 'R', pnCm: null, pnTd: null, pnTp: null, toConfirm: false };
@@ -17,12 +17,17 @@ export default function AdminRepartition() {
   const [data, setData, { error }] = useLoad('/api/admin/courses');
   const [action, run, clear] = useAction();
   const [semester, setSemester] = useState('all');
+  // Semestres impairs (S1, S3, S5) ou pairs (S2, S4, S6) : par défaut, ceux de la campagne en cours.
+  const [parity, setParity] = useState(null);
   const [parcours, setParcours] = useState('all');
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(null);
   const [panel, setPanel] = useState(null);
 
-  const courses = data?.courses || [];
+  const activeParity = data?.semesters?.some((x) => x.active && Number(x.key.slice(1)) % 2 === 0) ? 'even' : 'odd';
+  const par = parity || activeParity;
+  const inParity = (sem) => par === 'all' || (Number(String(sem).slice(1)) % 2 === 1) === (par === 'odd');
+  const courses = (data?.courses || []).filter((c) => inParity(c.semester));
   const q = query.trim().toLowerCase();
   const shown = courses.filter(
     (c) =>
@@ -33,9 +38,10 @@ export default function AdminRepartition() {
   const totals = useMemo(() => {
     const t = { need: 0, unknown: 0, requested: 0, assigned: 0 };
     for (const c of shown) {
+      // Case vide = pas de CM / TD / TP pour cette ressource ; « sans volume » = aucune des trois renseignée.
+      if (['CM', 'TD', 'TP'].every((k) => c.need[k] === null)) t.unknown += 1;
       for (const k of ['CM', 'TD', 'TP']) {
-        if (c.need[k] === null) t.unknown += 1;
-        else t.need += c.need[k];
+        if (c.need[k] !== null) t.need += c.need[k];
         t.requested += c.requested[k];
         t.assigned += c.assigned[k];
       }
@@ -71,7 +77,7 @@ export default function AdminRepartition() {
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Stat label="Ressources affichées" value={shown.length} />
-        <Stat label="Besoin (h enseignant)" value={fmtHours(totals.need)} hint={totals.unknown ? `${totals.unknown} volume(s) non renseigné(s)` : null} />
+        <Stat label="Besoin (h enseignant)" value={fmtHours(totals.need)} hint={totals.unknown ? `${totals.unknown} ressource(s) sans volume` : null} />
         <Stat label="Demandé dans les fiches" value={fmtHours(totals.requested)} tone="blue" />
         <Stat label="Affecté" value={fmtHours(totals.assigned)} tone={totals.need && totals.assigned >= totals.need ? 'green' : 'amber'}
           hint={totals.need ? `${Math.round((totals.assigned / totals.need) * 100)} % du besoin` : null} />
@@ -90,7 +96,10 @@ export default function AdminRepartition() {
       <Card className="space-y-2 p-4">
         <input type="search" placeholder="Rechercher un code ou un intitulé…" className={inputClass(false)} value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="flex flex-wrap gap-1.5">
-          {[{ key: 'all', label: 'Tous les semestres' }, ...data.semesters].map((s) => (
+          <Segmented name="Semestres" value={par} onChange={(v) => { setParity(v); setSemester('all'); }}
+            options={[{ value: 'odd', label: 'Semestres impairs' }, { value: 'even', label: 'Semestres pairs' }, { value: 'all', label: 'Toute l’année' }]} />
+          <span className="mx-1 hidden w-px bg-slate-200 sm:block" />
+          {[{ key: 'all', label: par === 'odd' ? 'S1, S3, S5' : par === 'even' ? 'S2, S4, S6' : 'Tous les semestres' }, ...data.semesters.filter((x) => inParity(x.key))].map((s) => (
             <Chip key={s.key} active={semester === s.key} onClick={() => setSemester(s.key)}>{s.label}</Chip>
           ))}
           <span className="mx-1 hidden w-px bg-slate-200 sm:block" />

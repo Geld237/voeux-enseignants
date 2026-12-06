@@ -328,3 +328,14 @@ avant chaque mise en ligne.
   déplacer l'une des séances à la main déplace l'autre avec elle. Dans sa fiche, l'enseignant peut le demander
   (« En même temps qu'un autre groupe ») ; la demande apparaît dans les avertissements de la génération.
 - **Logiciel de bureau** : les onglets du haut répondent au clic sur toute leur hauteur.
+
+## Version 1.11 : répartition sur l'année (semestres impairs et pairs)
+
+- **Catalogue complet S1 à S6** d'après le tableau de charge du département (« Formation GEA FI 2026-2027 ») :
+  171 ressources et SAÉ avec code Apogée, intitulé, parcours et volumes du programme (CM pour la promotion,
+  TD et TP par groupe). Pas de noms d'enseignants dans le dépôt.
+- **Tableau de répartition** : sélecteur « Semestres impairs / Semestres pairs / Toute l'année » (par défaut, ceux
+  de la campagne), puis les semestres correspondants. Le besoin en heures est calculé dès l'ouverture.
+- Groupes des semestres pairs (S2, S4, S6) créés sur le modèle de S1, S3, S5 (à ajuster dans Organisation › Groupes).
+- Mise à jour automatique, une seule fois, de l'espace en ligne : ressources manquantes ajoutées, codes Apogée et
+  volumes complétés là où ils manquaient ; ce que l'équipe avait saisi est conservé.

@@ -49,3 +49,31 @@ test('anciennes salles de démonstration remplacées par les salles GEA, sans ri
   applyDataMigrations();
   assert.equal(db.prepare("SELECT COUNT(*) n FROM rooms WHERE name = 'Q300'").get().n, 0);
 });
+
+test('catalogue officiel S1 à S6 : semestres pairs ajoutés, volumes complétés, saisies de l’équipe gardées', () => {
+  const camp = db.prepare('SELECT id FROM campaigns').get();
+  // Base « ancienne version » : seulement S1, S3, S5, sans volumes, avec des codes « SAÉ » accentués
+  db.prepare("DELETE FROM courses WHERE semester IN ('S2', 'S4', 'S6')").run();
+  db.prepare("DELETE FROM groups WHERE semester IN ('S2', 'S4', 'S6')").run();
+  db.prepare('UPDATE courses SET pn_cm = NULL, pn_td = NULL, pn_tp = NULL, apogee_code = NULL').run();
+  db.prepare("UPDATE courses SET code = 'SAÉ 1.01', to_confirm = 1, title = 'à vérifier' WHERE code = 'SAE 1.01'").run();
+  db.prepare("UPDATE courses SET pn_td = 99 WHERE code = 'R1.07'").run(); // corrigé par l'équipe
+  const before = db.prepare('SELECT COUNT(*) n FROM courses').get().n;
+  db.prepare("DELETE FROM settings WHERE key = 'migration:catalogue-gea-s1-s6'").run();
+
+  applyDataMigrations();
+  const by = (code) => db.prepare('SELECT * FROM courses WHERE code = ?').get(code);
+  for (const s of ['S2', 'S4', 'S6']) {
+    assert.ok(db.prepare('SELECT COUNT(*) n FROM courses WHERE semester = ?').get(s).n >= 20, `${s} vide`);
+    assert.ok(db.prepare("SELECT COUNT(*) n FROM groups WHERE semester = ? AND type = 'TD'").get(s).n >= 4, `groupes ${s}`);
+  }
+  assert.equal(by('R1.02').pn_cm, 38);
+  assert.equal(by('R1.02').apogee_code, 'VGER102');
+  assert.equal(by('R1.07').pn_td, 99); // valeur de l'équipe conservée
+  const sae = by('SAÉ 1.01'); // pas de doublon « SAE 1.01 » : même ressource
+  assert.ok(sae && !by('SAE 1.01'));
+  assert.equal(sae.to_confirm, 0);
+  assert.match(sae.title, /organisation/);
+  assert.equal(by('R4.GPRH.8').parcours, 'GPRH');
+  assert.ok(db.prepare('SELECT COUNT(*) n FROM courses').get().n > before);
+});

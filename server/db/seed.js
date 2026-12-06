@@ -38,12 +38,12 @@ function buildWeeks() {
  */
 const BUT23 = [['GC2F1', 'GC2F'], ['GC2F2', 'GC2F'], ['CG2P', 'CG2P'], ['GPRH', 'GPRH'], ['GEMA', 'GEMA']];
 export const defaultGroups = [
-  ...[1, 2, 3, 4, 5].flatMap((n) => [
-    ['S1', `TD${n}`, 'TD', null, null, 28],
-    ['S1', `TP${n}A`, 'TP', null, `TD${n}`, 14],
-    ['S1', `TP${n}B`, 'TP', null, `TD${n}`, 14],
-  ]),
-  ...['S3', 'S5'].flatMap((sem) =>
+  ...['S1', 'S2'].flatMap((sem) => [1, 2, 3, 4, 5].flatMap((n) => [
+    [sem, `TD${n}`, 'TD', null, null, 28],
+    [sem, `TP${n}A`, 'TP', null, `TD${n}`, 14],
+    [sem, `TP${n}B`, 'TP', null, `TD${n}`, 14],
+  ])),
+  ...['S3', 'S4', 'S5', 'S6'].flatMap((sem) =>
     BUT23.flatMap(([g, p]) => [
       [sem, g, 'TD', p, null, 26],
       [sem, `${g}-A`, 'TP', p, g, 13],
@@ -152,6 +152,29 @@ export function applyDataMigrations() {
         else if (OLD_DEMO_ROOMS.includes(name)) db.prepare('DELETE FROM rooms WHERE id = ?').run(r.id);
       }
       mark('migration:salles-gea-2026');
+    })();
+  }
+
+  // Catalogue officiel S1 à S6 (tableau de charge du département) : ressources manquantes ajoutées, codes Apogée et
+  // volumes du programme complétés là où ils manquaient ; ce que l'équipe a déjà saisi n'est pas écrasé.
+  // Groupes des semestres pairs (S2, S4, S6) créés sur le modèle des impairs s'il n'y en a pas.
+  if (!done('migration:catalogue-gea-s1-s6')) {
+    db.transaction(() => {
+      const norm = (c) => String(c).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\s+/g, '').replace(/\.0+(\d)/g, '.$1');
+      const existing = new Map(db.prepare('SELECT * FROM courses WHERE campaign_id = ?').all(camp.id).map((c) => [norm(c.code), c]));
+      const ins = db.prepare(`INSERT INTO courses (campaign_id, code, apogee_code, title, semester, parcours, kind, pn_cm, pn_td, pn_tp, to_confirm)
+                              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`);
+      for (const c of catalogue) {
+        const old = existing.get(norm(c.code));
+        if (!old) { ins.run(camp.id, c.code, c.apogee, c.title, c.semester, c.parcours, c.kind, c.pnCm, c.pnTd, c.pnTp); continue; }
+        db.prepare(`UPDATE courses SET apogee_code = COALESCE(apogee_code, ?), pn_cm = COALESCE(pn_cm, ?), pn_td = COALESCE(pn_td, ?), pn_tp = COALESCE(pn_tp, ?),
+                      title = CASE WHEN to_confirm = 1 THEN ? ELSE title END, to_confirm = 0 WHERE id = ?`)
+          .run(c.apogee, c.pnCm, c.pnTd, c.pnTp, c.title, old.id);
+      }
+      const have = new Set(db.prepare('SELECT DISTINCT semester FROM groups WHERE campaign_id = ?').all(camp.id).map((g) => g.semester));
+      const missing = defaultGroups.filter(([sem]) => !have.has(sem));
+      if (missing.length) seedGroups(camp.id, missing);
+      mark('migration:catalogue-gea-s1-s6');
     })();
   }
 

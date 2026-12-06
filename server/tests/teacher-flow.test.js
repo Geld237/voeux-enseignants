@@ -113,7 +113,7 @@ test('parcours complet enseignant', async () => {
 
   const config = me.body.campaign.config;
   const r101 = courses.find((x) => x.code === 'R1.01');
-  const sae = courses.find((x) => x.code === 'SAÉ 1.01');
+  const sae = courses.find((x) => x.code === 'SAE 1.01');
   const full = Object.fromEntries(
     config.days.flatMap((d) => config.slots.map((s) => [`${d.key}|${s}`, d.key === 'FRI' ? 'unavailable' : 'possible']))
   );
@@ -139,8 +139,8 @@ test('parcours complet enseignant', async () => {
       {
         courseId: r101.id,
         interventions: [
-          { type: 'CM', hoursPerGroup: 12, sessionLength: 1.5, weeks: [37, 38, 39, 40, 41, 42, 43, 45] },
-          { type: 'TD', groups: ['TD1', 'TD2'], hoursPerGroup: 15, sessionLength: 1.5, weeks: [39, 40, 41, 42, 43, 45, 46, 47, 48, 49] },
+          { type: 'CM', hoursPerGroup: 9, sessionLength: 1.5, weeks: [37, 38, 39, 40, 41, 42, 43, 45] },
+          { type: 'TD', groups: ['TD1', 'TD2'], hoursPerGroup: 12, sessionLength: 1.5, weeks: [39, 40, 41, 42, 43, 45, 46, 47, 48, 49] },
         ],
         evaluation: { kind: 'common', duration: 2, weeks: [50] },
         rooms: ['projector'],
@@ -169,7 +169,7 @@ test('parcours complet enseignant', async () => {
 
   // Vue « à plat » : une ligne par intervention, séances calculées
   const flat = db.prepare('SELECT type, sessions, weeks FROM wishes ORDER BY id').all();
-  assert.deepEqual(flat.map((f) => [f.type, f.sessions]), [['CM', 8], ['TD', 10], ['TD', 2]]);
+  assert.deepEqual(flat.map((f) => [f.type, f.sessions]), [['CM', 6], ['TD', 8], ['TD', 2]]);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM availabilities WHERE day = 'XXX'").get().n, 0);
 
   // Aucun e-mail envoyé ; la boîte de démo montre les invitations préparées
