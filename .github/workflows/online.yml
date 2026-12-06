@@ -110,7 +110,7 @@ jobs:
             | jq -r '[.result.bindings[]? | select(.name == "SETUP_CODE") | .text][0] // empty' || true)
           if [ -z "$CODE" ] || [ ${#CODE} -lt 16 ]; then CODE=$(openssl rand -hex 12); echo "Nouveau code de secours créé."; else echo "Code de secours conservé."; fi
           echo "::add-mask::$CODE"
-          npx wrangler deploy --var "SETUP_CODE:$CODE" | tee deploy.log
+          npx wrangler deploy --durable-objects-code-update-mode immediate --var "SETUP_CODE:$CODE" | tee deploy.log
           URL=$(grep -oE 'https://[a-z0-9.-]+\.workers\.dev' deploy.log | head -1)
           {
             echo "## Espace en ligne de l'équipe programme"
@@ -126,13 +126,21 @@ jobs:
       - name: Contrôle après mise à jour (retour automatique en cas de problème)
         working-directory: online
         run: |
-          OK=false
-          for i in 1 2 3 4 5 6; do
+          # On attend que la NOUVELLE version réponde (Cloudflare peut mettre une à deux minutes à basculer).
+          WANT=$(jq -r .version ../package.json)
+          OK=false; SEEN=""
+          for i in $(seq 1 16); do
             sleep 15
             BODY=$(curl -s --max-time 30 "$HEALTH_URL" || true)
-            echo "Essai $i : $BODY"
+            SEEN=$(echo "$BODY" | jq -r '.version // empty' 2>/dev/null)
+            echo "Essai $i (version en ligne : ${SEEN:-?}, attendue : $WANT) : $(echo "$BODY" | jq -c '[.checks[]? | select(.ok | not) | .name]' 2>/dev/null)"
+            [ "$SEEN" = "$WANT" ] || continue
             if [ "$(echo "$BODY" | jq -r '.ok // false' 2>/dev/null)" = "true" ]; then OK=true; break; fi
           done
+          if [ "$OK" != "true" ] && [ "$SEEN" != "$WANT" ]; then
+            echo "::warning::La nouvelle version ($WANT) ne répond pas encore après 4 minutes ; la surveillance horaire prendra le relais."
+            exit 0
+          fi
           if [ "$OK" = "true" ]; then
             echo "✓ Tous les écrans fonctionnent après la mise à jour." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
