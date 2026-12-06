@@ -350,3 +350,10 @@ avant chaque mise en ligne.
   l'e-mail lus dans la fiche sont proposés (modifiables), puis « Créer l'enseignant et importer sa fiche ».
   La fiche est enregistrée en brouillon, à relire et valider.
 - Les lignes d'un semestre hors campagne (ex. S6 pendant les semestres impairs) sont signalées et ignorées.
+
+## Version 1.12.1 : emploi du temps au quart d'heure
+
+- La grille de l'emploi du temps passe de 30 à **15 minutes** : séances possibles à 10h15, 17h15, durées de 1 h 45…
+  Glisser, allonger ou raccourcir une séance se fait au quart d'heure.
+- La génération automatique privilégie les débuts de créneaux du département (8h30, 10h15, 13h30, 15h00…),
+  puis l'heure pleine. Les séances déjà placées restent valables.

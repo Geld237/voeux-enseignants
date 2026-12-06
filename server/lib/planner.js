@@ -117,14 +117,14 @@ const TOL = 0.25; // un quart d'heure de tolérance
 const fmt = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`;
 export const spanOf = (start, minutes) => `${fmt(start)}-${fmt(start + minutes)}`;
 
-/* ======================= Grille de 30 minutes ======================= */
+/* ======================= Grille de 15 minutes ======================= */
 
 /**
- * Les séances commencent à l'heure ou à la demie et durent un multiple de 30 minutes.
+ * Les séances commencent au quart d'heure (8h30, 10h15, 13h30…) et durent un multiple de 15 minutes.
  * Journée : de 8h00 (si l'enseignant l'accepte, sinon début du premier créneau de la grille)
  * jusqu'à la fin du dernier créneau de la grille de disponibilités.
  */
-export const STEP = 30;
+export const STEP = 15;
 export function dayWindow(cfg) {
   const starts = cfg.slots.map((s) => toMin(slotStart(s)));
   const ends = cfg.slots.map((s) => toMin(slotEnd(s)));
@@ -361,6 +361,7 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
   const org = draft.organisation || {};
   const { first, last } = dayWindow(cfg);
   const rooms = roomCandidates(ctx, a);
+  const slotStarts = new Set(cfg.slots.map((s) => toMin(slotStart(s))));
   const out = [];
   for (const dd of cfg.days) {
     const d = dd.key;
@@ -381,7 +382,8 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
       score -= load / 60;
       if (start < 8 * 60 + 30) score -= 1;
       if (end > 17 * 60 + 30) score -= 1.5;
-      if (start % 60 !== 0 && start !== first) score -= 0.2; // préférence légère pour l'heure pleine
+      // préférence légère pour les débuts de créneaux de la grille (8h30, 10h15…), puis l'heure pleine, puis la demie
+      if (!slotStarts.has(start)) score -= start % 60 === 0 ? 0.2 : start % 30 === 0 ? 0.3 : 0.6;
       if (!room && ctx.rooms.length) score -= 2;
       out.push({ day: d, start, end, room, score: Math.round(score * 10) / 10 });
     }
@@ -479,7 +481,7 @@ export function generate(campaignId, levelKey) {
       const place = (w) => {
         const left = job.remaining - doneH;
         if (left <= TOL) return false;
-        // dernière séance raccourcie au reliquat (au multiple de 30 min supérieur)
+        // dernière séance raccourcie au reliquat (au quart d'heure supérieur)
         const minutes = Math.min(plan.minutes, Math.max(STEP, Math.ceil((left * 60) / STEP) * STEP));
         const active = partners.filter((p) => p.job.remaining - p.done > TOL);
         let best = null;
@@ -765,7 +767,7 @@ export function exportRows(campaignId, levelKey, { perSession = false } = {}) {
     list.sort((x, y) => toMin(slotStart(x.slot)) - toMin(slotStart(y.slot)));
 
     // Fusion seulement pour une séance longue demandée (3 h, 4 h…) ; deux séances de 1h30 restent distinctes.
-    const long = false; // depuis la grille de 30 min, une séance = une ligne
+    const long = false; // depuis la grille au quart d'heure, une séance = une ligne
     let cur = null;
     for (const p of list) {
       if (long && cur && toMin(slotStart(p.slot)) - toMin(slotEnd(cur.slot)) <= 15) cur.slot = `${slotStart(cur.slot)}-${slotEnd(p.slot)}`;

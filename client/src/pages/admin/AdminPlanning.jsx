@@ -1,6 +1,6 @@
 /**
  * Onglet « Emploi du temps » : proposition de placement par niveau, puis ajustements à la main
- * sur une grille de 30 minutes.
+ * sur une grille au quart d'heure (15 minutes).
  *  - glisser une séance pour la déplacer (autre jour, autre horaire) ;
  *  - tirer son bord haut ou bas pour l'allonger ou la raccourcir ;
  *  - clic droit : verrouiller, changer de salle, durée, reproduire sur les autres semaines, supprimer… ;
@@ -22,7 +22,8 @@ const TYPE_STYLE = {
   EVAL: { box: 'bg-[#f3e8ff] border-[#7e22ce] text-[#4c1d95]', dot: 'bg-[#7e22ce]' },
 };
 const styleOf = (s) => (s.kind === 'eval' ? TYPE_STYLE.EVAL : TYPE_STYLE[s.type] || TYPE_STYLE.TD);
-const ROW = 22; // pixels pour 30 minutes
+const STEP = 15; // minutes : grille au quart d'heure (10h15, 17h15…)
+const ROW = 11; // pixels pour 15 minutes
 const fmtH = (h) => `${String(Math.round(h * 100) / 100).replace('.', ',')} h`;
 const fmtMonday = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
 const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
@@ -155,7 +156,7 @@ export default function AdminPlanning() {
   const { open, last } = data.grid;
   const top = open;
   const bottom = Math.max(last, 19 * 60);
-  const rows = (bottom - top) / 30;
+  const rows = (bottom - top) / STEP;
   const items = data.sessions.map((s) => ({ ...s, ...span(s.slot) }));
   const matches = (s) => !filter || (filter.startsWith('t:') ? String(s.teacherId) === filter.slice(2) : s.group === filter.slice(2));
   const wIdx = data.weeks.findIndex((w) => w.week === data.week);
@@ -175,7 +176,7 @@ export default function AdminPlanning() {
     let moved = false;
     const el = document.getElementById(`s-${s.id}`);
     const onMove = (ev) => {
-      const dy = Math.round((ev.clientY - y0) / ROW) * 30;
+      const dy = Math.round((ev.clientY - y0) / ROW) * STEP;
       if (Math.abs(ev.clientY - y0) > 3) moved = true;
       if (mode === 'move') {
         const col = Math.min(days.length - 1, Math.max(0, Math.floor((ev.clientX - grid.left - 56) / colW)));
@@ -184,14 +185,14 @@ export default function AdminPlanning() {
         ghost.end = ghost.start + dur;
         ghost.day = days[col].key;
         if (Math.abs(ev.clientX - e.clientX) > 3) moved = true;
-        el.style.transform = `translate(${(col - days.findIndex((d) => d.key === s.day)) * colW}px, ${((ghost.start - s.start) / 30) * ROW}px)`;
+        el.style.transform = `translate(${(col - days.findIndex((d) => d.key === s.day)) * colW}px, ${((ghost.start - s.start) / STEP) * ROW}px)`;
       } else if (mode === 'top') {
-        ghost.start = Math.min(s.end - 30, Math.max(top, s.start + dy));
-        el.style.top = `${((ghost.start - top) / 30) * ROW}px`;
-        el.style.height = `${((s.end - ghost.start) / 30) * ROW - 2}px`;
+        ghost.start = Math.min(s.end - STEP, Math.max(top, s.start + dy));
+        el.style.top = `${((ghost.start - top) / STEP) * ROW}px`;
+        el.style.height = `${((s.end - ghost.start) / STEP) * ROW - 2}px`;
       } else {
-        ghost.end = Math.max(s.start + 30, Math.min(bottom, s.end + dy));
-        el.style.height = `${((ghost.end - s.start) / 30) * ROW - 2}px`;
+        ghost.end = Math.max(s.start + STEP, Math.min(bottom, s.end + dy));
+        el.style.height = `${((ghost.end - s.start) / STEP) * ROW - 2}px`;
       }
       el.dataset.label = `${hhmm(ghost.start)} – ${hhmm(ghost.end)}`;
       el.classList.add('dragging');
@@ -215,10 +216,10 @@ export default function AdminPlanning() {
   const clickGrid = (e, dayKey) => {
     if (!adding) return;
     const rect = e.currentTarget.getBoundingClientRect();
-    const start = top + Math.floor((e.clientY - rect.top) / ROW) * 30;
+    const start = top + Math.floor((e.clientY - rect.top) / ROW) * STEP;
     const item = adding;
     setAdding(null);
-    create(item, dayKey, slotOf(start, start + Math.min(item.minutes, Math.ceil(((item.planned - item.placed) * 60) / 30) * 30)));
+    create(item, dayKey, slotOf(start, start + Math.min(item.minutes, Math.ceil(((item.planned - item.placed) * 60) / STEP) * STEP)));
   };
 
   const openSuggest = async (item) => {
@@ -237,7 +238,7 @@ export default function AdminPlanning() {
       <PageTitle title="Emploi du temps"
         actions={<a href="#export" className="text-[14px] font-semibold text-blue-900 hover:underline">Export Hyperplanning ↓</a>}>
         Proposition automatique par niveau, puis ajustements : glissez une séance pour la déplacer, tirez son bord pour changer sa durée,
-        clic droit pour plus d’options. Grille de 30 minutes.
+        clic droit pour plus d’options. Grille au quart d’heure.
       </PageTitle>
 
       <div className="flex flex-wrap items-center gap-2">
@@ -338,8 +339,8 @@ export default function AdminPlanning() {
                 </div>
                 <div className="relative grid" style={{ gridTemplateColumns: `56px repeat(${days.length}, 1fr)`, height: rows * ROW }}>
                   <div className="relative">
-                    {Array.from({ length: rows }, (_, i) => top + i * 30).filter((m) => m % 60 === 0).map((m) => (
-                      <div key={m} className="absolute right-2 -translate-y-1/2 text-[11px] tabular-nums text-slate-400" style={{ top: ((m - top) / 30) * ROW }}>{hhmm(m)}</div>
+                    {Array.from({ length: rows }, (_, i) => top + i * STEP).filter((m) => m % 60 === 0).map((m) => (
+                      <div key={m} className="absolute right-2 -translate-y-1/2 text-[11px] tabular-nums text-slate-400" style={{ top: ((m - top) / STEP) * ROW }}>{hhmm(m)}</div>
                     ))}
                   </div>
                   {days.map((d) => {
@@ -351,16 +352,16 @@ export default function AdminPlanning() {
                         onContextMenu={(e) => {
                           e.preventDefault();
                           const rect = e.currentTarget.getBoundingClientRect();
-                          setMenu({ x: e.clientX, y: e.clientY, day: d.key, start: top + Math.floor((e.clientY - rect.top) / ROW) * 30 });
+                          setMenu({ x: e.clientX, y: e.clientY, day: d.key, start: top + Math.floor((e.clientY - rect.top) / ROW) * STEP });
                         }}>
                         {Array.from({ length: rows }, (_, i) => (
-                          <div key={i} className={`absolute inset-x-0 border-t ${(top + i * 30) % 60 === 0 ? 'border-slate-200' : 'border-dashed border-slate-100'}`} style={{ top: i * ROW }} />
+                          (top + i * STEP) % 30 === 0 && <div key={i} className={`absolute inset-x-0 border-t ${(top + i * STEP) % 60 === 0 ? 'border-slate-200' : 'border-dashed border-slate-100'}`} style={{ top: i * ROW }} />
                         ))}
-                        {[11 * 60 + 30].map((m) => <div key={m} className="pointer-events-none absolute inset-x-0 bg-amber-50/60" style={{ top: ((m - top) / 30) * ROW, height: (150 / 30) * ROW }} title="Fenêtre du déjeuner" />)}
+                        {[11 * 60 + 30].map((m) => <div key={m} className="pointer-events-none absolute inset-x-0 bg-amber-50/60" style={{ top: ((m - top) / STEP) * ROW, height: (150 / STEP) * ROW }} title="Fenêtre du déjeuner" />)}
                         {data.room?.busy.filter((b) => b.day === d.key).map((b) => {
                           const sp = span(b.slot);
                           return <div key={b.slot} className="pointer-events-none absolute inset-x-0 rounded-sm border border-slate-300 bg-[repeating-linear-gradient(45deg,#e2e8f0_0_4px,transparent_4px_9px)]"
-                            style={{ top: ((sp.start - top) / 30) * ROW, height: ((sp.end - sp.start) / 30) * ROW }} title="Réservée (planning des salles)" />;
+                            style={{ top: ((sp.start - top) / STEP) * ROW, height: ((sp.end - sp.start) / STEP) * ROW }} title="Réservée (planning des salles)" />;
                         })}
                         {dayItems.map((s) => {
                           const l = lay.get(s.id);
@@ -372,7 +373,7 @@ export default function AdminPlanning() {
                               onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY, session: s }); }}
                               title={`${s.kind === 'eval' ? 'Évaluation — ' : ''}${s.code} — ${s.title}\n${s.type} ${s.group} · ${s.teacher}\n${hhmm(s.start)} – ${hhmm(s.end)} · ${s.room || 'sans salle'}${bad ? `\n⚠ ${s.conflicts.join('\n⚠ ')}` : ''}`}
                               className={`session group absolute cursor-grab overflow-hidden rounded-md border-l-[3px] px-1.5 py-0.5 text-[11px] leading-tight shadow-sm ${bad ? 'border-red-600 bg-red-50 text-red-900' : st.box} ${selected?.id === s.id ? 'ring-2 ring-blue-600' : ''} ${matches(s) ? '' : 'opacity-25'}`}
-                              style={{ top: ((s.start - top) / 30) * ROW + 1, height: ((s.end - s.start) / 30) * ROW - 2, left: `calc(${(l.lane / l.lanes) * 100}% + 2px)`, width: `calc(${100 / l.lanes}% - 4px)` }}>
+                              style={{ top: ((s.start - top) / STEP) * ROW + 1, height: ((s.end - s.start) / STEP) * ROW - 2, left: `calc(${(l.lane / l.lanes) * 100}% + 2px)`, width: `calc(${100 / l.lanes}% - 4px)` }}>
                               <div onPointerDown={(e) => startDrag(e, s, 'top')} className="absolute inset-x-0 top-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 group-hover:bg-black/10" />
                               {l.lanes >= 4 ? (
                                 <>
@@ -458,7 +459,7 @@ export default function AdminPlanning() {
             (r) => `${r.created} séance(s) ajoutée(s)${r.skipped.length ? ` ; ${r.skipped.length} semaine(s) impossible(s) : ${r.skipped.slice(0, 3).join(' · ')}` : ''}.`).then(() => load()),
           remove: (s) => window.confirm('Supprimer cette séance ?') && run(() => api('DELETE', `/api/admin/planning/sessions/${s.id}`), 'Séance supprimée.').then(() => { setSelected(null); load(); }),
           focus: (s) => { setFilter(`t:${s.teacherId}`); if (data.room) load(data.level, data.week, null); },
-          place: (item, dayKey, start) => create(item, dayKey, slotOf(start, start + Math.min(item.minutes, Math.ceil(((item.planned - item.placed) * 60) / 30) * 30))),
+          place: (item, dayKey, start) => create(item, dayKey, slotOf(start, start + Math.min(item.minutes, Math.ceil(((item.planned - item.placed) * 60) / STEP) * STEP))),
         }} />}
 
       <ExportSettings level={data.level} />
@@ -490,7 +491,7 @@ function ContextMenu({ menu, data, actions, onClose }) {
             </div>
           ) : <button type="button" className="block w-full rounded-md px-3 py-1.5 text-left text-[13px] hover:bg-slate-100" onClick={() => setSub('room')}>Changer de salle ›</button>}
           {sub === 'dur' ? (
-            [60, 90, 120, 150, 180, 240].map((m) => <Item key={m} onClick={() => actions.duration(s, m)}>{m === s.end - s.start ? '✓ ' : ''}{hhmm(m).replace('h00', ' h')}</Item>)
+            [60, 90, 105, 120, 150, 180, 240].map((m) => <Item key={m} onClick={() => actions.duration(s, m)}>{m === s.end - s.start ? '✓ ' : ''}{hhmm(m).replace('h00', ' h')}</Item>)
           ) : <button type="button" className="block w-full rounded-md px-3 py-1.5 text-left text-[13px] hover:bg-slate-100" onClick={() => setSub('dur')}>Durée ›</button>}
           <Sep />
           <Item onClick={() => actions.kind(s)}>{s.kind === 'eval' ? 'En faire une séance de cours' : 'En faire une séance d’évaluation'}</Item>

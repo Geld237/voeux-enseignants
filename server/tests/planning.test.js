@@ -145,14 +145,14 @@ test('régressions : groupe inconnu vs CM, début en milieu de semaine, semaine 
   assert.equal((await api('GET', '/api/admin/planning/hyperplanning.csv?level=BUT1%22x')).status, 422);
 });
 
-test('grille de 30 min : une séance par semaine, pause des étudiants, suggestions, agenda .ics', async () => {
+test('grille au quart d’heure : une séance par semaine, pause des étudiants, suggestions, agenda .ics', async () => {
   const g = await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
   assert.equal(g.status, 200);
   const ps = db.prepare(`SELECT p.*, a.per_week, a.group_name, a.type FROM placements p JOIN assignments a ON a.id = p.assignment_id
                           JOIN courses c ON c.id = a.course_id WHERE c.semester = 'S1'`).all();
   const m = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
-  // horaires sur la grille de 30 minutes
-  for (const p of ps.filter((x) => !x.locked)) assert.equal(m(p.slot) % 30, 0, p.slot);
+  // horaires sur la grille au quart d'heure
+  for (const p of ps.filter((x) => !x.locked)) assert.equal(m(p.slot) % 15, 0, p.slot);
   // une séance par semaine et par enseignement (norme)
   const perWeek = new Map();
   for (const p of ps.filter((x) => !x.locked)) perWeek.set(`${p.assignment_id}|${p.week}`, (perWeek.get(`${p.assignment_id}|${p.week}`) || 0) + 1);
@@ -168,7 +168,13 @@ test('grille de 30 min : une séance par semaine, pause des étudiants, suggesti
   assert.ok(Array.isArray(view.body.tally.teachers));
   const sug = await api('GET', `/api/admin/planning/suggest?assignmentId=${a}&week=${view.body.week}`);
   assert.equal(sug.status, 200);
-  for (const c of sug.body.suggestions) assert.equal(c.start % 30, 0);
+  for (const c of sug.body.suggestions) assert.equal(c.start % 15, 0);
+  // saisie au quart d'heure acceptée (10h15), pas à la minute près
+  const q = ps.find((p) => !p.locked);
+  const quart = await api('PUT', `/api/admin/planning/sessions/${q.id}`, { slot: '10:15-12:00', force: true });
+  assert.notEqual(quart.status, 422, JSON.stringify(quart.body));
+  const odd = await api('PUT', `/api/admin/planning/sessions/${q.id}`, { slot: '10:10-12:00', force: true });
+  assert.equal(odd.status, 422);
   const ics = await api('GET', `/api/admin/planning/teacher/${row.teacher_id}.ics`);
   assert.match(ics.body, /BEGIN:VCALENDAR[\s\S]*BEGIN:VEVENT[\s\S]*DTSTART;TZID=Europe\/Paris:\d{8}T\d{6}/);
   // déplacement à la main sur une 2e séance la même semaine : signalé

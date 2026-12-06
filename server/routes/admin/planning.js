@@ -95,8 +95,8 @@ function checkSlot(ctx, a, { week, day, slot, room }, kind = null) {
   const start = Number(m[1]) * 60 + Number(m[2]);
   const end = Number(m[3]) * 60 + Number(m[4]);
   const { open, last } = P.dayWindow(ctx.cfg);
-  if (start % P.STEP || end % P.STEP && end !== last) return 'Les séances commencent à l’heure ou à la demie.';
-  if (end - start < P.STEP || end - start > 8 * 60) return 'Durée invalide (de 30 min à 8 h).';
+  if (start % P.STEP || end % P.STEP && end !== last) return 'Les séances commencent et finissent au quart d’heure (ex. 10h15).';
+  if (end - start < P.STEP || end - start > 8 * 60) return 'Durée invalide (de 15 min à 8 h).';
   if (start < open || end > Math.max(last, 19 * 60)) return 'En dehors de la journée.';
   if (room && !ctx.rooms.some((r) => r.name === room)) return `La salle ${room} n’existe pas (onglet Salles).`;
   return null;
