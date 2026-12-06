@@ -53,19 +53,47 @@ export const defaultGroups = [
 ];
 
 /** Salles de démonstration : [nom, type, capacité, équipements] — le planning est généré. */
+/**
+ * Salles du département GEA, IUT de Villetaneuse (source : « SALLES IUT », document de l'IUT).
+ * [nom, type, capacité réelle, équipements, remarque]. Les grandes salles et amphis sont partagés par l'IUT (badge).
+ * Pas de vidéoprojecteur indiqué quand le document le signale cassé.
+ */
 export const defaultRooms = [
-  ['Amphi A', 'amphi', 180, ['projector']],
-  ['Amphi B', 'amphi', 120, ['projector']],
-  ['R300', 'info', 30, ['projector', 'computer']],
-  ['R302', 'info', 24, ['computer']],
-  ['R305', 'info', 30, ['projector', 'computer']],
-  ['P302', 'hybride', 32, ['projector', 'hybrid']],
-  ['Q309', 'td', 40, ['projector']],
-  ['S101', 'td', 30, ['projector']],
-  ['S102', 'td', 30, []],
-  ['S103', 'td', 32, ['projector']],
-  ['S104', 'td', 28, []],
+  ['Amphi 1', 'amphi', 200, ['projector'], 'Amphi de l’IUT, partagé (badge IUT)'],
+  ['Amphi 2', 'amphi', 200, ['projector'], 'Amphi de l’IUT, partagé (badge IUT)'],
+  ['M100', 'amphi', 82, ['projector'], 'Grande salle de l’IUT, partagée (badge IUT)'],
+  ['N107', 'amphi', 65, ['projector'], 'Grande salle de l’IUT, partagée (badge IUT)'],
+  ['N100', 'td', 44, ['projector'], 'Salle de l’IUT, partagée (badge IUT)'],
+  ['O102', 'td', 32, ['projector'], 'GEA — réservée à l’apprentissage (FA)'],
+  ['O104', 'td', 38, ['projector'], 'Formation continue GEA + CJ'],
+  ['O105', 'td', 10, [], 'Formation continue GEA + CJ — vidéoprojecteur cassé'],
+  ['O113', 'td', 20, ['projector'], 'GEA'],
+  ['P300', 'td', 38, ['projector'], 'GEA'],
+  ['P301', 'td', 38, ['projector'], 'GEA'],
+  ['P302', 'hybride', 31, ['projector', 'hybrid'], 'GEA — salle hybride'],
+  ['P303', 'td', 46, ['projector'], 'GEA'],
+  ['Q300', 'td', 58, [], 'GEA — vidéoprojecteur cassé'],
+  ['Q302', 'td', 36, ['projector'], 'GEA'],
+  ['Q303', 'td', 38, ['projector'], 'GEA'],
+  ['Q305', 'td', 34, ['projector'], 'GEA'],
+  ['Q307', 'td', 34, ['projector'], 'GEA'],
+  ['Q309', 'td', 38, ['projector'], 'GEA'],
+  ['R300', 'info', 26, ['computer'], 'Informatique GEA / CJ (badge)'],
+  ['R302', 'info', 26, ['computer'], 'Informatique GEA / CJ (badge)'],
+  ['R305', 'info', 26, ['computer'], 'Informatique GEA / CJ / INFO (badge)'],
+  ['S306', 'info', 24, ['computer'], 'Informatique GEA (badge)'],
+  ['S307', 'td', 7, [], 'GEA — petite salle'],
+  ['T206', 'hybride', 31, ['projector', 'hybrid'], 'Salle hybride STID / GEA / RT (badge, visio)'],
 ];
+
+/** Occupation fictive des salles (démonstration seulement) : environ un créneau sur trois. */
+const demoBusy = (config, r) => {
+  const busy = {};
+  config.days.forEach((d, i) => config.slots.forEach((s, j) => {
+    if ((i * 7 + j * 3 + r * 5) % 3 === 0) busy[`${d.key}|${s}`] = true;
+  }));
+  return busy;
+};
 
 export function seedGroups(campaignId, groups = defaultGroups) {
   const ins = db.prepare('INSERT INTO groups (campaign_id, semester, name, type, parcours, size, sort) VALUES (?, ?, ?, ?, ?, ?, ?)');
@@ -77,16 +105,65 @@ export function seedGroups(campaignId, groups = defaultGroups) {
   for (const [sem, name, , , parent] of groups) if (parent) setParent.run(ids.get(`${sem}/${parent}`), ids.get(`${sem}/${name}`));
 }
 
-export function seedRooms(campaignId, config) {
-  const ins = db.prepare('INSERT INTO rooms (campaign_id, name, kind, capacity, features, busy) VALUES (?, ?, ?, ?, ?, ?)');
-  defaultRooms.forEach(([name, kind, capacity, features], r) => {
-    // Occupation fictive mais stable : environ un créneau sur trois déjà réservé.
-    const busy = {};
-    config.days.forEach((d, i) => config.slots.forEach((s, j) => {
-      if ((i * 7 + j * 3 + r * 5) % 3 === 0) busy[`${d.key}|${s}`] = true;
-    }));
-    ins.run(campaignId, name, kind, capacity, JSON.stringify(features), JSON.stringify(busy));
+export function seedRooms(campaignId, config, { demo = false } = {}) {
+  const ins = db.prepare('INSERT INTO rooms (campaign_id, name, kind, capacity, features, busy, note) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  defaultRooms.forEach(([name, kind, capacity, features, note], r) => {
+    ins.run(campaignId, name, kind, capacity, JSON.stringify(features), JSON.stringify(demo ? demoBusy(config, r) : {}), note);
   });
+}
+
+/**
+ * Mises à jour ponctuelles des données (une seule fois chacune, notées dans les réglages) :
+ *  - salles-gea-2026 : remplace les salles de démonstration par les salles réelles du département GEA ;
+ *    une salle de l'ancienne liste déjà utilisée dans un emploi du temps est gardée (avec une remarque) ;
+ *    les occupations fictives de la démonstration sont effacées, celles saisies par l'équipe sont gardées.
+ *  - impair-2026 : campagne en cours sur les semestres impairs (S1, S3, S5).
+ */
+const OLD_DEMO_ROOMS = ['Amphi A', 'Amphi B', 'R300', 'R302', 'R305', 'P302', 'Q309', 'S101', 'S102', 'S103', 'S104'];
+export function applyDataMigrations() {
+  const done = (key) => db.prepare('SELECT 1 FROM settings WHERE key = ?').get(key);
+  const mark = (key) => db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run(key, new Date().toISOString());
+  const camp = db.prepare('SELECT id, config FROM campaigns ORDER BY opens_at DESC, id DESC LIMIT 1').get();
+  if (!camp) return;
+  let config;
+  try { config = { ...defaultCampaignConfig, ...JSON.parse(camp.config) }; } catch { config = { ...defaultCampaignConfig }; }
+
+  if (!done('migration:salles-gea-2026')) {
+    db.transaction(() => {
+      const existing = new Map(db.prepare('SELECT * FROM rooms WHERE campaign_id = ?').all(camp.id).map((r) => [r.name, r]));
+      const used = new Set(db.prepare('SELECT DISTINCT room FROM placements WHERE campaign_id = ? AND room IS NOT NULL').all(camp.id).map((r) => r.room));
+      const wanted = new Set(defaultRooms.map(([n]) => n));
+      const demoIndex = new Map(OLD_DEMO_ROOMS.map((n, i) => [n, i]));
+      defaultRooms.forEach(([name, kind, capacity, features, note]) => {
+        const old = existing.get(name);
+        if (!old) {
+          db.prepare('INSERT INTO rooms (campaign_id, name, kind, capacity, features, busy, note) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            .run(camp.id, name, kind, capacity, JSON.stringify(features), '{}', note);
+          return;
+        }
+        // Occupation identique à celle, fictive, de la démonstration : effacée. Sinon (saisie par l'équipe) : gardée.
+        const fake = demoIndex.has(name) && old.busy === JSON.stringify(demoBusy(config, demoIndex.get(name)));
+        db.prepare('UPDATE rooms SET kind = ?, capacity = ?, features = ?, note = ?, busy = ? WHERE id = ?')
+          .run(kind, capacity, JSON.stringify(features), note, fake ? '{}' : old.busy, old.id);
+      });
+      for (const [name, r] of existing) {
+        if (wanted.has(name)) continue;
+        if (used.has(name)) db.prepare('UPDATE rooms SET note = ? WHERE id = ?').run('Ancienne liste : utilisée dans l’emploi du temps, à remplacer puis supprimer', r.id);
+        else if (OLD_DEMO_ROOMS.includes(name)) db.prepare('DELETE FROM rooms WHERE id = ?').run(r.id);
+      }
+      mark('migration:salles-gea-2026');
+    })();
+  }
+
+  if (!done('migration:impair-2026')) {
+    if (config.parity !== 'odd') {
+      const saved = JSON.parse(camp.config);
+      saved.parity = 'odd';
+      delete saved.semesters; // déduits des niveaux et de la parité
+      db.prepare('UPDATE campaigns SET config = ?, label = REPLACE(label, \'Semestres pairs\', \'Semestres impairs\') WHERE id = ?').run(JSON.stringify(saved), camp.id);
+    }
+    mark('migration:impair-2026');
+  }
 }
 
 export const defaultCampaignConfig = {
@@ -165,7 +242,7 @@ export function seed({ withTeachers = true } = {}) {
     }
 
     seedGroups(campaignId);
-    seedRooms(campaignId, defaultCampaignConfig);
+    seedRooms(campaignId, defaultCampaignConfig, { demo: withTeachers });
 
     if (withTeachers) {
       const insTeacher = db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)');

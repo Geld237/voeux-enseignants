@@ -172,6 +172,7 @@ CREATE TABLE IF NOT EXISTS assignments (
   teacher_id   INTEGER NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
   hours        REAL NOT NULL DEFAULT 0,
   updated_at   TEXT,
+  sync_group   INTEGER,                    -- groupes en parallèle : même valeur = séances au même moment (groupes différents)
   per_week     INTEGER,                    -- séances par semaine autorisées (vide = norme : 1, ou 2 si la fiche le demande)
   UNIQUE (course_id, type, group_name)
 );

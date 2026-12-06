@@ -40,7 +40,7 @@ export function loadContext(campaignId) {
   const cfg = campaign.config;
   const courses = new Map(R.getCourses(campaignId).map((c) => [c.id, c]));
   const teachers = new Map(db.prepare('SELECT id, last_name, first_name, email FROM teachers').all().map((t) => [t.id, t]));
-  const assignments = db.prepare('SELECT id, course_id AS courseId, type, group_name AS groupName, teacher_id AS teacherId, hours, per_week AS perWeek FROM assignments WHERE campaign_id = ?').all(campaignId);
+  const assignments = db.prepare('SELECT id, course_id AS courseId, type, group_name AS groupName, teacher_id AS teacherId, hours, per_week AS perWeek, sync_group AS syncGroup FROM assignments WHERE campaign_id = ?').all(campaignId);
   const drafts = new Map();
   for (const r of db.prepare('SELECT teacher_id, data FROM responses WHERE campaign_id = ?').all(campaignId)) {
     try {
@@ -440,6 +440,25 @@ export function generate(campaignId, levelKey) {
     const { list, size } = roomCandidates(ctx, a);
     return { a, course, plan, wk, order, remaining, roomsOk: list.length > 0, size, slots: 0 };
   });
+  // Groupes en parallèle (Répartition) : le « meneur » (le plus gros volume) place ses séances, ses partenaires
+  // sont placés au même moment, chacun dans sa salle. Impossible si deux d'entre eux partagent un enseignant ou un groupe.
+  const followers = new Set();
+  const bundles = new Map();
+  for (const job of jobs) if (job.a.syncGroup) {
+    if (!bundles.has(job.a.syncGroup)) bundles.set(job.a.syncGroup, []);
+    bundles.get(job.a.syncGroup).push(job);
+  }
+  for (const list of bundles.values()) {
+    if (list.length < 2) continue;
+    const label = list.map((j) => `${j.course.code} ${j.a.type} ${describe(ctx, j.a).group}`).join(' + ');
+    const clash = list.some((x, i) => list.slice(i + 1).some((y) => x.a.teacherId === y.a.teacherId
+      || st.atomsOf(x.a).some((u) => st.atomsOf(y.a).includes(u))));
+    if (clash) { warnings.push(`${label} : groupes en parallèle impossibles (même enseignant ou groupes qui se recoupent) — placés séparément.`); continue; }
+    list.sort((x, y) => y.remaining - x.remaining);
+    const [lead, ...rest] = list;
+    lead.partners = rest.map((j) => ({ job: j, done: 0 }));
+    for (const j of rest) followers.add(j);
+  }
   // Les plus contraints d'abord : CM, puis les enseignants qui ont le moins de disponibilités, puis les gros volumes.
   const freeness = (a) => {
     const av = ctx.drafts.get(a.teacherId)?.availability || {};
@@ -449,7 +468,9 @@ export function generate(campaignId, levelKey) {
 
   db.transaction(() => {
     for (const job of jobs) {
+      if (followers.has(job)) continue; // placé avec son meneur
       const { a, plan } = job;
+      const partners = job.partners || [];
       const usual = new Map();
       const used = new Set();
       let doneH = 0;
@@ -460,11 +481,37 @@ export function generate(campaignId, levelKey) {
         if (left <= TOL) return false;
         // dernière séance raccourcie au reliquat (au multiple de 30 min supérieur)
         const minutes = Math.min(plan.minutes, Math.max(STEP, Math.ceil((left * 60) / STEP) * STEP));
-        const [best] = candidates(ctx, st, a, w, minutes, { usual, limit: 1 });
+        const active = partners.filter((p) => p.job.remaining - p.done > TOL);
+        let best = null;
+        let partnerRooms = [];
+        if (!active.length) [best] = candidates(ctx, st, a, w, minutes, { usual, limit: 1 });
+        else {
+          // Premier créneau où le meneur ET tous ses partenaires sont libres, chacun avec sa salle.
+          for (const c of candidates(ctx, st, a, w, minutes, { usual })) {
+            const taken = new Set(c.room ? [c.room] : []);
+            const roomsFor = [];
+            const ok = active.every((p) => {
+              if (check(ctx, st, p.job.a, w, c.day, c.start, c.end, null).length) return false;
+              const list = roomCandidates(ctx, p.job.a).list.filter((x) => !taken.has(x.name));
+              const room = freeRoom(ctx, st, list, w, c.day, c.start, c.end);
+              if (list.length && !room) return false;
+              if (room) taken.add(room);
+              roomsFor.push(room);
+              return true;
+            });
+            if (ok) { best = c; partnerRooms = roomsFor; break; }
+          }
+        }
         if (!best) return false;
         const slot = spanOf(best.start, minutes);
         const r = ins.run(campaignId, a.id, w, best.day, slot, best.room, null);
         st.add(a, w, best.day, slot, best.room, Number(r.lastInsertRowid));
+        active.forEach((p, i) => {
+          const rr = ins.run(campaignId, p.job.a.id, w, best.day, slot, partnerRooms[i], null);
+          st.add(p.job.a, w, best.day, slot, partnerRooms[i], Number(rr.lastInsertRowid));
+          p.done += minutes / 60;
+          placed += 1;
+        });
         usual.set(`${best.day}|${best.start}`, (usual.get(`${best.day}|${best.start}`) || 0) + 1);
         used.add(w);
         if (!best.room && ctx.rooms.length) withoutRoom += 1;
@@ -487,6 +534,13 @@ export function generate(campaignId, levelKey) {
       }
       placedH += doneH;
       const label = `${job.course.code} ${a.type} ${describe(ctx, a).group}`;
+      for (const p of partners) {
+        placedH += p.done;
+        const miss = Math.round((p.job.remaining - p.done) * 100) / 100;
+        if (miss > TOL) unplaced.push({ ...describe(ctx, p.job.a), missingHours: miss, reason: `En parallèle avec ${label} : pas assez de créneaux communs (enseignants, groupes ou salles déjà pris).` });
+      }
+      const wishP = wishFor(ctx.drafts.get(a.teacherId), a).wish;
+      if (wishP?.parallel && !a.syncGroup) warnings.push(`${label} : l’enseignant souhaite intervenir en même temps que « ${wishP.parallel} » — reliez les groupes dans Répartition (« en même temps que »).`);
       const { wish } = wishFor(ctx.drafts.get(a.teacherId), a);
       if (wish && wish.interventions?.[0]?.type === a.type) {
         if (wish.coTeachers) warnings.push(`${label} : co-intervention « ${wish.coTeachers} » — à coordonner.`);

@@ -48,9 +48,10 @@ export class VoeuxApp extends DurableObject {
         restart: () => setTimeout(() => ctx.abort('restauration'), 300),
       };
       const { createApp } = await import('../../server/index.js');
-      const { seedIfEmpty } = await import('../../server/db/seed.js');
+      const { seedIfEmpty, applyDataMigrations } = await import('../../server/db/seed.js');
       const { purgeExpiredSessions } = await import('../../server/lib/sessions.js');
       seedIfEmpty({ withTeachers: false });
+      try { applyDataMigrations(); } catch (e) { console.error('Mise à jour des données :', e); }
       purgeExpiredSessions();
       this.purge = purgeExpiredSessions;
       // Un serveur par instance de l'objet, sur un port qui lui est propre : quand Cloudflare recrée l'objet dans le

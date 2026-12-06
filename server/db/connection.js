@@ -114,7 +114,7 @@ if (cloud) {
 }
 
 /** Colonnes ajoutées après coup (bases existantes) : ALTER TABLE si absentes. */
-for (const [table, column, type] of [['assignments', 'per_week', 'INTEGER'], ['teachers', 'priority', 'INTEGER'], ['placements', 'kind', 'TEXT']]) {
+for (const [table, column, type] of [['assignments', 'per_week', 'INTEGER'], ['teachers', 'priority', 'INTEGER'], ['placements', 'kind', 'TEXT'], ['assignments', 'sync_group', 'INTEGER']]) {
   try {
     db.prepare(`SELECT ${column} FROM ${table} LIMIT 0`).all();
   } catch {

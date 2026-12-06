@@ -381,7 +381,7 @@ export default function AdminPlanning() {
                                 </>
                               ) : (
                                 <>
-                                  <div className="truncate font-semibold">{bad ? '⚠ ' : ''}{s.locked ? '🔒 ' : ''}{s.kind === 'eval' ? 'Éval · ' : ''}{s.code} · {s.kind === 'eval' ? '' : s.type} {data.room && !s.group.startsWith(s.semester) ? `${s.semester} ` : ''}{s.group}</div>
+                                  <div className="truncate font-semibold">{bad ? '⚠ ' : ''}{s.locked ? '🔒 ' : ''}{s.kind === 'eval' ? 'Éval · ' : ''}{s.sync ? '∥ ' : ''}{s.code} · {s.kind === 'eval' ? '' : s.type} {data.room && !s.group.startsWith(s.semester) ? `${s.semester} ` : ''}{s.group}</div>
                                   <div className="truncate opacity-80">{s.teacher}</div>
                                   <div className="truncate opacity-70">{hhmm(s.start)}–{hhmm(s.end)} · {s.room || 'sans salle'}</div>
                                 </>

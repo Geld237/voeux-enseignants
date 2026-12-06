@@ -154,6 +154,10 @@ export default function WishCard({ wish, index, count, course, wishes, coursesBy
                   <input className={inputClass(false)} value={wish.coTeachers} disabled={readOnly} maxLength={200}
                     onChange={(e) => onChange({ coTeachers: e.target.value })} />
                 </Field>
+                <Field label="En même temps qu’un autre groupe (facultatif)" hint="Ex. : « mon TP1 en même temps que le TP2 de Mme Martin ». L’équipe programme placera les deux groupes sur le même créneau, chacun dans sa salle.">
+                  <input className={inputClass(false)} value={wish.parallel || ''} disabled={readOnly} maxLength={200}
+                    onChange={(e) => onChange({ parallel: e.target.value })} />
+                </Field>
                 <Field label={course.kind === 'SAE' ? 'Cette SAÉ doit être placée après' : 'À placer après (facultatif)'}>
                   <Select value={wish.afterCourseId} disabled={readOnly} onChange={(v) => onChange({ afterCourseId: v })}
                     options={[{ value: null, label: 'Pas de contrainte' }, ...wishes.filter((w) => w.courseId !== wish.courseId).map((w) => ({

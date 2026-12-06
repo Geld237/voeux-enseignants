@@ -240,3 +240,71 @@ test('évaluations placées automatiquement, hors décompte ; vue « salle » ; 
   assert.equal((await api('PUT', `/api/admin/teachers/${td.teacher_id}/priority`, { priority: 9 })).status, 422);
   assert.equal((await api('PUT', `/api/admin/teachers/${td.teacher_id}/priority`, { priority: null })).status, 200);
 });
+
+test('groupes en parallèle : même créneau, salles différentes, déplacés ensemble', async () => {
+  // Deux TD de la même ressource, deux enseignants différents
+  const pair = db.prepare(`SELECT a.course_id AS courseId FROM assignments a JOIN courses c ON c.id = a.course_id
+                            WHERE c.semester = 'S1' AND a.type = 'TD' GROUP BY a.course_id HAVING COUNT(DISTINCT a.teacher_id) >= 2 LIMIT 1`).get();
+  let courseId = pair?.courseId;
+  let A;
+  let B;
+  if (courseId) {
+    const tds = db.prepare("SELECT * FROM assignments WHERE course_id = ? AND type = 'TD' ORDER BY id").all(courseId);
+    A = tds[0];
+    B = tds.find((x) => x.teacher_id !== A.teacher_id);
+  } else {
+    const course = db.prepare("SELECT id FROM courses WHERE semester = 'S1' ORDER BY id DESC LIMIT 1").get();
+    courseId = course.id;
+    const [ta, tb] = db.prepare('SELECT id FROM teachers ORDER BY id LIMIT 2').all();
+    for (const [g, t] of [['TD1', ta.id], ['TD2', tb.id]]) {
+      await api('PUT', '/api/admin/assignments', { courseId, type: 'TD', groupName: g, teacherId: t, hours: 6 });
+    }
+    A = db.prepare("SELECT * FROM assignments WHERE course_id = ? AND group_name = 'TD1' AND type = 'TD'").get(courseId);
+    B = db.prepare("SELECT * FROM assignments WHERE course_id = ? AND group_name = 'TD2' AND type = 'TD'").get(courseId);
+  }
+  // Même enseignant : refusé
+  const same = db.prepare("SELECT * FROM assignments WHERE teacher_id = ? AND type <> 'CM' AND course_id = ? AND id <> ?").get(A.teacher_id, courseId, A.id);
+  if (same) assert.equal((await api('PUT', '/api/admin/assignments/parallel', { courseId, type: A.type, groupName: A.group_name, with: { type: same.type, groupName: same.group_name } })).status, 422);
+
+  const link = await api('PUT', '/api/admin/assignments/parallel', { courseId, type: A.type, groupName: A.group_name, with: { type: B.type, groupName: B.group_name } });
+  assert.equal(link.status, 200, JSON.stringify(link.body));
+  const rowA = link.body.course.assignments.find((x) => x.groupName === A.group_name && x.type === A.type);
+  const rowB = link.body.course.assignments.find((x) => x.groupName === B.group_name && x.type === B.type);
+  assert.ok(rowA.syncGroup && rowA.syncGroup === rowB.syncGroup);
+
+  const g = await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  assert.equal(g.status, 200);
+  const sa = db.prepare('SELECT * FROM placements WHERE assignment_id = ? ORDER BY week, day, slot').all(A.id);
+  const sb = db.prepare('SELECT * FROM placements WHERE assignment_id = ? ORDER BY week, day, slot').all(B.id);
+  assert.ok(sa.length > 0 && sb.length > 0);
+  const times = new Set(sa.map((p) => `${p.week}|${p.day}|${p.slot}`));
+  const shared = sb.filter((p) => times.has(`${p.week}|${p.day}|${p.slot}`));
+  assert.equal(shared.length, Math.min(sa.length, sb.length), 'séances parallèles au même moment');
+  for (const p of shared) {
+    const q = sa.find((x) => x.week === p.week && x.day === p.day && x.slot === p.slot);
+    if (p.room && q.room) assert.notEqual(p.room, q.room, 'deux groupes dans la même salle');
+  }
+
+  // Déplacer une séance : la séance partenaire suit
+  const s = shared[0];
+  const view = await api('GET', `/api/admin/planning?level=BUT1&week=${s.week}`);
+  assert.ok(view.body.sessions.find((x) => x.id === s.id).sync);
+  const partner = sa.find((x) => x.week === s.week && x.day === s.day && x.slot === s.slot);
+  let moved = null;
+  for (const day of ['MON', 'TUE', 'WED', 'THU', 'FRI']) {
+    for (const slot of ['08:30-10:00', '10:30-12:00', '13:30-15:00', '15:30-17:00', '16:00-17:30']) {
+      const r = await api('PUT', `/api/admin/planning/sessions/${s.id}`, { day, slot: slot.slice(0, 5) + '-' + slot.slice(6) });
+      if (r.status === 200) { moved = { day, slot, r }; break; }
+    }
+    if (moved) break;
+  }
+  assert.ok(moved, 'aucun créneau libre pour le déplacement');
+  assert.equal(moved.r.body.movedWith, 1);
+  const p2 = db.prepare('SELECT * FROM placements WHERE id = ?').get(partner.id);
+  assert.equal(p2.day, moved.day);
+  assert.equal(p2.slot, db.prepare('SELECT slot FROM placements WHERE id = ?').get(s.id).slot);
+
+  // Délier
+  assert.equal((await api('PUT', '/api/admin/assignments/parallel', { courseId, type: A.type, groupName: A.group_name, with: null })).status, 200);
+  assert.equal(db.prepare('SELECT sync_group FROM assignments WHERE id = ?').get(B.id).sync_group, null);
+});

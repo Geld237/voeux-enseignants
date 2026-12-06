@@ -31,7 +31,7 @@ router.get('/planning', (req, res) => {
   const ofWeek = all.filter((p) => p.week === week);
   const conflicts = P.conflictsMany(ctx, ofWeek);
   const sessions = ofWeek.map((p) => ({
-    id: p.id, week: p.week, day: p.day, slot: p.slot, room: p.room, locked: Boolean(p.locked), kind: p.kind || null, ...P.describe(ctx, byId.get(p.assignment_id)),
+    id: p.id, week: p.week, day: p.day, slot: p.slot, room: p.room, locked: Boolean(p.locked), kind: p.kind || null, sync: byId.get(p.assignment_id)?.syncGroup || null, ...P.describe(ctx, byId.get(p.assignment_id)),
     conflicts: conflicts.get(p.id) || [],
   }));
   // Séances rangées sur une semaine qui n'est plus une semaine de cours du niveau (calendrier modifié)
@@ -135,15 +135,29 @@ router.put('/planning/sessions/:id', (req, res) => {
   }
   const kind = b.kind === undefined ? p.kind || null : b.kind === 'eval' ? 'eval' : null;
   const moved = next.week !== p.week || next.day !== p.day || next.slot !== p.slot || next.room !== p.room || kind !== (p.kind || null);
+  // Groupes en parallèle : les séances partenaires (même moment) suivent le déplacement, chacune dans sa salle.
+  const timeMoved = next.week !== p.week || next.day !== p.day || next.slot !== p.slot;
+  const partners = timeMoved && a?.syncGroup && b.together !== false
+    ? db.prepare(`SELECT p.* FROM placements p JOIN assignments x ON x.id = p.assignment_id
+                   WHERE p.campaign_id = ? AND x.sync_group = ? AND p.id <> ? AND p.week = ? AND p.day = ? AND p.slot = ?`).all(c.id, a.syncGroup, p.id, p.week, p.day, p.slot)
+    : [];
   if (moved) {
     const bad = checkSlot(ctx, a, next, kind);
     if (bad) return res.status(422).json({ error: 'invalid', message: bad });
     const conflicts = P.conflictsFor(ctx, p.id, a, next.week, next.day, next.slot, next.room, kind);
+    for (const q of partners) {
+      const qa = ctx.assignments.find((x) => x.id === q.assignment_id);
+      const d = P.describe(ctx, qa);
+      for (const msg of P.conflictsFor(ctx, q.id, qa, next.week, next.day, next.slot, q.room, q.kind || null)) conflicts.push(`Groupe en parallèle ${d.type} ${d.group} : ${msg}`);
+    }
     if (conflicts.length && !b.force) return res.status(409).json({ error: 'conflict', conflicts });
   }
   const locked = b.locked === undefined ? (moved ? 1 : p.locked) : b.locked ? 1 : 0;
-  db.prepare('UPDATE placements SET week = ?, day = ?, slot = ?, room = ?, locked = ?, kind = ? WHERE id = ?').run(next.week, next.day, next.slot, next.room, locked, kind, p.id);
-  res.json({ ok: true });
+  db.transaction(() => {
+    db.prepare('UPDATE placements SET week = ?, day = ?, slot = ?, room = ?, locked = ?, kind = ? WHERE id = ?').run(next.week, next.day, next.slot, next.room, locked, kind, p.id);
+    for (const q of partners) db.prepare('UPDATE placements SET week = ?, day = ?, slot = ?, locked = 1 WHERE id = ?').run(next.week, next.day, next.slot, q.id);
+  })();
+  res.json({ ok: true, movedWith: partners.length });
 });
 
 /** Suggestions de créneaux pour un enseignement incomplet (semaine affichée). */

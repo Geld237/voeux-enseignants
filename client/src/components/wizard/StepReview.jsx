@@ -86,6 +86,7 @@ export default function StepReview({ draft, config, courses, teacher, validation
                     )}
                     {w.preferredRooms?.length > 0 && <p className="text-slate-600">Salles souhaitées : {w.preferredRooms.join(', ')}</p>}
                     {w.coTeachers && <p className="text-slate-600">Avec : {w.coTeachers}</p>}
+                    {w.parallel && <p className="text-slate-600">En même temps que : {w.parallel}</p>}
                     {w.afterCourseId && <p className="text-slate-600">Après : {byId.get(w.afterCourseId)?.code}</p>}
                     {w.note && <p className="italic text-slate-500">« {w.note} »</p>}
                   </div>

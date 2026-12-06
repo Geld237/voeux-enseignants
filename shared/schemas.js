@@ -82,6 +82,7 @@ export const wishSchema = z.object({
   preferredRooms: z.array(z.string().max(60)).max(5).default([]), // salles proposées retenues
   roomNote: text(200).default(''),
   coTeachers: text(200).default(''),
+  parallel: text(200).default(''), // « en même temps qu'un autre groupe » (ex. : mon TP1 pendant le TP2 de M. X)
   afterCourseId: z.number().int().positive().nullable().default(null),
   extraHoursReason: text(500).default(''),
   note: text(1000).default(''),

@@ -151,4 +151,7 @@
   content: ''; position: fixed; top: 0; left: 0; right: 150px; height: 36px; z-index: 60; -webkit-app-region: drag;
 }
 .os-darwin body::before { right: 0; }
+/* Avec la barre de l'application, c'est elle qui déplace la fenêtre : pas de bande par-dessus les onglets
+   (sinon le haut des boutons ne répond plus au clic sous Windows). */
+.desktop-app body:has(.app-bar)::before { display: none; }
 @media print { .desktop-app body::before { display: none; } }

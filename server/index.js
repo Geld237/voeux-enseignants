@@ -7,7 +7,7 @@ import cookieParser from 'cookie-parser';
 import fs from 'node:fs';
 import path from 'node:path';
 import { projectRoot } from './db/connection.js';
-import { seedIfEmpty, ensureSetup } from './db/seed.js';
+import { seedIfEmpty, ensureSetup, applyDataMigrations } from './db/seed.js';
 import { demoMode, isDesktop, appUrl, passwordSource } from './lib/settings.js';
 import { startAutoBackup, backupNow, backupDir } from './lib/backup.js';
 import { bump, dataVersion } from './lib/changes.js';
@@ -110,6 +110,7 @@ export function createApp() {
 export function startServer({ port = Number(process.env.PORT || 3001), host = isDesktop() ? '0.0.0.0' : undefined } = {}) {
   if (seedIfEmpty({ withTeachers: demoMode() })) console.log('Base vide : campagne initiale créée.');
   ensureSetup();
+  applyDataMigrations();
   purgeExpiredSessions();
   setInterval(purgeExpiredSessions, 3_600_000).unref?.();
   if (isDesktop()) startAutoBackup();

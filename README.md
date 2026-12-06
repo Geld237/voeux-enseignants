@@ -313,3 +313,18 @@ ensuite (« Cannot perform I/O on behalf of a different Durable Object ») jusqu
 est désormais relue à chaque requête, et chaque instance a son propre serveur. Un essai automatique (online/test/e2e.mjs)
 redémarre trois fois la base dans le simulateur Cloudflare et vérifie session, lecture, écriture et tous les écrans,
 avant chaque mise en ligne.
+
+## Version 1.10
+
+- **Salles réelles du département GEA** (IUT de Villetaneuse, d'après le document « SALLES IUT ») : 25 salles —
+  amphis et grandes salles de l'IUT (Amphi 1 et 2, M100, N107, N100), salles TD GEA (O102 à O113, P300 à P303,
+  Q300 à Q309, S307), salles informatiques (R300, R302, R305, S306) et salles hybrides (P302, T206), avec capacité
+  réelle, équipements et remarques (apprentissage, formation continue, vidéoprojecteur cassé, badge). Mise à jour
+  automatique, une seule fois, de l'espace en ligne : les salles de démonstration inutilisées sont retirées, les
+  occupations fictives effacées, ce qui a été saisi par l'équipe est conservé.
+- **Semestres impairs** (S1, S3, S5) : campagne réglée en conséquence.
+- **Groupes en parallèle** : dans Répartition, le sélecteur « ∥ » d'un groupe TD/TP le relie à un autre groupe de la
+  même ressource (enseignants différents). La génération les place toujours sur le même créneau, chacun dans sa salle ;
+  déplacer l'une des séances à la main déplace l'autre avec elle. Dans sa fiche, l'enseignant peut le demander
+  (« En même temps qu'un autre groupe ») ; la demande apparaît dans les avertissements de la génération.
+- **Logiciel de bureau** : les onglets du haut répondent au clic sur toute leur hauteur.

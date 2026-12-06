@@ -349,7 +349,38 @@ function AssignmentCell({ course, type, group, pn, data, candidates, run, onCour
         <option value="2">2 / sem.</option>
         <option value="3">3 / sem.</option>
       </select>
+      {type !== 'CM' && <ParallelSelect course={course} current={current} run={run} onCourse={onCourse} />}
     </div>
+  );
+}
+
+/**
+ * « En même temps que » : deux groupes (TD / TP) de la même ressource, avec des enseignants différents, placés
+ * sur le même créneau dans l'emploi du temps (chacun dans sa salle). Ex. : TP1 avec A pendant le TP2 avec B.
+ */
+function ParallelSelect({ course, current, run, onCourse }) {
+  const others = course.assignments.filter((a) => a.type !== 'CM' && a !== current && a.teacherId);
+  const partner = current?.syncGroup ? others.find((a) => a.syncGroup === current.syncGroup) : null;
+  if (!current || !others.length) return <span className="w-24 shrink-0" aria-hidden />;
+  const key = (a) => `${a.type}|${a.groupName}`;
+  const set = (v) => {
+    const [t, g] = v ? v.split('|') : [];
+    return run(() => api('PUT', '/api/admin/assignments/parallel', {
+      courseId: course.id, type: current.type, groupName: current.groupName, with: v ? { type: t, groupName: g } : null,
+    }), v ? `${current.groupName} sera placé en même temps que ${g}.` : `${current.groupName} n’est plus en parallèle.`).then((r) => r && onCourse(r.course));
+  };
+  return (
+    <select aria-label={`En même temps que (${current.type} ${current.groupName})`}
+      title="En même temps qu’un autre groupe : les deux séances sont placées sur le même créneau, chacune dans sa salle"
+      className={`w-24 shrink-0 rounded-md border-0 py-1.5 pr-6 pl-2 text-[13px] ring-1 ring-inset ${partner ? 'bg-violet-50 font-medium text-violet-800 ring-violet-300' : 'bg-white ring-slate-300'}`}
+      value={partner ? key(partner) : ''} onChange={(e) => set(e.target.value)}>
+      <option value="">∥ seul</option>
+      {others.map((a) => (
+        <option key={key(a)} value={key(a)} disabled={a.teacherId === current.teacherId}>
+          ∥ {a.type} {a.groupName}{a.teacher ? ` · ${a.teacher.split(' ')[0]}` : ''}
+        </option>
+      ))}
+    </select>
   );
 }
 

@@ -45,7 +45,7 @@ export function repartition(c) {
     for (const w of wishes) requested[w.type] += w.hours;
     const assignments = assignRows
       .filter((a) => a.course_id === course.id)
-      .map((a) => ({ type: a.type, groupName: a.group_name, teacherId: a.teacher_id, teacher: teachers.get(a.teacher_id), hours: a.hours, updatedAt: a.updated_at, perWeek: a.per_week ?? null }));
+      .map((a) => ({ id: a.id, syncGroup: a.sync_group ?? null, type: a.type, groupName: a.group_name, teacherId: a.teacher_id, teacher: teachers.get(a.teacher_id), hours: a.hours, updatedAt: a.updated_at, perWeek: a.per_week ?? null }));
     const assigned = { CM: 0, TD: 0, TP: 0 };
     for (const a of assignments) assigned[a.type] += a.hours;
     const known = new Set(scope.map((g) => g.name));
@@ -169,6 +169,39 @@ const assignmentSchema = z.object({
   teacherId: z.number().int().positive().nullable(),
   hours: z.number().min(0).max(500).default(0),
   perWeek: z.number().int().min(1).max(5).nullable().optional(), // séances par semaine autorisées (vide = norme)
+});
+
+/**
+ * Groupes en parallèle : deux affectations (groupes différents, enseignants différents) dont les séances doivent
+ * avoir lieu au même moment. with = { type, groupName } d'une autre affectation de la même ressource, ou null (seul).
+ */
+const parallelSchema = z.object({
+  courseId: z.number().int().positive(),
+  type: z.enum(['TD', 'TP']),
+  groupName: str(40),
+  with: z.object({ type: z.enum(['TD', 'TP']), groupName: str(40) }).nullable(),
+});
+router.put('/assignments/parallel', (req, res) => {
+  const c = campaignOf();
+  const b = parse(parallelSchema, req.body, res);
+  if (!b) return;
+  const find = (type, group) => db.prepare('SELECT * FROM assignments WHERE campaign_id = ? AND course_id = ? AND type = ? AND group_name = ?').get(c.id, b.courseId, type, group);
+  const me = find(b.type, b.groupName);
+  if (!me) return res.status(404).json({ error: 'not_found', message: 'Affectez d’abord un enseignant à ce groupe.' });
+  db.transaction(() => {
+    const old = me.sync_group;
+    db.prepare('UPDATE assignments SET sync_group = NULL WHERE id = ?').run(me.id);
+    // Un groupe parallèle réduit à une seule affectation n'a plus de sens.
+    if (old && db.prepare('SELECT COUNT(*) n FROM assignments WHERE sync_group = ?').get(old).n < 2) db.prepare('UPDATE assignments SET sync_group = NULL WHERE sync_group = ?').run(old);
+    if (b.with) {
+      const other = find(b.with.type, b.with.groupName);
+      if (!other || other.id === me.id) throw Object.assign(new Error('Affectation à mettre en parallèle introuvable.'), { status: 404, expose: true });
+      if (other.teacher_id && other.teacher_id === me.teacher_id) throw Object.assign(new Error('Un même enseignant ne peut pas être devant deux groupes en même temps.'), { status: 422, expose: true });
+      const key = other.sync_group || Math.min(me.id, other.id);
+      db.prepare('UPDATE assignments SET sync_group = ? WHERE id IN (?, ?)').run(key, me.id, other.id);
+    }
+  })();
+  res.json({ course: repartition(c).find((x) => x.id === b.courseId) });
 });
 
 router.put('/assignments', (req, res) => {
