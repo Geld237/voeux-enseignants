@@ -339,3 +339,14 @@ avant chaque mise en ligne.
 - Groupes des semestres pairs (S2, S4, S6) créés sur le modèle de S1, S3, S5 (à ajuster dans Organisation › Groupes).
 - Mise à jour automatique, une seule fois, de l'espace en ligne : ressources manquantes ajoutées, codes Apogée et
   volumes complétés là où ils manquaient ; ce que l'équipe avait saisi est conservé.
+
+## Version 1.12 : ajouter un enseignant avec sa fiche Excel
+
+- **Fiche de vœux du département** reconnue telle qu'elle circule : NOM, Prénom, Mail, Tél ; tableau
+  « Code ressource » avec CM / TD / TP / Évaluation (heures par séance, semaines, groupes) ; grille de
+  disponibilités en couleurs (rouge : indisponible, orange/jaune : à éviter, vert : possible) ; remarques libres.
+- **Nouvel enseignant en un clic** : Suivi des réponses › « + Ajouter un enseignant » › « Ajoutez-le directement
+  avec sa fiche » (ou « Importer des fiches Excel »). Si aucun enseignant ne correspond, le nom, le prénom et
+  l'e-mail lus dans la fiche sont proposés (modifiables), puis « Créer l'enseignant et importer sa fiche ».
+  La fiche est enregistrée en brouillon, à relire et valider.
+- Les lignes d'un semestre hors campagne (ex. S6 pendant les semestres impairs) sont signalées et ignorées.

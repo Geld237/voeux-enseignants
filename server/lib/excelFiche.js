@@ -314,7 +314,7 @@ const hhmm = (s) => {
 /**
  * @returns {{ teacher: {lastName, firstName, email, phone}, teacherIdHint, draft, issues: string[], validation }}
  */
-export async function parseFicheWorkbook(buffer, { campaign, courses }) {
+export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses = null }) {
   const cfg = campaign.config;
   const wb = new ExcelJS.Workbook();
   try {
@@ -323,6 +323,9 @@ export async function parseFicheWorkbook(buffer, { campaign, courses }) {
     throw new Error('Ce fichier n’est pas un classeur Excel (.xlsx) lisible.');
   }
   const sheet = (name) => wb.worksheets.find((w) => norm(w.name) === norm(name));
+  // Fiche du département (« FICHE DE VŒUX 2026/27 », NOM / Prénom / Mail, tableau CM-TD-TP, grille coloriée)
+  const dept = !sheet('Enseignant') && wb.worksheets.find((w) => findCell(w, (t) => t === 'code ressource' || t.startsWith('fiche de voeux') || t.startsWith('fiche de vœux')));
+  if (dept) return parseDepartmentSheet(dept, { campaign, courses, allCourses });
   const E = sheet('Enseignant');
   const V = sheet('Vœux') || sheet('Voeux');
   const D = sheet('Disponibilités');
@@ -501,4 +504,238 @@ export async function parseFicheWorkbook(buffer, { campaign, courses }) {
   const normalized = normalizeDraft(draft);
   const validation = validateSubmission(normalized, { config: cfg, courses, profile: null });
   return { teacher, teacherIdHint, draft: normalized, issues, validation };
+}
+
+
+/* ======================= Fiche du département (modèle Excel « FICHE DE VŒUX ») ======================= */
+
+/** Première cellule (ligne ≤ maxRow) dont le texte normalisé vérifie test. */
+function findCell(ws, test, maxRow = 80, maxCol = 30) {
+  for (let r = 1; r <= Math.min(maxRow, ws.rowCount || maxRow); r += 1) {
+    for (let c = 1; c <= maxCol; c += 1) {
+      const t = norm(text(ws.getCell(r, c)));
+      if (t && test(t)) return { r, c, t };
+    }
+  }
+  return null;
+}
+
+/** Teinte d'un fond de cellule : 'unavailable' (rouge, saumon), 'avoid' (jaune, orange clair), 'possible' (vert), null. */
+function fillLevel(cell) {
+  const f = cell?.fill;
+  const argb = f?.type === 'pattern' && f.pattern === 'solid' ? f.fgColor?.argb : null;
+  if (!argb || argb.length < 6) return null;
+  const hex = argb.slice(-6);
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  if (max - min < 0.12) return null; // blanc, gris, noir : non renseigné
+  let h;
+  if (max === r) h = 60 * (((g - b) / (max - min)) % 6);
+  else if (max === g) h = 60 * ((b - r) / (max - min) + 2);
+  else h = 60 * ((r - g) / (max - min) + 4);
+  if (h < 0) h += 360;
+  if (h < 33 || h >= 330) return 'unavailable';
+  if (h < 70) return 'avoid';
+  if (h < 180) return 'possible';
+  return null;
+}
+
+/** « 8h30 - 10h » → « 08:30-10:00 ». */
+function slotOfLabel(t) {
+  const m = norm(t).match(/(\d{1,2})\s*h\s*(\d{2})?\s*-\s*(\d{1,2})\s*h\s*(\d{2})?/);
+  if (!m) return null;
+  const p = (h, mm) => `${h.padStart(2, '0')}:${mm || '00'}`;
+  return `${p(m[1], m[2])}-${p(m[3], m[4])}`;
+}
+
+const capitalize = (s) => s.toLowerCase().replace(/(^|[\s-])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
+
+function findCourseIn(list, ...cells) {
+  const key = (v) => norm(v).replace(/\s/g, '');
+  for (const v of cells) {
+    const k = key(v);
+    const hit = list.find((c) => key(c.code) === k || (c.apogee && key(c.apogee) === k));
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function parseDepartmentSheet(ws, { campaign, courses, allCourses }) {
+  const cfg = campaign.config;
+  const issues = [];
+  const draft = emptyDraft();
+  const valueRightOf = (pos) => {
+    if (!pos) return '';
+    for (let c = pos.c + 1; c <= pos.c + 6; c += 1) {
+      const v = text(ws.getCell(pos.r, c));
+      if (v) return v;
+    }
+    return '';
+  };
+  const label = (re) => findCell(ws, (t) => re.test(t), 12);
+  const teacher = {
+    lastName: valueRightOf(label(/^nom\s*:?$/)).toUpperCase(),
+    firstName: capitalize(valueRightOf(label(/^prenom\s*:?$/))),
+    email: valueRightOf(label(/^(e-?)?mail\s*:?$/)).toLowerCase().replace(/^mailto:/, ''),
+    phone: valueRightOf(label(/^tel(ephone)?\s*:?$/)).slice(0, 30),
+  };
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(teacher.email)) teacher.email = '';
+
+  /* Tableau des vœux */
+  const head = findCell(ws, (t) => t === 'code ressource');
+  if (!head) throw new Error('Tableau des vœux introuvable (colonne « Code ressource »).');
+  const groupsCols = [];
+  for (let c = 1; c <= 30; c += 1) {
+    const hc = ws.getCell(head.r, c);
+    if (hc.isMerged && hc.master.address !== hc.address) continue; // cellules fusionnées : seule la première compte
+    const t = norm(text(hc));
+    if (['cm', 'td', 'tp'].includes(t)) groupsCols.push({ type: t.toUpperCase(), from: c });
+    if (t.startsWith('evaluation')) groupsCols.push({ type: 'EVAL', from: c });
+  }
+  groupsCols.forEach((g, i) => { g.to = (groupsCols[i + 1]?.from ?? g.from + 7) - 1; });
+  const sub = (g, test) => {
+    for (let c = g.from; c <= g.to; c += 1) if (test(norm(text(ws.getCell(head.r + 1, c))))) return c;
+    return null;
+  };
+  const cols = Object.fromEntries(groupsCols.filter((g) => g.type !== 'EVAL').map((g) => [g.type, {
+    perSession: sub(g, (t) => t.startsWith('heures/')),
+    weeksN: sub(g, (t) => t.startsWith('nombre de semaines')),
+    volume: sub(g, (t) => t.startsWith('volume horaire')),
+    groups: sub(g, (t) => t.startsWith('nombre de groupes')),
+    names: sub(g, (t) => t.startsWith('intitule')),
+    weeks: sub(g, (t) => t.startsWith('semaines concernees')),
+  }]));
+  const evalCol = groupsCols.find((g) => g.type === 'EVAL')?.from;
+
+  const byKey = new Map();
+  for (const c of courses) {
+    byKey.set(norm(c.code).replace(/\s/g, ''), c);
+    if (c.apogee) byKey.set(norm(c.apogee), c);
+  }
+  const findCourse = (...cells) => {
+    for (const v of cells) {
+      const k = norm(v).replace(/\s/g, '');
+      if (byKey.has(k)) return byKey.get(k);
+      const m = norm(v).match(/\b(sa[eé]\s?\d[\w.]*|r\d\.[\w.]+)/i);
+      if (m && byKey.has(m[1].replace(/\s/g, ''))) return byKey.get(m[1].replace(/\s/g, ''));
+    }
+    const t = norm(cells[1] || '');
+    return t ? courses.find((c) => norm(c.title) === t) || null : null;
+  };
+  const cell = (r, c) => (c ? text(ws.getCell(r, c)) : '');
+  const n = (r, c) => {
+    const v = num(cell(r, c));
+    return Number.isFinite(v) ? v : null;
+  };
+  const wishes = new Map();
+  let tableEnd = head.r + 60;
+  for (let r = head.r + 2; r <= head.r + 60; r += 1) {
+    const a = cell(r, head.c);
+    const b = cell(r, head.c + 1);
+    const first = norm(a || b);
+    if (/^(remarques|precisions|rappels|autres precisions)/.test(first)) { tableEnd = r; break; }
+    const hasData = ['CM', 'TD', 'TP'].some((k) => cols[k] && (n(r, cols[k].perSession) || n(r, cols[k].volume) || n(r, cols[k].groups)));
+    if (!a && !b && !hasData) continue;
+    const where = `Ligne ${r}`;
+    const course = findCourse(a, b);
+    if (!course) {
+      const other = allCourses && findCourseIn(allCourses, a, b);
+      if (other) issues.push(`${where} : ${other.code} (${other.semester}) n’est pas un module des semestres de la campagne en cours — ligne ignorée. Pour les fiches de semestres pairs, passez la campagne en semestres pairs (Organisation › Calendrier).`);
+      else if (a || b) issues.push(`${where} : ressource « ${[a, b].filter(Boolean).join(' — ')} » introuvable dans le catalogue — ligne ignorée.`);
+      continue;
+    }
+    const w = wishes.get(course.id) || normalizeDraft({ wishes: [{ courseId: course.id }] }).wishes[0];
+    for (const type of ['CM', 'TD', 'TP']) {
+      const k = cols[type];
+      if (!k) continue;
+      const per = n(r, k.perSession);
+      const nw = n(r, k.weeksN);
+      const vol = n(r, k.volume);
+      const ng = n(r, k.groups);
+      const hours = per && nw ? per * nw : vol;
+      if (!hours && !(type !== 'CM' && ng)) continue;
+      if (w.interventions.some((iv) => iv.type === type)) continue;
+      let groups = [];
+      let anyGroups = null;
+      if (type !== 'CM') {
+        const known = cfg.groupList.filter((x) => x.semester === course.semester && x.type === type).map((x) => x.name);
+        const knownN = new Map(known.map((x) => [norm(x).replace(/\s/g, ''), x]));
+        const names = cell(r, k.names);
+        const listed = names.split(/[,;/+&]|\bet\b/).map((x) => norm(x).replace(/\s/g, '')).map((x) => knownN.get(x) || knownN.get(`${type.toLowerCase()}${x.replace(/^g/, '')}`)).filter(Boolean);
+        if (listed.length) groups = [...new Set(listed)].slice(0, 20);
+        else anyGroups = Math.max(1, Math.min(20, Math.round(ng || 1)));
+      }
+      const weeks = parseWeeks(cell(r, k.weeks), cfg);
+      if (cell(r, k.weeks) && weeks.error) issues.push(`${where} : ${course.code} ${type}, ${weeks.error} — semaines au choix.`);
+      w.interventions.push({
+        type, groups, anyGroups,
+        hoursPerGroup: Math.round(Math.min(500, Math.max(0, hours || 0)) * 100) / 100,
+        sessionLength: per && per >= 0.5 && per <= 9 ? per : type === 'CM' ? 2 : 1.5,
+        rhythm: 'weekly', weeks: weeks.weeks || [], anyWeeks: !(weeks.weeks || []).length,
+      });
+    }
+    const ev = cell(r, evalCol);
+    if (ev) {
+      const t = norm(ev);
+      w.evaluation = { ...w.evaluation, kind: /commun/.test(t) ? 'common' : /oral|soutenance/.test(t) ? 'oral' : 'in_class', note: ev.slice(0, 300) };
+    }
+    if (!w.interventions.length) {
+      issues.push(`${where} : ${course.code} sans heures de CM, TD ou TP lisibles — ligne ignorée.`);
+      continue;
+    }
+    wishes.set(course.id, w);
+  }
+  draft.wishes = [];
+  for (const w of wishes.values()) {
+    const p = wishSchema.safeParse(w);
+    if (p.success) draft.wishes.push(p.data);
+    else issues.push(`${courses.find((c) => c.id === w.courseId)?.code} : valeurs hors limites — ressource à saisir à la main.`);
+  }
+
+  /* Grille des disponibilités (cases coloriées) */
+  const daysRow = findCell(ws, (t) => t === 'lundi');
+  if (daysRow) {
+    const dayCols = [];
+    for (let c = 1; c <= 30; c += 1) {
+      const t = norm(text(ws.getCell(daysRow.r, c)));
+      const d = cfg.days.find((x) => norm(x.label) === t);
+      if (d) dayCols.push({ c, key: d.key });
+    }
+    let colored = 0;
+    for (let r = daysRow.r + 1; r <= daysRow.r + 12; r += 1) {
+      for (const { c, key } of dayCols) {
+        const slot = slotOfLabel(text(ws.getCell(r, c)));
+        if (!slot) continue;
+        const s = cfg.slots.find((x) => x === slot) || cfg.slots.find((x) => x.slice(0, 5) === slot.slice(0, 5));
+        const lvl = fillLevel(ws.getCell(r, c));
+        if (s && lvl) {
+          draft.availability[slotKey(key, s)] = lvl;
+          colored += 1;
+        }
+      }
+    }
+    if (!colored) issues.push('Grille des disponibilités non coloriée : disponibilités à saisir.');
+  } else issues.push('Grille des disponibilités introuvable.');
+
+  /* Remarques et précisions : texte libre sous les titres « Autres précisions », « Remarques », « Précisions… » */
+  const notes = [];
+  for (let r = tableEnd; r <= Math.min(ws.rowCount || 120, head.r + 80); r += 1) {
+    for (let c = 1; c <= 30; c += 1) {
+      const nc = ws.getCell(r, c);
+      if (nc.isMerged && nc.master.address !== nc.address) continue;
+      const v = text(nc);
+      const t = norm(v);
+      if (!v || v.length < 3 || /^(remarques|rappels importants|autres precisions|precisions concernant|precisez vos|lundi|mardi|mercredi|jeudi|vendredi|total|le nombre d.heures)/.test(t)) continue;
+      if (/ne doit pas depasser|a renvoyer a/.test(t)) continue; // consignes du modèle
+      if (/^\d+-\s/.test(t) || slotOfLabel(v) || /^=/.test(v) || Number.isFinite(Number(v))) continue;
+      if (!notes.includes(v)) notes.push(v);
+    }
+  }
+  draft.comment = notes.join('\n').slice(0, 3000);
+  if (/vid[eé]o ?proj/i.test(draft.comment)) for (const w of draft.wishes) if (!w.rooms.includes('projector')) w.rooms.push('projector');
+
+  const normalized = normalizeDraft(draft);
+  const validation = validateSubmission(normalized, { config: cfg, courses, profile: null });
+  return { teacher, teacherIdHint: null, draft: normalized, issues, validation, format: 'departement' };
 }

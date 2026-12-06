@@ -47,7 +47,7 @@ router.post('/excel/import', async (req, res) => {
   if (!b64 || b64.length > 14_000_000) return res.status(422).json({ error: 'invalid', message: 'Fichier absent ou trop volumineux (10 Mo maximum).' });
   let parsed;
   try {
-    parsed = await parseFicheWorkbook(Buffer.from(b64, 'base64'), { campaign: c, courses: R.getCourses(c.id, { activeOnly: true }) });
+    parsed = await parseFicheWorkbook(Buffer.from(b64, 'base64'), { campaign: c, courses: R.getCourses(c.id, { activeOnly: true }), allCourses: R.getCourses(c.id) });
   } catch (e) {
     return res.status(422).json({ error: 'invalid', message: e.message });
   }
@@ -67,6 +67,18 @@ router.post('/excel/import', async (req, res) => {
     const same = all.filter(sameName);
     if (same.length === 1) [t] = same;
     else if (same.length > 1) issues.push(`Plusieurs enseignants s’appellent ${tx.lastName} : choisissez le bon.`);
+  }
+  // Enseignant absent de la liste : créé à partir de la fiche (nom, prénom, e-mail), puis sa fiche est importée.
+  if (!t && req.body?.confirm && req.body?.createTeacher) {
+    const lastName = String(req.body.lastName ?? tx.lastName ?? '').trim().slice(0, 80);
+    const firstName = String(req.body.firstName ?? tx.firstName ?? '').trim().slice(0, 80) || '-';
+    const email = String(req.body.email ?? tx.email ?? '').trim().toLowerCase().slice(0, 254);
+    if (!lastName) return res.status(422).json({ error: 'invalid', message: 'Nom de l’enseignant absent de la fiche : saisissez-le.' });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(422).json({ error: 'invalid', message: 'Adresse e-mail absente ou invalide : saisissez-la.' });
+    if (all.some((x) => x.email?.toLowerCase() === email)) return res.status(409).json({ error: 'conflict', message: `Un enseignant a déjà l’adresse ${email} : choisissez-le dans la liste.` });
+    const id = Number(db.prepare('INSERT INTO teachers (last_name, first_name, email, phone) VALUES (?, ?, ?, ?)').run(lastName, firstName, email, tx.phone || null).lastInsertRowid);
+    t = db.prepare('SELECT * FROM teachers WHERE id = ?').get(id);
+    all.push(t);
   }
   const current = t ? R.getResponse(t.id, c.id) : null;
   const summary = {

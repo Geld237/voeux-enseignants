@@ -81,7 +81,7 @@ export default function AdminTeachers() {
           <>
             <Button variant="secondary" size="sm" onClick={() => setPanel(panel === 'add' ? null : 'add')}>+ Ajouter un enseignant</Button>
             <Button variant="secondary" size="sm" onClick={() => setPanel(panel === 'import' ? null : 'import')}>Importer une liste</Button>
-            <Button variant="secondary" size="sm" onClick={() => setPanel(panel === 'excel' ? null : 'excel')}>Fiches Excel</Button>
+            <Button variant="secondary" size="sm" onClick={() => setPanel(panel === 'excel' ? null : 'excel')}>Importer des fiches Excel</Button>
             <a href="/api/admin/export.csv" className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Export CSV</a>
             <a href="/api/admin/export.json" className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Export JSON</a>
           </>
@@ -97,7 +97,7 @@ export default function AdminTeachers() {
       </div>
 
       <Feedback state={action} onClose={clear} />
-      {panel === 'add' && <AddTeacher onDone={(r) => { update(r); setPanel(null); }} run={run} />}
+      {panel === 'add' && <AddTeacher onDone={(r) => { update(r); setPanel(null); }} run={run} onExcel={() => setPanel('excel')} />}
       {panel === 'excel' && <ExcelFiches teachers={teachers} onDone={update} />}
       {panel === 'import' && <ImportTeachers onDone={(r) => { update(r); }} run={run} />}
 
@@ -206,7 +206,7 @@ export default function AdminTeachers() {
   );
 }
 
-function AddTeacher({ run, onDone }) {
+function AddTeacher({ run, onDone, onExcel }) {
   const [f, setF] = useState({ lastName: '', firstName: '', email: '' });
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
   return (
@@ -218,6 +218,11 @@ function AddTeacher({ run, onDone }) {
         <Field label="E-mail (envoi du lien)"><input type="email" className={inputClass(false)} value={f.email} onChange={set('email')} /></Field>
         <Button type="submit">Ajouter</Button>
       </form>
+      <p className="mt-3 text-[13px] text-slate-600">
+        Vous avez reçu sa fiche de vœux en Excel ?{' '}
+        <button type="button" className="font-semibold text-blue-900" onClick={onExcel}>Ajoutez-le directement avec sa fiche</button> :
+        nom, e-mail, vœux et disponibilités sont repris de la fiche.
+      </p>
     </Card>
   );
 }
@@ -269,15 +274,17 @@ function ExcelFiches({ teachers, onDone }) {
     const it = items[i];
     set(i, { teacherId, ...(await preview(it.file, it.b64, teacherId)) });
   };
-  const create = async (i) => {
+  /** Enseignant absent de la liste : il est créé avec le nom et l'e-mail de la fiche, et sa fiche importée, en une fois. */
+  const createAndImport = async (i) => {
     const it = items[i];
-    const f = it.result.found;
-    set(i, { busy: true });
+    const f = { ...it.result.found, ...(it.edit || {}) };
+    set(i, { busy: true, error: null });
     try {
-      const r = await api('POST', '/api/admin/teachers', { lastName: f.lastName, firstName: f.firstName || '-', email: f.email });
+      const r = await api('POST', '/api/admin/excel/import', {
+        file: it.b64, filename: it.file.name, confirm: true, createTeacher: true, lastName: f.lastName, firstName: f.firstName, email: f.email,
+      });
+      set(i, { result: r, busy: false });
       onDone(r);
-      const t = r.teachers.find((x) => x.email === f.email.toLowerCase());
-      set(i, { busy: false, ...(await preview(it.file, it.b64, t?.id)) });
     } catch (e) {
       set(i, { busy: false, error: e.message });
     }
@@ -298,8 +305,9 @@ function ExcelFiches({ teachers, onDone }) {
       <div>
         <h3 className="font-semibold">Fiches de vœux Excel</h3>
         <p className="text-sm text-slate-600">
-          Pour les enseignants qui préfèrent Excel : envoyez-leur le modèle (listes déroulantes pour les ressources, les créneaux…),
-          puis importez la fiche reçue. Elle remplit automatiquement sa fiche dans le logiciel, que vous pouvez ensuite relire et corriger.
+          Importez les fiches reçues par e-mail : le modèle de l&apos;application <strong>ou la fiche Excel du département</strong>
+          (« FICHE DE VŒUX », grille des disponibilités coloriée en rouge / vert). Si l&apos;enseignant n&apos;est pas encore dans la liste,
+          il est créé avec le nom et l&apos;e-mail de sa fiche, en même temps. Elle remplit automatiquement sa fiche dans le logiciel, que vous pouvez ensuite relire et corriger.
           Depuis la liste, « Excel » télécharge une fiche déjà pré-remplie au nom de l&apos;enseignant.
         </p>
       </div>
@@ -327,11 +335,23 @@ function ExcelFiches({ teachers, onDone }) {
               <div className="text-slate-600">
                 {it.result.wishes} ressource(s), {it.result.interventions} intervention(s), {it.result.slots} créneau(x) de disponibilité renseigné(s).
               </div>
-              {!it.result.teacher && !it.result.saved && it.result.found.lastName && /@/.test(it.result.found.email) && (
-                <Button size="sm" variant="secondary" disabled={it.busy} onClick={() => create(i)}>
-                  Créer l’enseignant {it.result.found.firstName} {it.result.found.lastName}
-                </Button>
-              )}
+              {!it.result.teacher && !it.result.saved && (() => {
+                const f = { ...it.result.found, ...(it.edit || {}) };
+                const field = (k, label, type = 'text') => (
+                  <Field label={label}>
+                    <input type={type} className={inputClass(false)} value={f[k] || ''} onChange={(e) => set(i, { edit: { ...(it.edit || {}), [k]: e.target.value } })} />
+                  </Field>
+                );
+                return (
+                  <div className="space-y-2 rounded-lg bg-white p-3 ring-1 ring-blue-200">
+                    <p className="font-medium">Nouvel enseignant ? Vérifiez ce qui a été lu dans la fiche :</p>
+                    <div className="grid gap-2 sm:grid-cols-3">{field('lastName', 'Nom')}{field('firstName', 'Prénom')}{field('email', 'E-mail', 'email')}</div>
+                    <Button size="sm" disabled={it.busy || !f.lastName || !/@/.test(f.email || '')} onClick={() => createAndImport(i)}>
+                      Créer l’enseignant et importer sa fiche
+                    </Button>
+                  </div>
+                );
+              })()}
               {it.result.issues.length > 0 && (
                 <div>
                   <div className="font-medium text-amber-900">À vérifier dans le fichier</div>
