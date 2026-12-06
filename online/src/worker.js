@@ -21,6 +21,8 @@ const PAGE_HEADERS = {
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
 };
 
+let instances = 0;
+
 export class VoeuxApp extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -51,12 +53,22 @@ export class VoeuxApp extends DurableObject {
       seedIfEmpty({ withTeachers: false });
       purgeExpiredSessions();
       this.purge = purgeExpiredSessions;
-      createApp().listen(8080);
-      this.handler = httpServerHandler({ port: 8080 });
+      // Un serveur par instance de l'objet, sur un port qui lui est propre : quand Cloudflare recrée l'objet dans le
+      // même programme, le nouveau ne réutilise rien de l'ancien.
+      instances += 1;
+      const port = 8080 + instances;
+      createApp().listen(port);
+      this.handler = httpServerHandler({ port });
     });
   }
 
   async fetch(request) {
+    // Essais automatisés seulement (variable TEST_HOOKS, jamais définie en ligne) : simule le redémarrage de l'objet
+    // par Cloudflare (après une période d'inactivité), qui se produit dans le même programme.
+    if (this.env.TEST_HOOKS === '1' && new URL(request.url).pathname === '/api/__test/restart') {
+      setTimeout(() => this.ctx.abort('essai de redémarrage'), 50);
+      return Response.json({ ok: true });
+    }
     try {
       await this.ready;
       if (Math.random() < 0.02) this.purge();

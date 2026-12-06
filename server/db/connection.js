@@ -17,7 +17,13 @@ export let previousVersion = SCHEMA_VERSION;
 let depth = 0; // profondeur de transaction (db.transaction réentrant)
 
 if (cloud) {
-  const { sql, transactionSync, schema } = cloud;
+  // IMPORTANT : ce module n'est chargé qu'une fois par programme, alors que Cloudflare peut recréer l'objet (et donc
+  // sa base) dans le même programme, après une période d'inactivité. On relit donc la base COURANTE à chaque appel,
+  // au lieu de garder celle du premier démarrage (sinon : « Cannot perform I/O on behalf of a different Durable Object »).
+  const live = () => globalThis.__voeuxCloud;
+  const sql = { exec: (...a) => live().sql.exec(...a) };
+  const transactionSync = (fn) => live().transactionSync(fn);
+  const { schema } = cloud;
   const args = (p) => p.map((v) => (v === undefined ? null : typeof v === 'boolean' ? Number(v) : v));
   db = {
     prepare(text) {

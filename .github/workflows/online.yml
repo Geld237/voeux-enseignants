@@ -28,6 +28,16 @@ jobs:
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       - run: npm test
+      - name: Essai de l'espace en ligne (simulateur Cloudflare, avec redémarrages)
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          npm run build
+          cd online && npm ci
+          npx wrangler dev --port 8787 --var SETUP_CODE:code-de-test-1234567890 --var TEST_HOOKS:1 > /tmp/wrangler.log 2>&1 &
+          for i in $(seq 1 60); do curl -s -o /dev/null http://127.0.0.1:8787/api/health && break; sleep 2; done
+          node test/e2e.mjs || { echo '--- journal du simulateur ---'; tail -60 /tmp/wrangler.log; exit 1; }
 
   deploy:
     needs: tests

@@ -304,3 +304,12 @@ Les anciens liens restent valables. Dans Messages, « Copier le texte » copie l
   en place automatiquement.
 - **Surveillance toutes les heures** (Actions › Surveillance) : en cas de problème, e-mail de GitHub et « issue » d'alerte,
   fermée automatiquement quand tout refonctionne. `GET /api/health` : état des écrans, sans aucune donnée.
+
+## Version 1.9.6 : correction de la panne « Le serveur a rencontré un problème »
+
+Cause trouvée grâce au nouveau contrôle : après une période d'inactivité, Cloudflare redémarre la base de l'espace en
+ligne dans le même programme, mais le code gardait la connexion à l'ancienne instance ; toutes les pages échouaient
+ensuite (« Cannot perform I/O on behalf of a different Durable Object ») jusqu'à la mise à jour suivante. La connexion
+est désormais relue à chaque requête, et chaque instance a son propre serveur. Un essai automatique (online/test/e2e.mjs)
+redémarre trois fois la base dans le simulateur Cloudflare et vérifie session, lecture, écriture et tous les écrans,
+avant chaque mise en ligne.
