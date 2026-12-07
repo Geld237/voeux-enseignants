@@ -163,6 +163,11 @@ export default function AdminPlanning() {
   const goWeek = (w) => { setSelected(null); setSuggest(null); load(data.level, w); };
   const teacherOptions = [...new Map(data.tally.teachers.map((t) => [t.teacherId, t.teacher])).entries()];
   const groupOptions = [...new Set(data.tally.assignments.map((a) => a.group))].sort();
+  // Portée de l'impression / de l'export « toutes les semaines » : ce qui est affiché (salle, enseignant, groupe ou niveau)
+  const allWeeksQuery = new URLSearchParams(data.room ? { room: data.room.name }
+    : filter.startsWith('t:') ? { teacher: filter.slice(2) }
+      : filter.startsWith('g:') ? { level: data.level, group: filter.slice(2) }
+        : { level: data.level }).toString();
 
   /* ---------- glisser / redimensionner ---------- */
   const startDrag = (e, s, mode) => {
@@ -309,7 +314,12 @@ export default function AdminPlanning() {
                   ...data.rooms.map((n) => ({ value: `r:${n}`, label: `Salle : ${n}` }))]} />
               <span className="flex-1" />
               <Button id="undo-btn" size="sm" variant="secondary" disabled={!undo.length} onClick={undoLast} title="Annuler la dernière modification (Ctrl+Z)">↶ Annuler</Button>
-              <Button size="sm" variant="secondary" onClick={() => window.print()} title="Imprimer la semaine affichée">Imprimer</Button>
+              <Button size="sm" variant="secondary" onClick={() => window.print()} title="Imprimer la semaine affichée">Imprimer la semaine</Button>
+              <a className="inline-flex h-8 items-center rounded-lg px-2.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50"
+                href={`/api/admin/planning/print?${allWeeksQuery}`} target="_blank" rel="noreferrer"
+                title="Toutes les semaines, une par page (A4 paysage) : imprimer ou enregistrer en PDF">Toutes les semaines (impression / PDF)</a>
+              <a className="inline-flex h-8 items-center rounded-lg px-2.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50"
+                href={`/api/admin/planning/edt.xlsx?${allWeeksQuery}`} title="Classeur Excel : la liste des séances et une feuille par semaine">Excel (toutes les semaines)</a>
               {filter.startsWith('t:') && (
                 <a className="inline-flex h-8 items-center rounded-full bg-blue-900/10 px-3 text-[13px] font-semibold text-blue-900" href={`/api/admin/planning/teacher/${filter.slice(2)}.ics`}
                   title="Toutes les séances de cet enseignant, à importer dans Outlook, Google Agenda…">Agenda (.ics)</a>

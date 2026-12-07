@@ -357,3 +357,19 @@ avant chaque mise en ligne.
   Glisser, allonger ou raccourcir une séance se fait au quart d'heure.
 - La génération automatique privilégie les débuts de créneaux du département (8h30, 10h15, 13h30, 15h00…),
   puis l'heure pleine. Les séances déjà placées restent valables.
+
+## Version 1.13 : calendrier 2026-2027, horaires libres, emploi du temps de toutes les semaines
+
+- **Calendrier universitaire 2026-2027** appliqué à la campagne (mise à jour automatique, une seule fois) :
+  rentrée (S36), cours à partir du 7/09, vacances de la Toussaint (S44) et de Noël (S52-S53), évaluations S1-S3
+  la semaine 1 (2027) ; S5 jusqu'au 4/12 (début du S6 le 7/12), évaluations S5 jusqu'au 18/12 ; S1 et S3 jusqu'au
+  18/12, évaluations jusqu'au 16/01. Dates des semestres pairs et **stages** renseignées aussi : BUT3 du 22/02 au
+  28/05, BUT2 du 5/04 au 28/05, BUT1 du 18/05 au 14/06. Libellés des semaines : réunions, conseils, élections…
+- **Jours fériés et journées sans cours** : un jour peut ne concerner que certains niveaux (ex. journée des posters
+  le 11/12 pour BUT1 et BUT2). Aucun cours n'y est placé pour ces niveaux.
+- **Horaires libres** : une séance peut commencer à n'importe quel quart d'heure (9h00, 9h15, 10h30…), pas
+  forcément à 8h30 ni sur les créneaux de la fiche.
+- **Emploi du temps de toutes les semaines** (onglet Emploi du temps) : « Toutes les semaines (impression / PDF) »
+  ouvre une page à imprimer ou enregistrer en PDF, une semaine par page (A4 paysage), vacances et stages indiqués ;
+  « Excel (toutes les semaines) » donne la liste des séances et une feuille par semaine. La portée suit ce qui est
+  affiché : niveau, groupe (ses TD/TP et les CM de la promotion), enseignant ou salle.

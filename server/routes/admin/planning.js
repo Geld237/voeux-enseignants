@@ -7,6 +7,7 @@ import * as P from '../../lib/planner.js';
 import { getSetting, setSetting } from '../../lib/settings.js';
 import { campaignOf, parse } from './common.js';
 import { slotKey } from '../../../shared/schemas.js';
+import { timetableData, timetableHtml, timetableXlsx } from '../../lib/timetable.js';
 
 const router = Router();
 
@@ -294,6 +295,45 @@ router.get('/planning/hyperplanning.csv', (req, res) => {
   res.set('Content-Type', 'text/csv; charset=utf-8');
   res.set('Content-Disposition', `attachment; filename="hyperplanning-${level}.csv"`);
   res.send('﻿' + lines.map((l) => l.map(cell).join(sep)).join('\r\n'));
+});
+
+/* ---------- emploi du temps de toutes les semaines : impression et Excel ---------- */
+
+function timetableScope(req, res) {
+  const q = req.query;
+  const opts = {
+    level: typeof q.level === 'string' && q.level ? q.level : null,
+    group: typeof q.group === 'string' && q.group ? q.group : null,
+    teacherId: q.teacher ? Number(q.teacher) : null,
+    room: typeof q.room === 'string' && q.room ? q.room : null,
+  };
+  const data = timetableData(campaignOf().id, opts);
+  if (!data) {
+    res.status(404).json({ error: 'not_found', message: 'Niveau, groupe, enseignant ou salle introuvable.' });
+    return null;
+  }
+  const file = `edt-${data.title}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '-').replace(/-+/g, '-').replace(/-$/, '');
+  return { data, file };
+}
+router.get('/planning/print', (req, res) => {
+  const r = timetableScope(req, res);
+  if (!r) return;
+  res.set('Content-Type', 'text/html; charset=utf-8');
+  res.send(timetableHtml(r.data));
+});
+router.get('/planning/print.js', (_req, res) => {
+  res.set('Content-Type', 'text/javascript; charset=utf-8');
+  res.send("document.getElementById('print').addEventListener('click', () => window.print());\n");
+});
+router.get('/planning/edt.xlsx', async (req, res, next) => {
+  try {
+    const r = timetableScope(req, res);
+    if (!r) return;
+    const buf = await timetableXlsx(r.data);
+    res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.set('Content-Disposition', `attachment; filename="${r.file}.xlsx"`);
+    res.send(Buffer.from(buf));
+  } catch (e) { next(e); }
 });
 
 export default router;

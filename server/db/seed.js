@@ -19,18 +19,59 @@ import { isoWeekMonday } from '../../shared/calendar.js';
  * À ajuster selon le calendrier universitaire officiel.
  */
 function buildWeeks() {
+  // Calendrier universitaire 2026-2027 du département (semestres impairs) ; libellés : événements de la semaine.
   const spec = [
-    [2026, 36, 'intro', 'Rentrée'],
-    ...[37, 38, 39, 40, 41, 42, 43].map((w) => [2026, w, 'teaching', 'Période 1']),
+    [2026, 36, 'intro', 'Rentrée : BUT1 me 2/09, BUT2-BUT3 je 3/09 ; intégration BUT1'],
+    [2026, 37, 'teaching', 'Début des cours des trois années'],
+    [2026, 38, 'teaching', 'Période 1'],
+    [2026, 39, 'teaching', 'Période 1'],
+    [2026, 40, 'teaching', 'Réunion pédagogique 2 (lu 28/09)'],
+    [2026, 41, 'teaching', 'Période 1'],
+    [2026, 42, 'teaching', 'Élections / conseil de département (je 15/10)'],
+    [2026, 43, 'teaching', 'Période 1'],
     [2026, 44, 'holiday', 'Vacances de la Toussaint'],
-    ...[45, 46, 47, 48, 49, 50, 51].map((w) => [2026, w, 'teaching', 'Période 2']),
+    [2026, 45, 'teaching', 'Quelques contrôles communs S1, S3, S5 + cours'],
+    [2026, 46, 'teaching', 'Me 11/11 férié'],
+    [2026, 47, 'teaching', 'Conseil de département 1 (ma 17/11)'],
+    [2026, 48, 'teaching', 'Période 2'],
+    [2026, 49, 'teaching', 'Dernière semaine de cours du S5'],
+    [2026, 50, 'teaching', 'Début du S6 ; posters BUT1-BUT2 (ve 11/12)'],
+    [2026, 51, 'teaching', 'Contrôles S1, S3, derniers S5 + cours'],
     [2026, 52, 'holiday', 'Vacances de Noël'],
     [2026, 53, 'holiday', 'Vacances de Noël'],
-    [2027, 1, 'exam', 'Évaluations / soutenances'],
-    [2027, 2, 'exam', 'Évaluations / soutenances'],
+    [2027, 1, 'exam', 'SAÉ 1.02/1.03, contrôles S3, soutenance SAÉ 1.01'],
   ];
   return spec.map(([year, week, kind, label]) => ({ year, week, kind, label, monday: isoWeekMonday(year, week) }));
 }
+
+/**
+ * Dates de chaque niveau d'après le calendrier universitaire 2026-2027 (cours, évaluations, stages).
+ * Semestres impairs : cours du 7/09 ; S5 jusqu'au 4/12 (S6 commence le 7/12) ; S1 et S3 jusqu'au 18/12,
+ * évaluations jusqu'au 16/01 (contrôles de remplacement 2). Semestres pairs : S2 et S4 à partir du 11/01.
+ * Stages : BUT3 du 22/02 au 28/05, BUT2 du 5/04 au 28/05, BUT1 du 18/05 au 14/06 ; soutenances BUT2-BUT3 en juin.
+ */
+export const calendarLevels = [
+  { key: 'BUT1', label: 'BUT 1', odd: 'S1', even: 'S2',
+    startOdd: '2026-09-07', endOdd: '2026-12-18', evalEndOdd: '2027-01-16', stageStartOdd: null, stageEndOdd: null,
+    startEven: '2027-01-11', endEven: '2027-05-14', evalEndEven: '2027-05-15', stageStartEven: '2027-05-18', stageEndEven: '2027-06-14' },
+  { key: 'BUT2', label: 'BUT 2', odd: 'S3', even: 'S4',
+    startOdd: '2026-09-07', endOdd: '2026-12-18', evalEndOdd: '2027-01-16', stageStartOdd: null, stageEndOdd: null,
+    startEven: '2027-01-11', endEven: '2027-04-02', evalEndEven: '2027-06-11', stageStartEven: '2027-04-05', stageEndEven: '2027-05-28' },
+  { key: 'BUT3', label: 'BUT 3', odd: 'S5', even: 'S6',
+    startOdd: '2026-09-07', endOdd: '2026-12-04', evalEndOdd: '2026-12-18', stageStartOdd: null, stageEndOdd: null,
+    startEven: '2026-12-07', endEven: '2027-02-05', evalEndEven: '2027-06-11', stageStartEven: '2027-02-22', stageEndEven: '2027-05-28' },
+];
+
+/** Jours fériés et journées sans cours (levels : niveaux concernés ; absent = tous). */
+export const calendarDaysOff = [
+  { date: '2026-11-11', label: 'Armistice (férié)' },
+  { date: '2026-12-11', label: 'Journée des posters BUT1 et BUT2', levels: ['BUT1', 'BUT2'] },
+  { date: '2026-12-25', label: 'Noël (férié)' },
+  { date: '2027-01-01', label: 'Jour de l’an (férié)' },
+  { date: '2027-03-29', label: 'Lundi de Pâques (férié)' },
+  { date: '2027-05-06', label: 'Ascension (férié)' },
+  { date: '2027-05-17', label: 'Lundi de Pentecôte (férié)' },
+];
 
 /**
  * Groupes de démonstration (constitués ensuite manuellement dans l'onglet « Groupes »).
@@ -118,6 +159,8 @@ export function seedRooms(campaignId, config, { demo = false } = {}) {
  *    une salle de l'ancienne liste déjà utilisée dans un emploi du temps est gardée (avec une remarque) ;
  *    les occupations fictives de la démonstration sont effacées, celles saisies par l'équipe sont gardées.
  *  - impair-2026 : campagne en cours sur les semestres impairs (S1, S3, S5).
+ *  - calendrier-2026-2027 : semaines, dates des niveaux (cours, évaluations, stages) et jours sans cours
+ *    d'après le calendrier universitaire du département.
  */
 const OLD_DEMO_ROOMS = ['Amphi A', 'Amphi B', 'R300', 'R302', 'R305', 'P302', 'Q309', 'S101', 'S102', 'S103', 'S104'];
 export function applyDataMigrations() {
@@ -187,18 +230,32 @@ export function applyDataMigrations() {
     }
     mark('migration:impair-2026');
   }
+
+  if (!done('migration:calendrier-2026-2027')) {
+    const saved = safeParse(db.prepare('SELECT config FROM campaigns WHERE id = ?').get(camp.id).config);
+    // Semaines déjà utilisées par l'emploi du temps : conservées même si le nouveau calendrier ne les a plus.
+    const used = new Set(db.prepare('SELECT DISTINCT week FROM placements WHERE campaign_id = ?').all(camp.id).map((r) => r.week));
+    const weeks = buildWeeks();
+    for (const w of saved.weeks || []) if (used.has(w.week) && !weeks.some((x) => x.week === w.week)) weeks.push(w);
+    weeks.sort((a, b) => a.monday.localeCompare(b.monday));
+    const levels = calendarLevels.map((l) => {
+      const old = (saved.levels || []).find((x) => x.key === l.key) || {};
+      return { ...old, ...l, label: old.label || l.label };
+    });
+    const extra = (saved.publicHolidays || []).filter((h) => !calendarDaysOff.some((d) => d.date === h.date));
+    const publicHolidays = [...calendarDaysOff, ...extra].sort((a, b) => a.date.localeCompare(b.date));
+    db.prepare('UPDATE campaigns SET config = ? WHERE id = ?').run(JSON.stringify({ ...saved, weeks, levels, publicHolidays, saeFromWeek: saved.saeFromWeek ?? 45 }), camp.id);
+    mark('migration:calendrier-2026-2027');
+  }
 }
+const safeParse = (s) => { try { const v = JSON.parse(s); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
 
 export const defaultCampaignConfig = {
   version: 2,
   program: 'BUT GEA — formation initiale',
   parity: 'odd',
   // Date de début de chaque niveau (impair / pair) — modifiable dans l'onglet Calendrier.
-  levels: [
-    { key: 'BUT1', label: 'BUT 1', odd: 'S1', even: 'S2', startOdd: '2026-08-31', startEven: '2027-01-18' },
-    { key: 'BUT2', label: 'BUT 2', odd: 'S3', even: 'S4', startOdd: '2026-09-07', startEven: '2027-01-18' },
-    { key: 'BUT3', label: 'BUT 3', odd: 'S5', even: 'S6', startOdd: '2026-09-07', startEven: '2027-01-18' },
-  ],
+  levels: calendarLevels,
   semesters: [
     { key: 'S1', label: 'S1 · BUT1', promotion: 'BUT1' },
     { key: 'S3', label: 'S3 · BUT2', promotion: 'BUT2' },
@@ -206,7 +263,7 @@ export const defaultCampaignConfig = {
   ],
   parcours: { GC2F: 'Gestion comptable, fiscale et financière', CG2P: 'Contrôle de gestion et pilotage de la performance', GPRH: 'Gestion et pilotage des ressources humaines', GEMA: 'Gestion, entrepreneuriat et management d’activités' },
   weeks: buildWeeks(),
-  publicHolidays: [{ date: '2026-11-11', label: 'Armistice (mercredi, S46)' }],
+  publicHolidays: calendarDaysOff,
   saeFromWeek: 45,
   days: [
     { key: 'MON', label: 'Lundi', short: 'Lun' },

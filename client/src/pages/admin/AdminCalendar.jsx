@@ -105,21 +105,36 @@ export default function AdminCalendar() {
       <Card className="space-y-4 p-5">
         <div>
           <h2 className="font-semibold">Niveaux et semestres</h2>
-          <p className="text-sm text-slate-500">Choisissez les semestres concernés par cette campagne et la date de rentrée de chaque niveau. Les enseignants ne voient que les ressources des semestres actifs, et ne peuvent pas choisir de semaine avant la rentrée du niveau.</p>
+          <p className="text-sm text-slate-500">Choisissez les semestres concernés par cette campagne, puis les dates de chaque niveau. Les enseignants ne voient que les ressources des semestres actifs.</p>
         </div>
         <Segmented value={form.parity} name="Parité" onChange={(v) => set({ parity: v })}
           options={[{ value: 'odd', label: 'Impairs (S1 · S3 · S5)' }, { value: 'even', label: 'Pairs (S2 · S4 · S6)' }]} />
-        <div className="grid gap-3 sm:grid-cols-3">
+        <div className="grid gap-3 lg:grid-cols-3">
           {form.levels.map((l, i) => {
-            const key = form.parity === 'odd' ? 'startOdd' : 'startEven';
-            return (
-              <Field key={l.key} label={`${l.label} — début du ${form.parity === 'odd' ? l.odd : l.even}`}>
-                <input type="date" className={inputClass(false)} value={l[key] || ''}
-                  onChange={(e) => set({ levels: form.levels.map((x, k) => (k === i ? { ...x, [key]: e.target.value || null } : x)) })} />
+            const P = form.parity === 'odd' ? 'Odd' : 'Even';
+            const sem = form.parity === 'odd' ? l.odd : l.even;
+            const setL = (f, v) => set({ levels: form.levels.map((x, k) => (k === i ? { ...x, [`${f}${P}`]: v || null } : x)) });
+            const date = (f, label, hint) => (
+              <Field label={label} hint={hint}>
+                <input type="date" aria-label={`${sem} — ${label}`} className={inputClass(false)} value={l[`${f}${P}`] || ''} onChange={(e) => setL(f, e.target.value)} />
               </Field>
+            );
+            return (
+              <div key={l.key} className="space-y-2 rounded-lg bg-slate-50 p-3">
+                <p className="text-sm font-semibold">{l.label} · {sem}</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {date('start', 'Début')}
+                  {date('end', 'Fin des cours')}
+                  {date('evalEnd', 'Fin des évaluations', 'Contrôles, soutenances')}
+                  <div />
+                  {date('stageStart', 'Stage du')}
+                  {date('stageEnd', 'au')}
+                </div>
+              </div>
             );
           })}
         </div>
+        <p className="text-[13px] text-slate-500">Hors de ces dates (avant le début, après la fin, pendant le stage), les semaines ne sont proposées ni aux enseignants ni à la génération de l’emploi du temps pour ce niveau. Les évaluations peuvent aller jusqu’à la fin des évaluations.</p>
         <p className="text-[13px] text-slate-500">En changeant de parité, pensez à regénérer les semaines ci-dessous pour le nouveau semestre.</p>
       </Card>
 
@@ -182,9 +197,9 @@ export default function AdminCalendar() {
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Card className="space-y-3 p-5">
-          <h2 className="font-semibold">Jours fériés</h2>
+          <h2 className="font-semibold">Jours fériés et journées sans cours</h2>
           {form.publicHolidays.map((h, i) => (
-            <div key={i} className="flex flex-wrap items-end gap-2 sm:flex-nowrap">
+            <div key={i} className="flex flex-wrap items-end gap-2">
               <Field label={i === 0 ? 'Date' : undefined}>
                 <input type="date" aria-label="Date du jour férié" className={inputClass(false)} value={h.date}
                   onChange={(e) => set({ publicHolidays: form.publicHolidays.map((x, k) => (k === i ? { ...x, date: e.target.value } : x)) })} />
@@ -195,10 +210,27 @@ export default function AdminCalendar() {
                     onChange={(e) => set({ publicHolidays: form.publicHolidays.map((x, k) => (k === i ? { ...x, label: e.target.value } : x)) })} />
                 </Field>
               </div>
+              <div className="flex items-center gap-2 pb-2 text-[13px]" role="group" aria-label="Niveaux concernés">
+                {form.levels.map((l) => {
+                  const on = !h.levels?.length || h.levels.includes(l.key);
+                  const toggle = () => {
+                    const cur = h.levels?.length ? h.levels : form.levels.map((x) => x.key);
+                    const next = on ? cur.filter((k) => k !== l.key) : [...cur, l.key];
+                    const levels = next.length === form.levels.length || !next.length ? undefined : next;
+                    set({ publicHolidays: form.publicHolidays.map((x, k) => (k === i ? { ...x, levels } : x)) });
+                  };
+                  return (
+                    <label key={l.key} className="inline-flex items-center gap-1 whitespace-nowrap">
+                      <input type="checkbox" checked={on} onChange={toggle} aria-label={`${l.label} — ${h.label || h.date}`} />{l.key}
+                    </label>
+                  );
+                })}
+              </div>
               <Button variant="ghost" size="sm" onClick={() => set({ publicHolidays: form.publicHolidays.filter((_, k) => k !== i) })}>Retirer</Button>
             </div>
           ))}
-          <Button variant="secondary" size="sm" onClick={() => set({ publicHolidays: [...form.publicHolidays, { date: '', label: '' }] })}>+ Ajouter un jour férié</Button>
+          <p className="text-[13px] text-slate-500">Aucun cours n’est placé ces jours-là pour les niveaux cochés (ex. journée des posters pour BUT1 et BUT2 seulement).</p>
+          <Button variant="secondary" size="sm" onClick={() => set({ publicHolidays: [...form.publicHolidays, { date: '', label: '' }] })}>+ Ajouter un jour</Button>
         </Card>
 
         <Card className="space-y-3 p-5">

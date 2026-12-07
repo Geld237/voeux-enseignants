@@ -3,7 +3,7 @@
  * Remplace la saisie libre « S37 à S42 / 37-38-39 / au choix … » des anciennes fiches.
  */
 import { formatWeeks } from '@shared/schemas.js';
-import { weekBeforeStart } from '@shared/levels.js';
+import { weekOutside } from '@shared/levels.js';
 
 const KIND_STYLE = {
   intro: 'ring-slate-300',
@@ -12,10 +12,11 @@ const KIND_STYLE = {
   free: 'ring-amber-300',
 };
 
-export default function WeekPicker({ config, value, onChange, any, onAnyChange, readOnly, invalid, examOnly = false, start = null }) {
+export default function WeekPicker({ config, value, onChange, any, onAnyChange, readOnly, invalid, examOnly = false, semester = null, forEval = false }) {
   const weeks = config.weeks;
   const selected = new Set(value || []);
   const disabled = readOnly || any;
+  const outside = (w) => weekOutside(w.monday, semester, { forEval });
   const toggle = (n) => onChange(selected.has(n) ? value.filter((w) => w !== n) : [...value, n]);
   const set = (list) => onChange(list);
   // Périodes = suites de semaines de cours séparées par des vacances (calendrier déclaré par l'équipe programme).
@@ -25,7 +26,7 @@ export default function WeekPicker({ config, value, onChange, any, onAnyChange, 
     if (w.kind === 'holiday') {
       if (current.length) periods.push(current);
       current = [];
-    } else if (w.kind === 'teaching' && !weekBeforeStart(w.monday, start)) current.push(w.week);
+    } else if (w.kind === 'teaching' && !outside(w)) current.push(w.week);
   }
   if (current.length) periods.push(current);
   const day = (iso) => {
@@ -60,10 +61,10 @@ export default function WeekPicker({ config, value, onChange, any, onAnyChange, 
             );
           }
           const on = selected.has(w.week);
-          const early = weekBeforeStart(w.monday, start);
-          if (early && !on) {
+          const why = outside(w);
+          if (why && !on) {
             return (
-              <span key={w.week} title={`Avant le début du semestre (${start.split('-').reverse().join('/')})`}
+              <span key={w.week} title={`${why[0].toUpperCase()}${why.slice(1)}`}
                 className="grid h-11 w-11 place-items-center rounded-md bg-slate-100 text-[10px] text-slate-400">{w.week}</span>
             );
           }

@@ -77,3 +77,37 @@ test('catalogue officiel S1 à S6 : semestres pairs ajoutés, volumes complété
   assert.equal(by('R4.GPRH.8').parcours, 'GPRH');
   assert.ok(db.prepare('SELECT COUNT(*) n FROM courses').get().n > before);
 });
+
+test('calendrier universitaire 2026-2027 : semaines, cours / évaluations / stages par niveau, journées sans cours', () => {
+  const camp = db.prepare('SELECT id, config FROM campaigns').get();
+  const cfg = JSON.parse(camp.config);
+  // ancien calendrier, avec une séance déjà placée en semaine 2 (2027) et un jour ajouté par l'équipe
+  cfg.weeks = [...cfg.weeks.filter((w) => w.week !== 2), { year: 2027, week: 2, monday: '2027-01-11', kind: 'exam', label: '' }];
+  cfg.levels = cfg.levels.map((l) => ({ key: l.key, label: l.label, odd: l.odd, even: l.even, startOdd: '2026-08-31' }));
+  cfg.publicHolidays = [{ date: '2026-10-02', label: 'Journée de l’IUT' }];
+  db.prepare('UPDATE campaigns SET config = ? WHERE id = ?').run(JSON.stringify(cfg), camp.id);
+  const a = db.prepare('SELECT id FROM assignments LIMIT 1').get();
+  db.prepare("INSERT INTO placements (campaign_id, assignment_id, week, day, slot) VALUES (?, ?, 2, 'MON', '09:00-10:30')").run(camp.id, a.id);
+  db.prepare("DELETE FROM settings WHERE key = 'migration:calendrier-2026-2027'").run();
+
+  applyDataMigrations();
+  const c = JSON.parse(db.prepare('SELECT config FROM campaigns').get().config);
+  const kind = Object.fromEntries(c.weeks.map((w) => [w.week, w.kind]));
+  assert.equal(kind[36], 'intro');
+  assert.equal(kind[44], 'holiday');
+  assert.equal(kind[52], 'holiday');
+  assert.equal(kind[1], 'exam');
+  assert.equal(kind[2], 'exam', 'semaine déjà utilisée par l’emploi du temps : gardée');
+  for (const w of c.weeks) assert.ok(w.label.length <= 60, w.label);
+  const L = Object.fromEntries(c.levels.map((l) => [l.key, l]));
+  assert.equal(L.BUT1.startOdd, '2026-09-07');
+  assert.equal(L.BUT3.endOdd, '2026-12-04'); // début du S6 le 7/12
+  assert.equal(L.BUT3.startEven, '2026-12-07');
+  assert.equal(L.BUT2.stageStartEven, '2027-04-05');
+  assert.equal(L.BUT3.stageStartEven, '2027-02-22');
+  assert.equal(L.BUT1.stageEndEven, '2027-06-14');
+  const days = new Map(c.publicHolidays.map((h) => [h.date, h]));
+  assert.ok(days.has('2026-11-11'));
+  assert.deepEqual(days.get('2026-12-11').levels, ['BUT1', 'BUT2']);
+  assert.ok(days.has('2026-10-02'), 'jour ajouté par l’équipe gardé');
+});

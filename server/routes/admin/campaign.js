@@ -23,6 +23,7 @@ router.get('/campaign', (_req, res) => {
   res.json({ campaign: c, weekKinds: WEEK_KINDS });
 });
 
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional();
 const weekSchema = z.object({
   year: z.number().int().min(2000).max(2100),
   week: z.number().int().min(1).max(53),
@@ -35,7 +36,7 @@ const campaignSchema = z.object({
   opensAt: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Date d\u2019ouverture invalide'),
   closesAt: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Date de clôture invalide'),
   weeks: z.array(weekSchema).min(1, 'Déclarez au moins une semaine').max(53, 'Le calendrier ne peut pas dépasser 53 semaines'),
-  publicHolidays: z.array(z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), label: str(80).default('') })).max(40),
+  publicHolidays: z.array(z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), label: str(80).default(''), levels: z.array(z.string().max(12)).max(6).optional() })).max(40),
   slots: z
     .array(z.string().regex(/^\d{2}:\d{2}-\d{2}:\d{2}$/, 'Créneau incomplet : indiquez l’heure de début et de fin'))
     .min(1, 'Au moins un créneau horaire')
@@ -47,8 +48,7 @@ const campaignSchema = z.object({
   parity: z.enum(['odd', 'even']).optional(),
   levels: z.array(z.object({
     key: str(20).min(1), label: str(40).min(1), odd: str(10).min(1), even: str(10).min(1),
-    startOdd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
-    startEven: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+    ...Object.fromEntries(['start', 'end', 'evalEnd', 'stageStart', 'stageEnd'].flatMap((f) => ['Odd', 'Even'].map((p) => [`${f}${p}`, isoDate]))),
   })).min(1).max(6).optional(),
 });
 
@@ -61,6 +61,15 @@ router.put('/campaign', (req, res) => {
   if (new Set(nums).size !== nums.length) return conflict(res, 'Une même semaine apparaît deux fois : le calendrier doit couvrir moins d’un an.');
   if (data.closesAt <= data.opensAt) return conflict(res, 'La date de clôture doit être après la date d’ouverture.');
   if (new Set(data.publicHolidays.map((h) => h.date)).size !== data.publicHolidays.length) return conflict(res, 'Un même jour férié est déclaré deux fois.');
+  for (const l of data.levels || []) {
+    for (const p of ['Odd', 'Even']) {
+      const [st, en, ev, ss, se] = ['start', 'end', 'evalEnd', 'stageStart', 'stageEnd'].map((f) => l[`${f}${p}`]);
+      const sem = p === 'Odd' ? l.odd : l.even;
+      if (st && en && en < st) return conflict(res, `${sem} : la fin des cours est avant le début.`);
+      if (en && ev && ev < en) return conflict(res, `${sem} : la fin des évaluations est avant la fin des cours.`);
+      if (ss && se && se < ss) return conflict(res, `${sem} : le stage finit avant de commencer.`);
+    }
+  }
   data.slots = [...data.slots].sort();
   const row = db.prepare('SELECT config FROM campaigns WHERE id = ?').get(c.id);
   const config = {

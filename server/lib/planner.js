@@ -18,7 +18,7 @@ import { db } from '../db/connection.js';
 import * as R from './responses.js';
 import { normalizeDraft, slotKey } from '../../shared/schemas.js';
 import { safeJson } from './safe.js';
-import { activeSemesters, weekBeforeStart } from '../../shared/levels.js';
+import { activeSemesters, weekOutside } from '../../shared/levels.js';
 
 const NEED_FEATURE = { projector: 'projector', computer: 'computer', hybrid: 'hybrid' };
 const toMin = (hhmm) => {
@@ -55,11 +55,11 @@ export function loadContext(campaignId) {
 
 /** Semaines de cours d'un niveau (n° de semaine, dans l'ordre du calendrier). */
 export function levelWeeks(cfg, level) {
-  return cfg.weeks.filter((w) => w.kind === 'teaching' && !weekBeforeStart(w.monday, level.start));
+  return cfg.weeks.filter((w) => w.kind === 'teaching' && !weekOutside(w.monday, level));
 }
 /** Semaines affichées pour un niveau : semaines de cours + semaines d'évaluations (séances d'évaluation). */
 export function levelViewWeeks(cfg, level) {
-  return cfg.weeks.filter((w) => (w.kind === 'teaching' || w.kind === 'exam') && !weekBeforeStart(w.monday, level.start));
+  return cfg.weeks.filter((w) => (w.kind === 'teaching' || w.kind === 'exam') && !weekOutside(w.monday, level, { forEval: true }));
 }
 
 /** « Atomes » de public : la plus petite division (TP, sinon TD). Deux séances partageant un atome ne peuvent pas se chevaucher.
@@ -120,7 +120,7 @@ export const spanOf = (start, minutes) => `${fmt(start)}-${fmt(start + minutes)}
 /* ======================= Grille de 15 minutes ======================= */
 
 /**
- * Les séances commencent au quart d'heure (8h30, 10h15, 13h30…) et durent un multiple de 15 minutes.
+ * Les séances commencent à n'importe quel quart d'heure (pas forcément 8h30) et durent un multiple de 15 minutes.
  * Journée : de 8h00 (si l'enseignant l'accepte, sinon début du premier créneau de la grille)
  * jusqu'à la fin du dernier créneau de la grille de disponibilités.
  */
@@ -322,9 +322,14 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {})
   const di = cfg.days.findIndex((x) => x.key === d);
   if (wk && di >= 0) {
     const date = dateOf(wk.monday, di);
-    if ((cfg.publicHolidays || []).some((h) => h.date === date)) out.push('Jour férié.');
     const level = ctx.levels.find((l) => l.key === course?.semester);
+    const off = (cfg.publicHolidays || []).find((h) => h.date === date && (!h.levels?.length || h.levels.includes(level?.level)));
+    if (off) out.push(off.levels?.length ? `Journée sans cours${off.label ? ` (${off.label})` : ''}.` : 'Jour férié.');
     if (level?.start && date < level.start) out.push(`Avant le début du semestre ${level.key}.`);
+    else {
+      const why = weekOutside(wk.monday, level, { forEval: isEval });
+      if (why) out.push(`${why[0].toUpperCase()}${why.slice(1)}.`);
+    }
     if (wk.kind !== 'teaching' && !(isEval && wk.kind === 'exam')) out.push(isEval ? 'Ni une semaine de cours ni une semaine d’évaluations.' : 'Ce n’est pas une semaine de cours.');
     if ((draft.exceptions || []).some((e) => e.from && date >= e.from && date <= (e.to || e.from))) out.push('L’enseignant est absent ce jour-là.');
   }
@@ -361,7 +366,6 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
   const org = draft.organisation || {};
   const { first, last } = dayWindow(cfg);
   const rooms = roomCandidates(ctx, a);
-  const slotStarts = new Set(cfg.slots.map((s) => toMin(slotStart(s))));
   const out = [];
   for (const dd of cfg.days) {
     const d = dd.key;
@@ -382,8 +386,7 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
       score -= load / 60;
       if (start < 8 * 60 + 30) score -= 1;
       if (end > 17 * 60 + 30) score -= 1.5;
-      // préférence légère pour les débuts de créneaux de la grille (8h30, 10h15…), puis l'heure pleine, puis la demie
-      if (!slotStarts.has(start)) score -= start % 60 === 0 ? 0.2 : start % 30 === 0 ? 0.3 : 0.6;
+      // Aucun horaire imposé : une séance peut commencer à n'importe quel quart d'heure (9h00, 9h15, 10h15…).
       if (!room && ctx.rooms.length) score -= 2;
       out.push({ day: d, start, end, room, score: Math.round(score * 10) / 10 });
     }
@@ -606,7 +609,7 @@ export function evaluationJobs(ctx, level, ofLevel) {
 }
 
 function evaluationWeeks(cfg, level, ev) {
-  const ok = (w) => !weekBeforeStart(w.monday, level.start);
+  const ok = (w) => !weekOutside(w.monday, level, { forEval: true });
   if (ev.weeks?.length) {
     const chosen = cfg.weeks.filter((w) => ev.weeks.includes(w.week) && (w.kind === 'teaching' || w.kind === 'exam') && ok(w));
     if (chosen.length) return chosen.map((w) => w.week);

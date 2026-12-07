@@ -8,7 +8,7 @@
  *   les avertissements sont seulement affichés.
  */
 import { z } from 'zod';
-import { semesterStart, weekBeforeStart } from './levels.js';
+import { semesterOf, weekOutside } from './levels.js';
 
 /* ======================= Profil ======================= */
 
@@ -388,9 +388,9 @@ export function validateSubmission(data, { config, courses, profile }) {
       if (!(iv.hoursPerGroup > 0)) err('wishes', f, `${lab} : indiquez le nombre d’heures.`);
       if (iv.type !== 'CM' && !iv.groups.length && !iv.anyGroups) err('wishes', f, `${lab} : choisissez vos groupes ou « indifférent » avec un nombre de groupes.`);
       if (!iv.anyWeeks && !iv.weeks.length) err('wishes', f, `${lab} : choisissez les semaines ou activez « Semaines indifférentes ».`);
-      const start = semesterStart(config, c.semester);
-      const early = start ? iv.weeks.filter((n) => weekBeforeStart(config.weeks.find((w) => w.week === n)?.monday || '9999', start)) : [];
-      if (early.length) err('wishes', f, `${lab} : ${early.map((n) => `S${n}`).join(', ')} précède le début du semestre ${c.semester} (${start.split('-').reverse().join('/')}).`);
+      const sem = semesterOf(config, c.semester);
+      const outside = iv.weeks.map((n) => [n, weekOutside(config.weeks.find((w) => w.week === n)?.monday, sem)]).filter(([, why]) => why);
+      if (outside.length) err('wishes', f, `${lab} : ${outside.map(([n]) => `S${n}`).join(', ')} hors du semestre ${c.semester} (${outside[0][1]}) : retirez ${outside.length > 1 ? 'ces semaines' : 'cette semaine'}.`);
       const known = new Set(config.weeks.map((w) => w.week));
       const gone = iv.weeks.filter((n) => !known.has(n));
       if (gone.length) err('wishes', f, `${lab} : ${gone.map((n) => `S${n}`).join(', ')} ne fait plus partie du calendrier : retirez-la de vos semaines.`);
@@ -439,6 +439,9 @@ export function validateSubmission(data, { config, courses, profile }) {
     if (ev.kind === 'common' || ev.kind === 'oral') {
       if (!ev.duration) err('wishes', f, `${name} : indiquez la durée de l’évaluation.`);
       if (!ev.weeks.length) err('wishes', f, `${name} : indiquez la semaine de l’évaluation.`);
+      const sem = semesterOf(config, c.semester);
+      const bad = ev.weeks.map((n) => [n, weekOutside(config.weeks.find((x) => x.week === n)?.monday, sem, { forEval: true })]).filter(([, why]) => why);
+      if (bad.length) warn('wishes', f, `${name} : évaluation en ${bad.map(([n]) => `S${n}`).join(', ')}, ${bad[0][1]}.`);
     }
   }
 

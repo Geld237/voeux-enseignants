@@ -314,3 +314,39 @@ test('groupes en parallèle : même créneau, salles différentes, déplacés en
   assert.equal((await api('PUT', '/api/admin/assignments/parallel', { courseId, type: A.type, groupName: A.group_name, with: null })).status, 200);
   assert.equal(db.prepare('SELECT sync_group FROM assignments WHERE id = ?').get(B.id).sync_group, null);
 });
+
+test('journée sans cours pour certains niveaux ; impression et Excel de toutes les semaines', async () => {
+  const ctxCfg = JSON.parse(db.prepare('SELECT config FROM campaigns').get().config);
+  // posters BUT1-BUT2 le vendredi 11/12 (semaine 50) : interdit en BUT1
+  const s1 = db.prepare(`SELECT p.* FROM placements p JOIN assignments a ON a.id = p.assignment_id JOIN courses c ON c.id = a.course_id
+                          WHERE c.semester = 'S1' AND p.kind IS NULL AND p.locked = 0 LIMIT 1`).get();
+  assert.ok(s1, 'une séance de BUT1');
+  assert.ok((ctxCfg.publicHolidays || []).some((h) => h.date === '2026-12-11'));
+  const mv = await api('PUT', `/api/admin/planning/sessions/${s1.id}`, { week: 50, day: 'FRI', slot: '09:00-10:30' });
+  assert.equal(mv.status, 409, JSON.stringify(mv.body));
+  assert.ok(mv.body.conflicts.some((c) => /sans cours/.test(c)), JSON.stringify(mv.body));
+
+  const html = await api('GET', '/api/admin/planning/print?level=BUT1');
+  assert.equal(html.status, 200);
+  assert.match(html.body, /<!DOCTYPE html>/);
+  assert.match(html.body, /Semaine 37 — du lundi 7 septembre au vendredi 11 septembre 2026/);
+  assert.match(html.body, /Vacances de la Toussaint/);
+  assert.match(html.body, /Journée des posters/);
+  assert.ok((html.body.match(/<section class="week/g) || []).length >= 15, 'toutes les semaines');
+  assert.ok(!/<script>/.test(html.body), 'pas de script en ligne (CSP)');
+  const js = await api('GET', '/api/admin/planning/print.js');
+  assert.match(js.body, /window\.print/);
+  const teacher = db.prepare('SELECT teacher_id FROM assignments LIMIT 1').get().teacher_id;
+  assert.equal((await api('GET', `/api/admin/planning/print?teacher=${teacher}`)).status, 200);
+  assert.equal((await api('GET', '/api/admin/planning/print?level=BUT1&group=TD1')).status, 200);
+  assert.equal((await api('GET', '/api/admin/planning/print?level=BUT9')).status, 404);
+
+  const r = await fetch(base + '/api/admin/planning/edt.xlsx?level=BUT1', { headers: { Cookie: cookie } });
+  assert.equal(r.status, 200);
+  const { default: ExcelJS } = await import('exceljs');
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.from(await r.arrayBuffer()));
+  assert.equal(wb.worksheets[0].name, 'Séances');
+  assert.ok(wb.worksheets[0].rowCount > 1);
+  assert.ok(wb.getWorksheet('S37') && wb.getWorksheet('S51'), 'une feuille par semaine');
+});
