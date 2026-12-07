@@ -12,6 +12,13 @@ import { safeJson } from './safe.js';
 /** Parcours de l'application → suffixe du nom de promotion dans Hyperplanning. */
 const HP_PARCOURS = { GC2F: 'GCFF', CG2P: 'CGPP', GPRH: 'GPRH', GEMA: 'GEMA' };
 
+/** Code étape Apogée par défaut (codes des promotions dans Hyperplanning : V1GA, V2GAF, V3GAR…). */
+const PARCOURS_LETTER = { CG2P: 'P', GC2F: 'F', GEMA: 'M', GPRH: 'R' };
+export function promoCodeDefault(level, parcours) {
+  const n = String(level).match(/\d/)?.[0] || '';
+  return `V${n}GA${parcours ? PARCOURS_LETTER[parcours] || '' : ''}`;
+}
+
 export function promoDefault(level, parcours) {
   if (!parcours) return `${level} GEA`;
   return `${level} GEA pa. ${HP_PARCOURS[parcours] || parcours}`;
@@ -43,7 +50,7 @@ export function groupDefault(level, g) {
 
 function saved() {
   const v = safeJson(getSetting('hpMap'), {}, 'correspondance Hyperplanning') || {};
-  return { promos: v.promos || {}, groups: v.groups || {}, teachers: v.teachers || {} };
+  return { promos: v.promos || {}, groups: v.groups || {}, teachers: v.teachers || {}, promoCodes: v.promoCodes || {}, groupCodes: v.groupCodes || {} };
 }
 
 /** Tableau complet (valeur, valeur par défaut) pour l'écran, à partir du contexte du planificateur. */
@@ -57,12 +64,13 @@ export function hpMapView(ctx) {
     for (const p of parcours) {
       const key = `${l.level}|${p || ''}`;
       const def = promoDefault(l.level, p);
-      promos.push({ key, level: l.level, parcours: p, default: def, value: s.promos[key] || def });
+      const defCode = promoCodeDefault(l.level, p);
+      promos.push({ key, level: l.level, parcours: p, default: def, value: s.promos[key] || def, codeDefault: defCode, code: s.promoCodes[key] ?? defCode });
     }
     for (const g of sem) {
       const key = `${l.key}|${g.name}`;
       const def = groupDefault(l.level, g);
-      groups.push({ key, level: l.level, semester: l.key, name: g.name, type: g.type, parcours: g.parcours || null, default: def, value: s.groups[key] || def });
+      groups.push({ key, level: l.level, semester: l.key, name: g.name, type: g.type, parcours: g.parcours || null, default: def, value: s.groups[key] || def, code: s.groupCodes[key] || '' });
     }
   }
   const teachers = [...ctx.teachers.values()]
@@ -72,12 +80,17 @@ export function hpMapView(ctx) {
   return { promos, groups, teachers };
 }
 
-export function saveHpMap({ promos = {}, groups = {}, teachers = {} }, ctx) {
+export function saveHpMap({ promos = {}, groups = {}, teachers = {}, promoCodes = {}, groupCodes = {} }, ctx) {
   const view = hpMapView(ctx);
   const keep = (list, given) => Object.fromEntries(list.filter((x) => given[x.key] !== undefined && given[x.key].trim() && given[x.key].trim() !== x.default)
     .map((x) => [x.key, given[x.key].trim()]));
   const t = Object.fromEntries(Object.entries(teachers).filter(([, v]) => String(v || '').trim()).map(([k, v]) => [k, String(v).trim()]));
-  setSetting('hpMap', JSON.stringify({ promos: keep(view.promos, promos), groups: keep(view.groups, groups), teachers: t }));
+  const codes = (list, given, def) => Object.fromEntries(list.filter((x) => given[x.key] !== undefined && given[x.key].trim() !== def(x))
+    .map((x) => [x.key, given[x.key].trim()]));
+  setSetting('hpMap', JSON.stringify({
+    promos: keep(view.promos, promos), groups: keep(view.groups, groups), teachers: t,
+    promoCodes: codes(view.promos, promoCodes, (x) => x.codeDefault), groupCodes: codes(view.groups, groupCodes, () => ''),
+  }));
 }
 
 /** Fonctions de résolution pour l'export : promotion / groupe d'une séance, code d'un enseignant. */
@@ -86,6 +99,8 @@ export function hpResolver(ctx) {
   const promo = new Map(view.promos.map((p) => [p.key, p.value]));
   const group = new Map(view.groups.map((g) => [g.key, g.value]));
   const teacher = new Map(view.teachers.map((t) => [t.id, t.value]));
+  const promoCode = new Map(view.promos.map((p) => [p.key, p.code]));
+  const groupCode = new Map(view.groups.map((g) => [g.key, g.code]));
   const levelOf = new Map(ctx.levels.map((l) => [l.key, l.level]));
   return {
     audience(a) {
@@ -99,5 +114,19 @@ export function hpResolver(ctx) {
       return [...new Set(all)].join(',') || promoDefault(level, null);
     },
     teacherCode: (id) => teacher.get(id) || '',
+    /** Code étape Apogée de la (des) promotion(s) concernée(s). */
+    promoCode(a) {
+      const c = ctx.courses.get(a.courseId);
+      if (!c) return '';
+      const level = levelOf.get(c.semester) || '';
+      const g = a.groupName ? ctx.groups.find((x) => x.semester === c.semester && x.name === a.groupName) : null;
+      const parcours = c.parcours || g?.parcours || null;
+      if (parcours || level === 'BUT1') return promoCode.get(`${level}|${parcours || ''}`) ?? promoCodeDefault(level, parcours);
+      return [...new Set(view.promos.filter((p) => p.level === level).map((p) => p.code))].join(',');
+    },
+    groupCode(a) {
+      const c = ctx.courses.get(a.courseId);
+      return c && a.groupName && a.type !== 'CM' ? groupCode.get(`${c.semester}|${a.groupName}`) || '' : '';
+    },
   };
 }

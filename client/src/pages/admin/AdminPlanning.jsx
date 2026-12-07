@@ -104,7 +104,12 @@ export default function AdminPlanning() {
   }, [load]);
   useEffect(() => {
     // le clic qui suit l'ouverture du menu (fin d'une sélection) ne doit pas le refermer
-    const close = () => { if (Date.now() - menuAt.current < 300) return; setMenu(null); setSel(null); };
+    const close = (e) => {
+      if (Date.now() - menuAt.current < 300) return;
+      // défiler à la molette dans une liste du menu (semaines, salles…) ne ferme pas le menu
+      if (e?.type === 'scroll' && e.target instanceof Element && e.target.closest('[data-menu]')) return;
+      setMenu(null); setSel(null);
+    };
     window.addEventListener('click', close);
     window.addEventListener('scroll', close, true);
     return () => { window.removeEventListener('click', close); window.removeEventListener('scroll', close, true); };
@@ -186,16 +191,20 @@ export default function AdminPlanning() {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
-    const grid = gridRef.current.getBoundingClientRect();
-    const colW = (grid.width - 56) / days.length;
-    const y0 = e.clientY;
+    const grid0 = gridRef.current.getBoundingClientRect();
+    const colW = (grid0.width - 56) / days.length;
+    // position du pointeur dans la grille (et non à l'écran) : reste juste si la page défile à la molette pendant le glisser
+    const off0 = e.clientY - grid0.top;
     const ghost = { id: s.id, day: s.day, start: s.start, end: s.end };
     let moved = false;
     let dropWeek = null; // semaine visée dans la frise du bas
+    let last = e;
     const el = document.getElementById(`s-${s.id}`);
     const onMove = (ev) => {
-      const dy = Math.round((ev.clientY - y0) / ROW) * STEP;
-      if (Math.abs(ev.clientY - y0) > 3) moved = true;
+      last = ev;
+      const grid = gridRef.current.getBoundingClientRect();
+      const dy = Math.round((ev.clientY - grid.top - off0) / ROW) * STEP;
+      if (Math.abs(ev.clientY - grid.top - off0) > 3) moved = true;
       if (mode === 'move') {
         const tile = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-week]');
         const wk = tile ? Number(tile.dataset.week) : null;
@@ -237,9 +246,11 @@ export default function AdminPlanning() {
       el.dataset.label = `${hhmm(ghost.start)} – ${hhmm(ghost.end)}`;
       el.classList.add('dragging');
     };
+    const onScroll = () => onMove(last);
     const onUp = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('scroll', onScroll, true);
       el.classList.remove('dragging');
       document.querySelectorAll('[data-week].drop-target').forEach((t) => t.classList.remove('drop-target'));
       document.getElementById('drag-badge')?.remove();
@@ -258,6 +269,7 @@ export default function AdminPlanning() {
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('scroll', onScroll, true);
   };
 
   /* ---------- sélectionner une plage horaire en glissant (puis menu : bloquer, placer…) ---------- */
@@ -265,27 +277,33 @@ export default function AdminPlanning() {
   const startSelect = (e, dayKey) => {
     if (e.button !== 0 || adding || e.pointerType === 'touch' || e.target.closest('.session')) return;
     e.preventDefault();
-    const rect = e.currentTarget.getBoundingClientRect();
-    const at = (y) => Math.min(bottom, Math.max(top, top + Math.round((y - rect.top) / ROW) * STEP));
-    const a0 = Math.min(bottom - STEP, top + Math.floor((e.clientY - rect.top) / ROW) * STEP);
+    const col = e.currentTarget;
+    // toujours la position actuelle de la colonne : la sélection reste juste si la page défile à la molette
+    const at = (y) => Math.min(bottom, Math.max(top, top + Math.round((y - col.getBoundingClientRect().top) / ROW) * STEP));
+    const a0 = Math.min(bottom - STEP, top + Math.floor((e.clientY - col.getBoundingClientRect().top) / ROW) * STEP);
     let cur = { day: dayKey, start: a0, end: a0 + STEP };
     let moved = false;
+    let lastY = e.clientY;
     const onMove = (ev) => {
-      if (Math.abs(ev.clientY - e.clientY) > 4) moved = true;
+      lastY = ev.clientY;
+      if (Math.abs(at(ev.clientY) - a0) >= STEP || Math.abs(ev.clientY - e.clientY) > 4) moved = true;
       if (!moved) return;
       const m = at(ev.clientY);
       cur = { day: dayKey, start: Math.min(a0, m), end: Math.max(a0 + STEP, m) };
       setSel(cur);
     };
+    const onScroll = () => onMove({ clientY: lastY });
     const onUp = (ev) => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('scroll', onScroll, true);
       if (!moved) { setSel(null); return; }
       setSel(cur);
       openMenu({ x: ev.clientX, y: ev.clientY, ...cur, range: true });
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
+    window.addEventListener('scroll', onScroll, true);
   };
   // Créneaux bloqués visibles dans la vue affichée (niveau et ses groupes, enseignant filtré, salle)
   const viewBlocks = (data.blocks || []).filter((b) => {
@@ -657,10 +675,23 @@ function ContextMenu({ menu, data, filter, teachers, actions, onClose }) {
         sub: data.missing.map((m) => ({ label: `${m.code} ${m.type} ${m.group} · ${m.teacher}`, onClick: () => actions.place(m, range.day, range.start, menu.range && range.end - range.start > STEP ? range.end : null) })) },
     ];
   }
+  // Molette au-dessus du menu : fait défiler la liste survolée, jamais la page (qui fermerait le menu).
+  const boxRef = useRef(null);
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return undefined;
+    const onWheel = (e) => {
+      e.preventDefault();
+      const list = e.target instanceof Element ? e.target.closest('.overflow-y-auto') : null;
+      if (list) list.scrollTop += e.deltaY;
+    };
+    box.addEventListener('wheel', onWheel, { passive: false });
+    return () => box.removeEventListener('wheel', onWheel);
+  }, []);
   const flip = menu.x + 2 * 260 > window.innerWidth;
   const style = { left: Math.max(8, Math.min(menu.x, window.innerWidth - 264)), top: Math.max(8, Math.min(menu.y, window.innerHeight - 360)) };
   return (
-    <div className="fixed z-50" style={style} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+    <div ref={boxRef} data-menu className="fixed z-50" style={style} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
       <MenuList items={items} onClose={onClose} flip={flip} />
     </div>
   );
@@ -669,7 +700,7 @@ function ContextMenu({ menu, data, filter, teachers, actions, onClose }) {
 function MenuList({ items, onClose, flip, scroll }) {
   const [open, setOpen] = useState(null);
   return (
-    <div role="menu" className={`w-64 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-xl backdrop-blur ${scroll ? 'max-h-80 overflow-y-auto' : ''}`}>
+    <div role="menu" className={`w-64 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-xl backdrop-blur ${scroll ? 'max-h-80 overflow-y-auto overscroll-contain' : ''}`}>
       {items.map((it, i) => {
         if (it === '-') return <div key={i} className="my-1 border-t border-slate-200" />;
         if (it.header) return <div key={i} className="px-3 py-1 text-[12px] font-semibold text-slate-500">{it.header}</div>;
@@ -710,6 +741,18 @@ function WeekStrip({ weeks, current, onGo }) {
   const ref = useRef(null);
   const drag = useRef(null);
   const max = Math.max(1, ...weeks.map((w) => w.count));
+  // Molette au-dessus de la frise : défilement horizontal de la frise seulement (la page ne bouge pas)
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return undefined;
+    const onWheel = (e) => {
+      if (el.scrollWidth <= el.clientWidth || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+      e.preventDefault();
+      el.scrollLeft += e.deltaY;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
   useEffect(() => {
     const el = ref.current?.querySelector(`[data-week="${current}"]`);
     el?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
@@ -720,8 +763,7 @@ function WeekStrip({ weeks, current, onGo }) {
         <span className="font-semibold text-slate-600">Semaines</span>
         <span>Cliquez pour changer de semaine · glissez une séance sur une semaine pour l’y déplacer (même jour, même heure)</span>
       </div>
-      <div ref={ref} className="flex cursor-grab gap-1 overflow-x-auto pb-1 [scrollbar-width:thin]"
-        onWheel={(e) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) ref.current.scrollLeft += e.deltaY; }}
+      <div ref={ref} className="flex cursor-grab gap-1 overflow-x-auto overscroll-x-contain pb-1 [scrollbar-width:thin]"
         onPointerDown={(e) => { if (e.button === 0) drag.current = { x: e.clientX, left: ref.current.scrollLeft, moved: false }; }}
         onPointerMove={(e) => {
           const d = drag.current;

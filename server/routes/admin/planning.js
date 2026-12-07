@@ -323,7 +323,9 @@ router.get('/planning/export-config', (_req, res) => {
 router.get('/planning/hp-map', (_req, res) => res.json(hpMapView(P.loadContext(campaignOf().id))));
 router.put('/planning/hp-map', (req, res) => {
   const rec = z.record(z.string().max(80), z.string().max(160));
-  const d = parse(z.object({ promos: rec.default({}), groups: rec.default({}), teachers: z.record(z.string().max(12), z.string().max(40)).default({}) }), req.body, res);
+  const code = z.record(z.string().max(80), z.string().max(30));
+  const d = parse(z.object({ promos: rec.default({}), groups: rec.default({}), teachers: z.record(z.string().max(12), z.string().max(40)).default({}),
+    promoCodes: code.default({}), groupCodes: code.default({}) }), req.body, res);
   if (!d) return;
   const ctx = P.loadContext(campaignOf().id);
   saveHpMap(d, ctx);

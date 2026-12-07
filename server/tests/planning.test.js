@@ -439,3 +439,19 @@ test('export Hyperplanning : groupes écrits <PROMOTION><PARTITION>GROUPE, corre
   await api('PUT', '/api/admin/planning/hp-map', { groups: { 'S1|TD1': '<BUT1 GEA><TD>TD1' } });
   assert.ok(!JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'hpMap'").get().value).groups['S1|TD1']);
 });
+
+test('export Hyperplanning : codes Apogée des matières, des promotions (étapes) et des groupes', async () => {
+  const get = async () => (await (await fetch(`${base}/api/admin/planning/hyperplanning.csv?level=all&columns=matiere,type,hpPromotion,codeEtape,codeGroupe&sep=tab&inline=1`, { headers: { Cookie: cookie } })).text())
+    .split('\r\n').slice(1).map((l) => l.split('\t'));
+  let rows = await get();
+  assert.ok(rows.length);
+  assert.ok(rows.every((r) => /^VG/.test(r[0]) || r[0]), 'code Apogée de la matière');
+  assert.ok(rows.filter((r) => r[2].includes('BUT1 GEA')).every((r) => r[3] === 'V1GA'), JSON.stringify(rows.slice(0, 3)));
+  const map = (await api('GET', '/api/admin/planning/hp-map')).body;
+  assert.equal(map.promos.find((p) => p.key === 'BUT2|GC2F').code, 'V2GAF');
+  assert.equal(map.promos.find((p) => p.key === 'BUT3|GPRH').code, 'V3GAR');
+  await api('PUT', '/api/admin/planning/hp-map', { promoCodes: { 'BUT1|': 'V1GA-X' }, groupCodes: { 'S1|TD1': 'G-TD1' } });
+  rows = await get();
+  assert.ok(rows.some((r) => r[3] === 'V1GA-X'));
+  assert.ok(rows.some((r) => r[2].endsWith('TD1') && r[4] === 'G-TD1'));
+});

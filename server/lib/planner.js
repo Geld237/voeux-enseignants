@@ -786,7 +786,7 @@ const frDate = (iso) => iso.split('-').reverse().join('/');
 
 /** label : ce que voit l'équipe ; header : l'en-tête écrit dans le fichier. */
 export const HP_COLUMNS = {
-  matiere: { label: 'Matière (code Apogée, sinon code)', header: 'Matière', get: (r) => r.apogee || r.code },
+  matiere: { label: 'Matière (code Apogée, ex. VGER101 ; sinon code du programme)', header: 'Matière', get: (r) => r.apogee || r.code },
   code: { label: 'Code programme', header: 'Code', get: (r) => r.code },
   libelle: { label: 'Libellé de la matière', header: 'Libellé', get: (r) => r.title },
   type: { label: 'Type (CM, TD, TP)', header: 'Type', get: (r) => r.type },
@@ -794,6 +794,8 @@ export const HP_COLUMNS = {
   enseignant: { label: 'Enseignant (NOM Prénom)', header: 'Enseignant', get: (r) => r.teacherHp },
   enseignantCode: { label: 'Code enseignant Hyperplanning', header: 'Code enseignant', get: (r) => r.teacherCode },
   hpPromotion: { label: 'Promotion / groupe Hyperplanning (<PROMOTION><PARTITION>GROUPE)', header: 'Promotion', get: (r) => r.hpAudience },
+  codeEtape: { label: 'Code étape Apogée de la promotion (ex. V1GA)', header: 'Code promotion', get: (r) => r.promoCode },
+  codeGroupe: { label: 'Code Apogée du groupe', header: 'Code groupe', get: (r) => r.groupCode },
   email: { label: 'E-mail de l’enseignant', header: 'E-mail', get: (r) => r.email },
   promotion: { label: 'Promotion (BUT1…)', header: 'Promotion', get: (r) => r.level },
   semestre: { label: 'Semestre', header: 'Semestre', get: (r) => r.semester },
@@ -809,7 +811,7 @@ export const HP_COLUMNS = {
   derniere: { label: 'Date de la dernière séance', header: 'Dernière séance', get: (r) => frDate(r.lastDate) },
   nb: { label: 'Nombre de séances', header: 'Nombre de séances', get: (r) => r.weeks.length },
 };
-export const HP_RECOMMENDED = ['matiere', 'libelle', 'type', 'enseignant', 'hpPromotion', 'salle', 'jour', 'debut', 'duree', 'semaines', 'nb'];
+export const HP_RECOMMENDED = ['matiere', 'libelle', 'type', 'enseignant', 'hpPromotion', 'codeEtape', 'salle', 'jour', 'debut', 'duree', 'semaines', 'nb'];
 export const HP_DEFAULT = { columns: HP_RECOMMENDED, separator: ';', perSession: false };
 
 /**
@@ -850,7 +852,7 @@ export function exportRows(campaignId, levelKey, { perSession = false } = {}) {
     const lvl = levelOfSem.get(d.semester);
     if (levelKey && levelKey !== 'all' && lvl !== levelKey) continue;
     const key = perSession ? `${p.id}` : `${a.id}|${p.day}|${p.slot}|${p.room || ''}|${p.kind || ''}`;
-    if (!rows.has(key)) rows.set(key, { ...d, level: lvl, email: ctx.teachers.get(a.teacherId)?.email || '', hpAudience: hp.audience(a), teacherCode: hp.teacherCode(a.teacherId), day: p.day, slot: p.slot, room: p.room, kind: p.kind || null, weeks: [] });
+    if (!rows.has(key)) rows.set(key, { ...d, level: lvl, email: ctx.teachers.get(a.teacherId)?.email || '', hpAudience: hp.audience(a), teacherCode: hp.teacherCode(a.teacherId), promoCode: hp.promoCode(a), groupCode: hp.groupCode(a), day: p.day, slot: p.slot, room: p.room, kind: p.kind || null, weeks: [] });
     rows.get(key).weeks.push(p.week);
   }
   const out = [...rows.values()];

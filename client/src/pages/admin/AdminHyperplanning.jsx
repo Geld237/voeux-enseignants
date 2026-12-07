@@ -107,7 +107,8 @@ export default function AdminHyperplanning() {
             <li>Faites <b>Ctrl+V</b> : la fenêtre d’import s’ouvre.</li>
             <li>En haut, choisissez le type de données <b>Cours</b>. Séparateur de champ : <b>Tabulation</b>. Cochez <b>Ne pas importer la 1re ligne</b> (les titres).</li>
             <li>Associez chaque colonne : Matière › code, Libellé › Matière › libellé, <b>Type</b>, Enseignant › nom, <b>Promotion</b> › nom
-              (les groupes sont déjà écrits &lt;PROMOTION&gt;&lt;PARTITION&gt;GROUPE), Salle › nom, Jour, Heure début, Durée,
+              (les groupes sont déjà écrits &lt;PROMOTION&gt;&lt;PARTITION&gt;GROUPE), <b>Code promotion › Promotion › code</b>
+              (c’est lui qui distingue vos promotions de celles d’un autre institut), Salle › nom, Jour, Heure début, Durée,
               <b>Période - Semaines</b>, Nombre de séances du cours. Les lignes restent en rouge tant qu’un champ obligatoire manque.</li>
             <li>Cliquez sur <b>Importer</b> (Hyperplanning passe en usage exclusif), lisez le rapport, puis <b>enregistrez le format</b> : la prochaine fois,
               il suffira de le rouvrir.</li>
@@ -187,11 +188,12 @@ export default function AdminHyperplanning() {
 /** Correspondance avec la base Hyperplanning : promotions, groupes et codes des enseignants (modifiables). */
 function HpMapCard({ onSaved }) {
   const [view, setView] = useState(null);
-  const [edits, setEdits] = useState({ promos: {}, groups: {}, teachers: {} });
+  const EMPTY = { promos: {}, groups: {}, teachers: {}, promoCodes: {}, groupCodes: {} };
+  const [edits, setEdits] = useState(EMPTY);
   const [action, run, clear] = useAction();
   useEffect(() => { api('GET', '/api/admin/planning/hp-map').then(setView).catch(() => {}); }, []);
   if (!view) return null;
-  const val = (kind, x, key = x.key) => edits[kind][key] ?? x.value;
+  const val = (kind, x, key = x.key, field = 'value') => edits[kind][key] ?? x[field];
   const put = (kind, key, v) => setEdits((e) => ({ ...e, [kind]: { ...e[kind], [key]: v } }));
   const dirty = Object.values(edits).some((o) => Object.keys(o).length);
   const save = () => {
@@ -199,9 +201,11 @@ function HpMapCard({ onSaved }) {
       promos: Object.fromEntries(view.promos.map((p) => [p.key, val('promos', p)])),
       groups: Object.fromEntries(view.groups.map((g) => [g.key, val('groups', g)])),
       teachers: Object.fromEntries(view.teachers.map((t) => [String(t.id), val('teachers', t, t.id)])),
+      promoCodes: Object.fromEntries(view.promos.map((p) => [p.key, val('promoCodes', p, p.key, 'code') || ''])),
+      groupCodes: Object.fromEntries(view.groups.map((g) => [g.key, val('groupCodes', g, g.key, 'code') || ''])),
     };
     run(() => api('PUT', '/api/admin/planning/hp-map', body), 'Correspondance enregistrée pour toute l’équipe.')
-      .then((r) => { if (r) { setView(r); setEdits({ promos: {}, groups: {}, teachers: {} }); onSaved(); } });
+      .then((r) => { if (r) { setView(r); setEdits(EMPTY); onSaved(); } });
   };
   const levels = [...new Set(view.promos.map((p) => p.level))];
   const input = 'w-full rounded-md bg-slate-100 px-2 py-1 font-mono text-[12.5px]';
@@ -210,8 +214,9 @@ function HpMapCard({ onSaved }) {
       <div>
         <h2 className="font-semibold">Correspondance avec votre base Hyperplanning</h2>
         <p className="text-sm text-slate-600">
-          Noms des promotions et des groupes tels qu’ils sont dans Hyperplanning (pré-remplis d’après votre base : BUT1 GEA, BUT2 GEA pa. GCFF…).
-          Corrigez une ligne si un nom diffère : un nom mal écrit crée un doublon dans Hyperplanning.
+          Nom et <b>code Apogée</b> de chaque promotion (code étape : V1GA, V2GAF…) et de chaque groupe, tels qu’ils sont dans Hyperplanning
+          (pré-remplis d’après votre base). Le code distingue vos promotions de celles d’un autre institut qui porteraient le même nom.
+          Les codes Apogée des matières (VGER101…) se règlent dans le catalogue de la Répartition.
         </p>
       </div>
       <div className="grid gap-4 lg:grid-cols-3">
@@ -219,16 +224,20 @@ function HpMapCard({ onSaved }) {
           <div key={lvl} className="space-y-1.5">
             <h3 className="text-[13px] font-semibold text-slate-700">{lvl}</h3>
             {view.promos.filter((p) => p.level === lvl).map((p) => (
-              <label key={p.key} className="grid grid-cols-[88px_1fr] items-center gap-2 text-[12.5px]">
+              <div key={p.key} className="grid grid-cols-[88px_1fr_72px] items-center gap-2 text-[12.5px]">
                 <span className="font-semibold text-slate-600">{p.parcours ? `Promo ${p.parcours}` : 'Promotion'}</span>
-                <input className={input} value={val('promos', p)} onChange={(e) => put('promos', p.key, e.target.value)} />
-              </label>
+                <input className={input} aria-label={`Nom Hyperplanning ${lvl} ${p.parcours || ''}`} value={val('promos', p)} onChange={(e) => put('promos', p.key, e.target.value)} />
+                <input className={`${input} font-semibold`} aria-label={`Code étape Apogée ${lvl} ${p.parcours || ''}`} title="Code étape Apogée (code de la promotion dans Hyperplanning)"
+                  value={val('promoCodes', p, p.key, 'code')} onChange={(e) => put('promoCodes', p.key, e.target.value)} placeholder="V1GA" />
+              </div>
             ))}
             {view.groups.filter((g) => g.level === lvl).map((g) => (
-              <label key={g.key} className="grid grid-cols-[88px_1fr] items-center gap-2 text-[12.5px]">
+              <div key={g.key} className="grid grid-cols-[88px_1fr_72px] items-center gap-2 text-[12.5px]">
                 <span className="text-slate-600">{g.type} {g.name}</span>
-                <input className={input} value={val('groups', g)} onChange={(e) => put('groups', g.key, e.target.value)} />
-              </label>
+                <input className={input} aria-label={`Nom Hyperplanning ${lvl} ${g.name}`} value={val('groups', g)} onChange={(e) => put('groups', g.key, e.target.value)} />
+                <input className={input} aria-label={`Code Apogée du groupe ${lvl} ${g.name}`} title="Code Apogée du groupe (facultatif)"
+                  value={val('groupCodes', g, g.key, 'code')} onChange={(e) => put('groupCodes', g.key, e.target.value)} placeholder="code" />
+              </div>
             ))}
           </div>
         ))}

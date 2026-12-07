@@ -402,3 +402,14 @@ avant chaque mise en ligne.
   d'après la base Hyperplanning de l'IUT ; codes des enseignants facultatifs (colonne « Code enseignant »).
 - Bouton **Format recommandé** : Matière, Libellé, Type, Enseignant, Promotion, Salle, Jour, Heure début, Durée,
   Semaines (« Période - Semaines »), Nombre de séances.
+
+## Version 1.16 : codes Apogée des promotions et des groupes, molette corrigée
+
+- **Codes Apogée** dans la correspondance Hyperplanning : code étape de chaque promotion (V1GA ; V2GAF, V2GAP,
+  V2GAM, V2GAR ; V3GA…), modifiable, et code de chaque groupe (facultatif). Colonnes d'export « Code promotion »
+  (dans le format recommandé, à associer à Promotion › code : c'est lui qui distingue les promotions de l'IUT de
+  celles d'un autre institut) et « Code groupe ». Les codes Apogée des matières (VGER101…) restent dans le
+  catalogue de la Répartition et sortent dans la colonne « Matière ».
+- **Emploi du temps, molette** : la molette ne ferme plus le menu du clic droit quand on fait défiler une liste
+  (semaines, salles, enseignants) ; une séance déplacée ou une plage sélectionnée reste juste si la page défile
+  pendant le geste ; au-dessus de la frise des semaines, la molette fait défiler la frise et non la page.
