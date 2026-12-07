@@ -392,3 +392,13 @@ avant chaque mise en ligne.
 - **Onglet Hyperplanning** : « Copier pour Hyperplanning » (à coller avec Ctrl+V dans Hyperplanning), fichier
   texte (.txt) ou CSV, aperçu des lignes, colonnes et pas-à-pas d'import. La fenêtre « Import standard pour un
   partenaire (EDT) » d'Hyperplanning n'est pas la bonne : elle n'accepte que les fichiers du logiciel EDT.
+
+## Version 1.15 : correspondance avec la base Hyperplanning
+
+- Colonne **Promotion** au format d'import Hyperplanning : `<PROMOTION><PARTITION>GROUPE` pour un groupe
+  (ex. `<BUT1 GEA><TD>TD1`, `<BUT1 GEA><TP>TP 1A`, `<BUT2 GEA pa. GCFF><TD>GC2F 1`), nom de la promotion pour un CM ;
+  un CM commun à plusieurs parcours donne les promotions séparées par une virgule.
+- **Correspondance modifiable** (onglet Hyperplanning) : nom de chaque promotion et de chaque groupe, pré-rempli
+  d'après la base Hyperplanning de l'IUT ; codes des enseignants facultatifs (colonne « Code enseignant »).
+- Bouton **Format recommandé** : Matière, Libellé, Type, Enseignant, Promotion, Salle, Jour, Heure début, Durée,
+  Semaines (« Période - Semaines »), Nombre de séances.

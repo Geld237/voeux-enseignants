@@ -22,6 +22,7 @@ export default function AdminHyperplanning() {
   const [action, run, clear] = useAction();
   const [dirty, setDirty] = useState(false);
   const [preview, setPreview] = useState(null);
+  const [previewTick, setPreviewTick] = useState(0);
 
   useEffect(() => {
     api('GET', '/api/admin/planning/export-config').then(setData).catch((e) => setError(errorMessage(e)));
@@ -31,7 +32,7 @@ export default function AdminHyperplanning() {
   const cfg = data?.config;
   // Copier-coller et fichier .txt : toujours en tabulations (ce qu'attend Hyperplanning) ; le CSV suit le séparateur choisi.
   const query = (lvl, sep) => cfg && `level=${lvl}&columns=${cfg.columns.join(',')}&sep=${SEP_KEY[sep]}&perSession=${cfg.perSession ? 1 : 0}`;
-  const previewKey = cfg ? `${level}|${cfg.columns.join(',')}|${cfg.perSession}` : '';
+  const previewKey = cfg ? `${level}|${cfg.columns.join(',')}|${cfg.perSession}|${previewTick}` : '';
   useEffect(() => {
     if (!cfg) return;
     let stop = false;
@@ -105,8 +106,9 @@ export default function AdminHyperplanning() {
             <li>Dans Hyperplanning (client, avec le droit de modifier), ouvrez <b>n’importe quel affichage de l’onglet Plannings</b> (par exemple la liste des cours).</li>
             <li>Faites <b>Ctrl+V</b> : la fenêtre d’import s’ouvre.</li>
             <li>En haut, choisissez le type de données <b>Cours</b>. Séparateur de champ : <b>Tabulation</b>. Cochez <b>Ne pas importer la 1re ligne</b> (les titres).</li>
-            <li>Associez chaque colonne à un champ Hyperplanning : Matière, Enseignant, Groupe (ou Promotion), Salle, Jour, Heure de début, Durée, Semaines.
-              Les lignes restent en rouge tant qu’un champ obligatoire manque.</li>
+            <li>Associez chaque colonne : Matière › code, Libellé › Matière › libellé, <b>Type</b>, Enseignant › nom, <b>Promotion</b> › nom
+              (les groupes sont déjà écrits &lt;PROMOTION&gt;&lt;PARTITION&gt;GROUPE), Salle › nom, Jour, Heure début, Durée,
+              <b>Période - Semaines</b>, Nombre de séances du cours. Les lignes restent en rouge tant qu’un champ obligatoire manque.</li>
             <li>Cliquez sur <b>Importer</b> (Hyperplanning passe en usage exclusif), lisez le rapport, puis <b>enregistrez le format</b> : la prochaine fois,
               il suffira de le rouvrir.</li>
           </ol>
@@ -128,16 +130,27 @@ export default function AdminHyperplanning() {
           </p>
           <h3 className="pt-1 font-semibold">Groupes</h3>
           <p className="text-[13px] text-slate-500">
-            Pour qu’Hyperplanning range un cours dans un groupe (TD1, TP2…), le groupe doit exister dans la promotion avec le même nom.
-            Ajoutez si besoin les colonnes <b>Promotion</b> et <b>Partition</b> ci-dessous pour les associer séparément.
+            Hyperplanning range un cours dans un groupe quand il est écrit <b>&lt;NOM DE LA PROMOTION&gt;&lt;NOM DE LA PARTITION&gt;NOM DU GROUPE</b>,
+            par exemple &lt;BUT1 GEA&gt;&lt;TD&gt;TD1. La colonne « Promotion » est écrite ainsi, d’après la correspondance ci-dessous ;
+            un CM commun à plusieurs parcours donne la liste des promotions séparées par une virgule.
           </p>
         </Card>
       </div>
 
+      <HpMapCard onSaved={() => setPreviewTick((t) => t + 1)} />
+
       <Card className="space-y-3 p-4">
-        <div>
-          <h2 className="font-semibold">Colonnes du fichier</h2>
-          <p className="text-sm text-slate-600">Choisissez les colonnes et leur ordre pour qu’elles correspondent à votre format d’import Hyperplanning.</p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <h2 className="font-semibold">Colonnes du fichier</h2>
+            <p className="text-sm text-slate-600">Choisissez les colonnes et leur ordre pour qu’elles correspondent à votre format d’import Hyperplanning.</p>
+          </div>
+          {data.recommended && cfg.columns.join() !== data.recommended.join() && (
+            <Button size="sm" variant="secondary" onClick={() => set({ columns: data.recommended, perSession: false })}
+              title="Matière, Libellé, Type, Enseignant, Promotion (groupes au format Hyperplanning), Salle, Jour, Heure début, Durée, Semaines, Nombre de séances">
+              Format recommandé pour Hyperplanning
+            </Button>
+          )}
         </div>
         <ol className="space-y-1">
           {cfg.columns.map((k, i) => (
@@ -168,5 +181,75 @@ export default function AdminHyperplanning() {
         </div>
       </Card>
     </>
+  );
+}
+
+/** Correspondance avec la base Hyperplanning : promotions, groupes et codes des enseignants (modifiables). */
+function HpMapCard({ onSaved }) {
+  const [view, setView] = useState(null);
+  const [edits, setEdits] = useState({ promos: {}, groups: {}, teachers: {} });
+  const [action, run, clear] = useAction();
+  useEffect(() => { api('GET', '/api/admin/planning/hp-map').then(setView).catch(() => {}); }, []);
+  if (!view) return null;
+  const val = (kind, x, key = x.key) => edits[kind][key] ?? x.value;
+  const put = (kind, key, v) => setEdits((e) => ({ ...e, [kind]: { ...e[kind], [key]: v } }));
+  const dirty = Object.values(edits).some((o) => Object.keys(o).length);
+  const save = () => {
+    const body = {
+      promos: Object.fromEntries(view.promos.map((p) => [p.key, val('promos', p)])),
+      groups: Object.fromEntries(view.groups.map((g) => [g.key, val('groups', g)])),
+      teachers: Object.fromEntries(view.teachers.map((t) => [String(t.id), val('teachers', t, t.id)])),
+    };
+    run(() => api('PUT', '/api/admin/planning/hp-map', body), 'Correspondance enregistrée pour toute l’équipe.')
+      .then((r) => { if (r) { setView(r); setEdits({ promos: {}, groups: {}, teachers: {} }); onSaved(); } });
+  };
+  const levels = [...new Set(view.promos.map((p) => p.level))];
+  const input = 'w-full rounded-md bg-slate-100 px-2 py-1 font-mono text-[12.5px]';
+  return (
+    <Card className="space-y-3 p-4">
+      <div>
+        <h2 className="font-semibold">Correspondance avec votre base Hyperplanning</h2>
+        <p className="text-sm text-slate-600">
+          Noms des promotions et des groupes tels qu’ils sont dans Hyperplanning (pré-remplis d’après votre base : BUT1 GEA, BUT2 GEA pa. GCFF…).
+          Corrigez une ligne si un nom diffère : un nom mal écrit crée un doublon dans Hyperplanning.
+        </p>
+      </div>
+      <div className="grid gap-4 lg:grid-cols-3">
+        {levels.map((lvl) => (
+          <div key={lvl} className="space-y-1.5">
+            <h3 className="text-[13px] font-semibold text-slate-700">{lvl}</h3>
+            {view.promos.filter((p) => p.level === lvl).map((p) => (
+              <label key={p.key} className="grid grid-cols-[88px_1fr] items-center gap-2 text-[12.5px]">
+                <span className="font-semibold text-slate-600">{p.parcours ? `Promo ${p.parcours}` : 'Promotion'}</span>
+                <input className={input} value={val('promos', p)} onChange={(e) => put('promos', p.key, e.target.value)} />
+              </label>
+            ))}
+            {view.groups.filter((g) => g.level === lvl).map((g) => (
+              <label key={g.key} className="grid grid-cols-[88px_1fr] items-center gap-2 text-[12.5px]">
+                <span className="text-slate-600">{g.type} {g.name}</span>
+                <input className={input} value={val('groups', g)} onChange={(e) => put('groups', g.key, e.target.value)} />
+              </label>
+            ))}
+          </div>
+        ))}
+      </div>
+      <details className="rounded-lg bg-slate-50 p-3">
+        <summary className="cursor-pointer text-[13px] font-semibold text-slate-700">Codes des enseignants dans Hyperplanning (facultatif)</summary>
+        <p className="mt-1 text-[12.5px] text-slate-500">Saisissez le code de chaque enseignant si vous voulez l’envoyer dans le fichier (colonne « Code enseignant »). Vide : rien n’est envoyé.</p>
+        <div className="mt-2 grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
+          {view.teachers.map((t) => (
+            <label key={t.id} className="grid grid-cols-[1fr_110px] items-center gap-2 text-[12.5px]">
+              <span className="truncate">{t.name}</span>
+              <input className={input} value={val('teachers', t, t.id)} onChange={(e) => put('teachers', t.id, e.target.value)} placeholder="Code" />
+            </label>
+          ))}
+        </div>
+      </details>
+      <Feedback state={action} onClose={clear} />
+      <div className="flex items-center gap-2">
+        <Button size="sm" disabled={action.busy || !dirty} onClick={save}>Enregistrer la correspondance</Button>
+        {dirty && <span className="text-xs text-amber-800">Modifications pas encore enregistrées</span>}
+      </div>
+    </Card>
   );
 }

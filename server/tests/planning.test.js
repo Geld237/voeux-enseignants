@@ -413,3 +413,29 @@ test('travail à plusieurs : numéro de version gardé en base, avec le nom de q
   assert.ok(!body.startsWith('\uFEFF'));
   assert.ok(body.split('\r\n')[0].includes('\t'));
 });
+
+test('export Hyperplanning : groupes écrits <PROMOTION><PARTITION>GROUPE, correspondance modifiable, codes enseignants', async () => {
+  const cols = 'matiere,type,enseignant,enseignantCode,hpPromotion,semaines,nb';
+  const get = async () => (await (await fetch(`${base}/api/admin/planning/hyperplanning.csv?level=BUT1&columns=${cols}&sep=tab&inline=1`, { headers: { Cookie: cookie } })).text())
+    .split('\r\n').map((l) => l.split('\t'));
+  let rows = await get();
+  assert.deepEqual(rows[0], ['Matière', 'Type', 'Enseignant', 'Code enseignant', 'Promotion', 'Semaines', 'Nombre de séances']);
+  const cm = rows.find((r) => r[1] === 'CM');
+  assert.equal(cm[4], 'BUT1 GEA');
+  const td1 = rows.find((r) => r[1] === 'TD' && r[4].endsWith('TD1'));
+  assert.equal(td1[4], '<BUT1 GEA><TD>TD1');
+  const map = (await api('GET', '/api/admin/planning/hp-map')).body;
+  assert.ok(map.groups.some((g) => g.key === 'S1|TP1A' && g.value === '<BUT1 GEA><TP>TP 1A'));
+  assert.ok(map.promos.some((p) => p.key === 'BUT2|GC2F' && p.value === 'BUT2 GEA pa. GCFF'));
+  assert.ok(map.groups.some((g) => g.key === 'S3|GEMA-B' && g.value === '<BUT2 GEA pa. GEMA><TP>GEMA- B'));
+  // l'équipe corrige un nom et saisit un code enseignant
+  const tid = map.teachers[0].id;
+  const saved = await api('PUT', '/api/admin/planning/hp-map', { groups: { 'S1|TD1': '<BUT1 GEA><TD>TD 1' }, teachers: { [tid]: 'ENS042' } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  rows = await get();
+  assert.ok(rows.some((r) => r[4] === '<BUT1 GEA><TD>TD 1'));
+  assert.ok(rows.some((r) => r[3] === 'ENS042'));
+  // valeur remise à celle par défaut : n'est plus stockée
+  await api('PUT', '/api/admin/planning/hp-map', { groups: { 'S1|TD1': '<BUT1 GEA><TD>TD1' } });
+  assert.ok(!JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'hpMap'").get().value).groups['S1|TD1']);
+});

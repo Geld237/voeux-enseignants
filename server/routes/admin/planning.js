@@ -8,6 +8,7 @@ import { getSetting, setSetting } from '../../lib/settings.js';
 import { campaignOf, parse } from './common.js';
 import { slotKey } from '../../../shared/schemas.js';
 import { timetableData, timetableHtml, timetableXlsx } from '../../lib/timetable.js';
+import { hpMapView, saveHpMap } from '../../lib/hpMap.js';
 
 const router = Router();
 
@@ -316,7 +317,17 @@ function hpConfig() {
   return P.HP_DEFAULT;
 }
 router.get('/planning/export-config', (_req, res) => {
-  res.json({ config: hpConfig(), columns: Object.entries(P.HP_COLUMNS).map(([key, c]) => ({ key, label: c.label })) });
+  res.json({ config: hpConfig(), recommended: P.HP_RECOMMENDED, columns: Object.entries(P.HP_COLUMNS).map(([key, c]) => ({ key, label: c.label })) });
+});
+/** Correspondance avec la base Hyperplanning : promotions, groupes, codes des enseignants. */
+router.get('/planning/hp-map', (_req, res) => res.json(hpMapView(P.loadContext(campaignOf().id))));
+router.put('/planning/hp-map', (req, res) => {
+  const rec = z.record(z.string().max(80), z.string().max(160));
+  const d = parse(z.object({ promos: rec.default({}), groups: rec.default({}), teachers: z.record(z.string().max(12), z.string().max(40)).default({}) }), req.body, res);
+  if (!d) return;
+  const ctx = P.loadContext(campaignOf().id);
+  saveHpMap(d, ctx);
+  res.json(hpMapView(ctx));
 });
 router.put('/planning/export-config', (req, res) => {
   const cfg = parse(z.object({

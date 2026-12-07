@@ -18,6 +18,7 @@ import { db } from '../db/connection.js';
 import * as R from './responses.js';
 import { normalizeDraft, slotKey } from '../../shared/schemas.js';
 import { safeJson } from './safe.js';
+import { hpResolver } from './hpMap.js';
 import { activeSemesters, weekOutside } from '../../shared/levels.js';
 
 const NEED_FEATURE = { projector: 'projector', computer: 'computer', hybrid: 'hybrid' };
@@ -791,6 +792,8 @@ export const HP_COLUMNS = {
   type: { label: 'Type (CM, TD, TP)', header: 'Type', get: (r) => r.type },
   nature: { label: 'Nature (Cours / Évaluation)', header: 'Nature', get: (r) => (r.kind === 'eval' ? 'Évaluation' : 'Cours') },
   enseignant: { label: 'Enseignant (NOM Prénom)', header: 'Enseignant', get: (r) => r.teacherHp },
+  enseignantCode: { label: 'Code enseignant Hyperplanning', header: 'Code enseignant', get: (r) => r.teacherCode },
+  hpPromotion: { label: 'Promotion / groupe Hyperplanning (<PROMOTION><PARTITION>GROUPE)', header: 'Promotion', get: (r) => r.hpAudience },
   email: { label: 'E-mail de l’enseignant', header: 'E-mail', get: (r) => r.email },
   promotion: { label: 'Promotion (BUT1…)', header: 'Promotion', get: (r) => r.level },
   semestre: { label: 'Semestre', header: 'Semestre', get: (r) => r.semester },
@@ -806,7 +809,8 @@ export const HP_COLUMNS = {
   derniere: { label: 'Date de la dernière séance', header: 'Dernière séance', get: (r) => frDate(r.lastDate) },
   nb: { label: 'Nombre de séances', header: 'Nombre de séances', get: (r) => r.weeks.length },
 };
-export const HP_DEFAULT = { columns: ['matiere', 'libelle', 'type', 'nature', 'enseignant', 'groupe', 'salle', 'jour', 'debut', 'duree', 'semaines'], separator: ';', perSession: false };
+export const HP_RECOMMENDED = ['matiere', 'libelle', 'type', 'enseignant', 'hpPromotion', 'salle', 'jour', 'debut', 'duree', 'semaines', 'nb'];
+export const HP_DEFAULT = { columns: HP_RECOMMENDED, separator: ';', perSession: false };
 
 /**
  * Lignes d'export : une ligne par cours régulier (même affectation, jour, heure, salle) avec la liste
@@ -837,6 +841,7 @@ export function exportRows(campaignId, levelKey, { perSession = false } = {}) {
       else blocks.push((cur = { ...p }));
     }
   }
+  const hp = hpResolver(ctx);
   const rows = new Map();
   for (const p of blocks) {
     const a = byId.get(p.assignment_id);
@@ -845,7 +850,7 @@ export function exportRows(campaignId, levelKey, { perSession = false } = {}) {
     const lvl = levelOfSem.get(d.semester);
     if (levelKey && levelKey !== 'all' && lvl !== levelKey) continue;
     const key = perSession ? `${p.id}` : `${a.id}|${p.day}|${p.slot}|${p.room || ''}|${p.kind || ''}`;
-    if (!rows.has(key)) rows.set(key, { ...d, level: lvl, email: ctx.teachers.get(a.teacherId)?.email || '', day: p.day, slot: p.slot, room: p.room, kind: p.kind || null, weeks: [] });
+    if (!rows.has(key)) rows.set(key, { ...d, level: lvl, email: ctx.teachers.get(a.teacherId)?.email || '', hpAudience: hp.audience(a), teacherCode: hp.teacherCode(a.teacherId), day: p.day, slot: p.slot, room: p.room, kind: p.kind || null, weeks: [] });
     rows.get(key).weeks.push(p.week);
   }
   const out = [...rows.values()];
