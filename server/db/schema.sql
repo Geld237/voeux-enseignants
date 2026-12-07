@@ -145,6 +145,9 @@ CREATE TABLE IF NOT EXISTS groups (
   parent_id    INTEGER REFERENCES groups(id) ON DELETE SET NULL, -- TP → TD d'origine
   size         INTEGER,                            -- effectif
   sort         INTEGER NOT NULL DEFAULT 0,
+  kind         TEXT,                               -- NULL : TD / TP ; 'sub' : sous-groupe d'un TP (moitié) ; 'lang' : groupe de langue
+  members      TEXT,                               -- groupe de langue : JSON des sous-groupes / TP qui le composent
+  courses      TEXT,                               -- groupe de langue : JSON des codes des ressources concernées
   UNIQUE (campaign_id, semester, name)
 );
 

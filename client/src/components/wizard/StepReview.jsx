@@ -7,7 +7,7 @@ import { Alert, Card } from '../ui.jsx';
 import { LEVELS } from './StepAvailability.jsx';
 
 const STEP_LABELS = { profile: 'Profil', status: 'Statut', wishes: 'Vœux', availability: 'Disponibilités', organisation: 'Organisation' };
-const LUNCH = { none: 'pas nécessaire', 30: '30 min', 45: '45 min', 60: '1 h' };
+const LUNCH = { none: 'pas nécessaire', 30: '45 min', 45: '45 min', 60: '1 h' };
 const fmtDate = (iso) => (iso ? iso.split('-').reverse().join('/') : '…');
 
 export default function StepReview({ draft, config, courses, teacher, validation, readOnly, onEdit }) {
@@ -22,7 +22,6 @@ export default function StepReview({ draft, config, courses, teacher, validation
     o.maxSameGroup && `${fmtH(o.maxSameGroup)} maximum d'affilée avec un même groupe`,
     o.lunch && `Pause déjeuner : ${LUNCH[o.lunch]}`,
     o.quarterBreak && `Quart d'heure entre deux cours : ${o.quarterBreak === 'yes' ? 'nécessaire' : 'pas nécessaire'}`,
-    o.keepLastYear && 'Reprendre l’organisation de l’an dernier',
   ].filter(Boolean);
 
   return (

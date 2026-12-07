@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { db, nowIso } from '../../db/connection.js';
 import * as R from '../../lib/responses.js';
 import { campaignOf, conflict, isUnique, num, optNum, parse, splitRows, str } from './common.js';
+import { courseGroups } from '../../../shared/schemas.js';
 
 const router = Router();
 
@@ -23,11 +24,13 @@ export function repartition(c) {
   const assignRows = db.prepare('SELECT * FROM assignments WHERE campaign_id = ?').all(c.id);
 
   return courses.map((course) => {
-    const scope = groups.filter((g) => g.semester === course.semester && (!course.parcours || g.parcours === course.parcours));
-    const td = scope.filter((g) => g.type === 'TD');
-    const tp = scope.filter((g) => g.type === 'TP');
+    const td = courseGroups(groups, course, 'TD');
+    const tp = courseGroups(groups, course, 'TP');
+    const scope = [...td, ...tp];
+    // CM partagé en plusieurs publics (TD1-TD3 / TD4-TD5) : le volume CM est dû pour chacun
+    const cmSections = new Set(assignRows.filter((a) => a.course_id === course.id && a.type === 'CM').map((a) => a.group_name || '')).size;
     const need = {
-      CM: course.pnCm ?? null,
+      CM: course.pnCm != null ? course.pnCm * Math.max(1, cmSections) : null,
       TD: course.pnTd != null ? course.pnTd * td.length : null,
       TP: course.pnTp != null ? course.pnTp * tp.length : null,
     };
@@ -165,7 +168,7 @@ router.post('/courses/import', (req, res) => {
 const assignmentSchema = z.object({
   courseId: z.number().int().positive(),
   type: z.enum(['CM', 'TD', 'TP']),
-  groupName: str(40).default(''),
+  groupName: str(200).default(''),
   teacherId: z.number().int().positive().nullable(),
   hours: z.number().min(0).max(500).default(0),
   perWeek: z.number().int().min(1).max(5).nullable().optional(), // séances par semaine autorisées (vide = norme)
@@ -204,11 +207,40 @@ router.put('/assignments/parallel', (req, res) => {
   res.json({ course: repartition(c).find((x) => x.id === b.courseId) });
 });
 
+/**
+ * Public d'un CM : '' = toute la promotion (ou tout le parcours) ; sinon une partie des TD, « TD1,TD2,TD3 »
+ * (dans l'ordre des groupes). Tous les TD cochés = toute la promotion.
+ */
+function cmGroupName(campaignId, courseId, raw) {
+  const course = R.getCourses(campaignId).find((x) => x.id === courseId);
+  if (!course || !raw) return '';
+  const tds = courseGroups(R.getGroups(campaignId), course, 'TD').map((g) => g.name);
+  const wanted = new Set(String(raw).split(',').map((x) => x.trim()).filter(Boolean));
+  const list = tds.filter((n) => wanted.has(n));
+  return !list.length || list.length === tds.length ? '' : list.join(',');
+}
+
+/** Change les groupes d'un CM déjà affecté (séances gardées). */
+router.put('/assignments/cm-groups', (req, res) => {
+  const c = campaignOf();
+  const b = parse(z.object({ courseId: z.number().int().positive(), from: str(200).default(''), to: str(200).default('') }), req.body, res);
+  if (!b) return;
+  const from = cmGroupName(c.id, b.courseId, b.from) || b.from;
+  const to = cmGroupName(c.id, b.courseId, b.to);
+  const me = db.prepare("SELECT id FROM assignments WHERE campaign_id = ? AND course_id = ? AND type = 'CM' AND group_name = ?").get(c.id, b.courseId, from);
+  if (!me) return res.status(404).json({ error: 'not_found', message: 'CM introuvable : affectez d’abord un enseignant.' });
+  if (to !== from && db.prepare("SELECT 1 FROM assignments WHERE campaign_id = ? AND course_id = ? AND type = 'CM' AND group_name = ?").get(c.id, b.courseId, to)) {
+    return conflict(res, 'Un autre CM de cette ressource a déjà exactement ces groupes.');
+  }
+  db.prepare('UPDATE assignments SET group_name = ?, updated_at = ? WHERE id = ?').run(to, nowIso(), me.id);
+  res.json({ course: repartition(c).find((x) => x.id === b.courseId) });
+});
+
 router.put('/assignments', (req, res) => {
   const c = campaignOf();
   const a = parse(assignmentSchema, req.body, res);
   if (!a) return;
-  const groupName = a.type === 'CM' ? '' : a.groupName;
+  const groupName = a.type === 'CM' ? cmGroupName(c.id, a.courseId, a.groupName) : a.groupName;
   // Vue périmée (un collègue a modifié cette affectation entre-temps) : refus plutôt qu'écrasement.
   if (req.body && 'baseUpdatedAt' in req.body) {
     const cur = db.prepare('SELECT updated_at FROM assignments WHERE course_id = ? AND type = ? AND group_name = ? AND campaign_id = ?').get(a.courseId, a.type, groupName, c.id);

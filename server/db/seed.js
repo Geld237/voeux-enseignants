@@ -10,6 +10,7 @@ import { db, previousVersion } from './connection.js';
 import { catalogue } from './catalogue-gea.js';
 import { fileURLToPath } from 'node:url';
 import { isoWeekMonday } from '../../shared/calendar.js';
+import { DEFAULT_SLOTS, remapAvailability } from '../../shared/schemas.js';
 
 /* ---------- Calendrier ---------- */
 
@@ -247,6 +248,28 @@ export function applyDataMigrations() {
     db.prepare('UPDATE campaigns SET config = ? WHERE id = ?').run(JSON.stringify({ ...saved, weeks, levels, publicHolidays, saeFromWeek: saved.saeFromWeek ?? 45 }), camp.id);
     mark('migration:calendrier-2026-2027');
   }
+
+  // Créneaux de 1h30 sans pause entre deux (8h30-10h, 10h-11h30… 17h30-19h) ; grilles déjà remplies reprises.
+  if (!done('migration:creneaux-1h30')) {
+    const saved = safeParse(db.prepare('SELECT config FROM campaigns WHERE id = ?').get(camp.id).config);
+    db.transaction(() => {
+      db.prepare('UPDATE campaigns SET config = ? WHERE id = ?').run(JSON.stringify({ ...saved, slots: DEFAULT_SLOTS }), camp.id);
+      remapResponsesTo(camp.id, DEFAULT_SLOTS);
+    })();
+    mark('migration:creneaux-1h30');
+  }
+}
+/** Grilles de disponibilités déjà remplies ramenées sur de nouveaux créneaux (fiches et table à plat). */
+export function remapResponsesTo(campaignId, slots) {
+  const ins = db.prepare('INSERT INTO availabilities (response_id, day, slot, level) VALUES (?, ?, ?, ?)');
+  for (const r of db.prepare('SELECT id, data FROM responses WHERE campaign_id = ?').all(campaignId)) {
+    const data = safeParse(r.data);
+    if (!data.availability || !Object.keys(data.availability).length) continue;
+    const availability = remapAvailability(data.availability, slots);
+    db.prepare('UPDATE responses SET data = ? WHERE id = ?').run(JSON.stringify({ ...data, availability }), r.id);
+    db.prepare('DELETE FROM availabilities WHERE response_id = ?').run(r.id);
+    for (const [key, level] of Object.entries(availability)) ins.run(r.id, ...key.split('|'), level);
+  }
 }
 const safeParse = (s) => { try { const v = JSON.parse(s); return v && typeof v === 'object' ? v : {}; } catch { return {}; } };
 
@@ -273,7 +296,7 @@ export const defaultCampaignConfig = {
     { key: 'FRI', label: 'Vendredi', short: 'Ven' },
   ],
   // Créneaux de la fiche de vœux actuelle du département
-  slots: ['08:30-10:00', '10:15-12:00', '12:00-13:30', '13:30-15:00', '15:00-17:00', '17:15-18:45'],
+  slots: DEFAULT_SLOTS,
   sessionLengths: [1, 1.5, 2, 2.5, 3, 3.5, 4],
   coefficients: { cm: 1.5, td: 1, tp: 1 },
   statuses: [

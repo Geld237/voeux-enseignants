@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DEFAULT_SLOTS } from '../../shared/schemas.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voeux-plan-'));
 process.env.DB_PATH = path.join(tmp, 'test.db');
@@ -44,7 +45,7 @@ test('génère BUT1 sans conflit enseignant / groupe / salle, puis exporte', asy
   await api('PUT', '/api/admin/assignments', { courseId: courses[2], type: 'TD', groupName: 'TD2', teacherId: t2, hours: 15 });
   // t2 indisponible le lundi
   const avail = {};
-  for (const s of ['08:30-10:00', '10:15-12:00', '12:00-13:30', '13:30-15:00', '15:00-17:00', '17:15-18:45']) avail[`MON|${s}`] = 'unavailable';
+  for (const s of DEFAULT_SLOTS) avail[`MON|${s}`] = 'unavailable';
   db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, (SELECT id FROM campaigns LIMIT 1), 'draft', ?)").run(t2, JSON.stringify({ availability: avail }));
 
   const g = await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });

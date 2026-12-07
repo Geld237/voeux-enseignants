@@ -6,6 +6,7 @@ import { db } from '../../db/connection.js';
 import * as R from '../../lib/responses.js';
 import { WEEK_KINDS } from '../../../shared/calendar.js';
 import { campaignOf, conflict, parse, str } from './common.js';
+import { remapResponsesTo } from '../../db/seed.js';
 
 const router = Router();
 
@@ -72,6 +73,9 @@ router.put('/campaign', (req, res) => {
   }
   data.slots = [...data.slots].sort();
   const row = db.prepare('SELECT config FROM campaigns WHERE id = ?').get(c.id);
+  // Créneaux modifiés : les grilles déjà remplies sont ramenées sur les nouveaux créneaux (rien à ressaisir).
+  const oldSlots = safeJson(row.config, {}, 'réglages de la campagne').slots || [];
+  if (oldSlots.join() !== data.slots.join()) remapResponsesTo(c.id, data.slots);
   const config = {
     ...safeJson(row.config, {}, 'réglages de la campagne'), weeks: data.weeks, publicHolidays: data.publicHolidays, slots: data.slots, saeFromWeek: data.saeFromWeek,
     ...(data.parity ? { parity: data.parity } : {}), ...(data.levels ? { levels: data.levels } : {}),

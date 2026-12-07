@@ -28,6 +28,9 @@ export function promoDefault(level, parcours) {
 export function groupDefault(level, g) {
   const promo = promoDefault(level, g.parcours);
   const grp = (partition, name) => `<${promo}><${partition}>${name}`;
+  // sous-groupe de TP et groupe de langue : partition à vérifier dans Hyperplanning
+  if (g.kind === 'sub') return grp('TP', g.name);
+  if (g.kind === 'lang') return grp('Langues', g.name);
   let m;
   if (level === 'BUT1') {
     if ((m = g.name.match(/^TD(\d+)$/))) return grp('TD', `TD${m[1]}`);
@@ -108,6 +111,10 @@ export function hpResolver(ctx) {
       if (!c) return '';
       const level = levelOf.get(c.semester) || '';
       if (a.groupName && a.type !== 'CM') return group.get(`${c.semester}|${a.groupName}`) || a.groupName;
+      // CM sur une partie des groupes : les groupes concernés, séparés par une virgule
+      if (a.type === 'CM' && a.groupName) {
+        return a.groupName.split(',').map((n) => n.trim()).filter(Boolean).map((n) => group.get(`${c.semester}|${n}`) || n).join(',');
+      }
       if (c.parcours) return promo.get(`${level}|${c.parcours}`) || promoDefault(level, c.parcours);
       // CM commun : toutes les promotions du niveau (une par parcours), séparées par une virgule
       const all = view.promos.filter((p) => p.level === level).map((p) => p.value);
@@ -119,6 +126,14 @@ export function hpResolver(ctx) {
       const c = ctx.courses.get(a.courseId);
       if (!c) return '';
       const level = levelOf.get(c.semester) || '';
+      if (a.type === 'CM' && a.groupName) {
+        const codes = a.groupName.split(',').map((n) => {
+          const g = ctx.groups.find((x) => x.semester === c.semester && x.name === n.trim());
+          const p = c.parcours || g?.parcours || null;
+          return promoCode.get(`${level}|${p || ''}`) ?? promoCodeDefault(level, p);
+        });
+        return [...new Set(codes.filter(Boolean))].join(',');
+      }
       const g = a.groupName ? ctx.groups.find((x) => x.semester === c.semester && x.name === a.groupName) : null;
       const parcours = c.parcours || g?.parcours || null;
       if (parcours || level === 'BUT1') return promoCode.get(`${level}|${parcours || ''}`) ?? promoCodeDefault(level, parcours);

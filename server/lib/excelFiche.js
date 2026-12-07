@@ -7,7 +7,7 @@
  *   (même format que le formulaire en ligne), avec la liste des points à vérifier.
  */
 import ExcelJS from 'exceljs';
-import { EVALUATION_KINDS, RHYTHMS, ROOM_NEEDS, emptyDraft, normalizeDraft, slotKey, validateSubmission, wishSchema } from '../../shared/schemas.js';
+import { EVALUATION_KINDS, RHYTHMS, ROOM_NEEDS, courseGroups, emptyDraft, normalizeDraft, remapAvailability, slotKey, validateSubmission, wishSchema } from '../../shared/schemas.js';
 
 const FORMAT_VERSION = '1';
 const LEVELS = { preferred: 'Préféré', possible: 'Possible', avoid: 'À éviter', unavailable: 'Impossible' };
@@ -46,7 +46,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
     G: Object.values(LEVELS),
     H: YES_NO,
     I: ['Indifférent', '1', '2', '3', '4', '5'],
-    J: ['Indifférent', 'Pas nécessaire', '30 min', '45 min', '1 h'],
+    J: ['Indifférent', 'Pas nécessaire', '45 min', '1 h'],
   };
   for (const [col, values] of Object.entries(columns)) values.forEach((v, i) => (L.getCell(`${col}${i + 1}`).value = v));
   const ref = (col) => `Listes!$${col}$1:$${col}$${Math.max(1, columns[col].length)}`;
@@ -192,7 +192,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
   O.getColumn(1).width = 52;
   O.getColumn(2).width = 40;
   const o = draft?.organisation || {};
-  const lunchLabel = { none: 'Pas nécessaire', 30: '30 min', 45: '45 min', 60: '1 h' };
+  const lunchLabel = { none: 'Pas nécessaire', 30: '45 min', 45: '45 min', 60: '1 h' };
   [
     ['Nombre de jours de présence maximum', o.maxDays || '', list(ref('I'))],
     ['Regrouper mes groupes sur une même demi-journée', o.sameHalfDay ? 'Oui' : '', list(ref('H'))],
@@ -201,7 +201,6 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
     ['Durée maximale d’affilée avec un même groupe (h)', o.maxSameGroup || ''],
     ['Pause déjeuner', o.lunch ? lunchLabel[o.lunch] : '', list(ref('J'))],
     ['Quart d’heure de pause entre deux cours nécessaire', o.quarterBreak === 'yes' ? 'Oui' : o.quarterBreak === 'no' ? 'Non' : '', list(ref('H'))],
-    ['Reprendre l’organisation de l’an dernier', o.keepLastYear ? 'Oui' : '', list(ref('H'))],
     ['Autres précisions', draft?.comment || ''],
   ].forEach(([label, value, validation], i) => {
     O.getCell(i + 1, 1).value = label;
@@ -389,7 +388,7 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
       const m = g.match(/^(?:indiff\w*|au choix)\s*(\d+)?$/) || g.match(/^(\d+)\s*(?:groupes?)?\s*(?:au choix|indiff\w*)$/);
       if (m) anyGroups = Math.min(20, Number(m[1] || 1));
       else {
-        const known = new Set(cfg.groupList.filter((x) => x.semester === course.semester && x.type === type).map((x) => x.name));
+        const known = new Set(courseGroups(cfg.groupList, course, type).map((x) => x.name));
         groups = [...new Set(cells[2].split(/[,;/]+/).map((x) => x.trim().slice(0, 20)).filter(Boolean))];
         if (groups.length > 20) {
           issues.push(`${where} : plus de 20 groupes, seuls les 20 premiers sont gardés.`);
@@ -485,7 +484,11 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
     const v = (r) => text(O.getCell(r, 2));
     const yes = (r) => norm(v(r)) === 'oui';
     const md = Number(v(1));
-    const lunchBy = { 'pas necessaire': 'none', '30 min': '30', '45 min': '45', '1 h': '60', '1h': '60' };
+    // pause déjeuner : 45 min au minimum (une ancienne fiche « 30 min » compte pour 45 min)
+    const lunchBy = { 'pas necessaire': 'none', '30 min': '45', '45 min': '45', '1 h': '60', '1h': '60' };
+    // « Autres précisions » : 8e ligne (9e dans les fiches qui avaient encore « Reprendre l'organisation de l'an dernier »)
+    let commentRow = 8;
+    for (let r = 1; r <= 12; r += 1) if (norm(text(O.getCell(r, 1))).startsWith('autres precisions')) commentRow = r;
     draft.organisation = {
       maxDays: md >= 1 && md <= 5 ? md : null,
       sameHalfDay: yes(2),
@@ -494,9 +497,9 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
       maxSameGroup: num(v(5)) >= 1 && num(v(5)) <= 8 ? num(v(5)) : null,
       lunch: lunchBy[norm(v(6))] || null,
       quarterBreak: yes(7) ? 'yes' : norm(v(7)) === 'non' ? 'no' : null,
-      keepLastYear: yes(8),
+      keepLastYear: false,
     };
-    draft.comment = v(9);
+    draft.comment = v(commentRow);
     if (v(3) && !draft.organisation.earliestStart) issues.push(`Organisation : heure d'arrivée « ${v(3)} » non comprise (ex. 9h00).`);
     if (v(4) && !draft.organisation.latestEnd) issues.push(`Organisation : heure de fin « ${v(4)} » non comprise (ex. 16h30).`);
   }
@@ -659,7 +662,7 @@ function parseDepartmentSheet(ws, { campaign, courses, allCourses }) {
       let groups = [];
       let anyGroups = null;
       if (type !== 'CM') {
-        const known = cfg.groupList.filter((x) => x.semester === course.semester && x.type === type).map((x) => x.name);
+        const known = courseGroups(cfg.groupList, course, type).map((x) => x.name);
         const knownN = new Map(known.map((x) => [norm(x).replace(/\s/g, ''), x]));
         const names = cell(r, k.names);
         const listed = names.split(/[,;/+&]|\bet\b/).map((x) => norm(x).replace(/\s/g, '')).map((x) => knownN.get(x) || knownN.get(`${type.toLowerCase()}${x.replace(/^g/, '')}`)).filter(Boolean);
@@ -707,14 +710,15 @@ function parseDepartmentSheet(ws, { campaign, courses, allCourses }) {
       for (const { c, key } of dayCols) {
         const slot = slotOfLabel(text(ws.getCell(r, c)));
         if (!slot) continue;
-        const s = cfg.slots.find((x) => x === slot) || cfg.slots.find((x) => x.slice(0, 5) === slot.slice(0, 5));
+        // créneau de la fiche tel qu'écrit (8h30-10h, 10h15-12h…) : ramené plus bas sur les créneaux de la campagne
         const lvl = fillLevel(ws.getCell(r, c));
-        if (s && lvl) {
-          draft.availability[slotKey(key, s)] = lvl;
+        if (lvl) {
+          draft.availability[slotKey(key, slot)] = lvl;
           colored += 1;
         }
       }
     }
+    draft.availability = remapAvailability(draft.availability, cfg.slots);
     if (!colored) issues.push('Grille des disponibilités non coloriée : disponibilités à saisir.');
   } else issues.push('Grille des disponibilités introuvable.');
 

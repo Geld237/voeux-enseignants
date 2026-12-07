@@ -413,3 +413,22 @@ avant chaque mise en ligne.
 - **Emploi du temps, molette** : la molette ne ferme plus le menu du clic droit quand on fait défiler une liste
   (semaines, salles, enseignants) ; une séance déplacée ou une plage sélectionnée reste juste si la page défile
   pendant le geste ; au-dessus de la frise des semaines, la molette fait défiler la frise et non la page.
+
+## Version 1.17 : CM sur une partie des groupes, groupes de langue, créneaux de 1h30
+
+- **CM pour une partie des groupes** (Répartition) : cliquez sur « Promotion ▾ » d'un CM pour choisir les TD réunis
+  (ex. TD1 à TD3) ; « + Un autre CM pour une partie des groupes » pour les groupes restants, avec un autre enseignant.
+  Le volume CM est dû pour chaque public ; l'emploi du temps ne bloque que les groupes concernés (deux CM aux
+  publics distincts peuvent avoir lieu en même temps) ; l'export Hyperplanning liste les groupes du CM.
+- **Sous-groupes de TP et groupes de langue** (Organisation › Groupes) : « Couper en 2 » sur un TP crée deux
+  moitiés (TP1A-1, TP1A-2) ; « + Groupe de langue » crée un groupe (Espagnol débutant, Allemand…) formé de ces
+  moitiés ou de TP entiers, rattaché aux ressources de langue. Pour ces ressources, la fiche de vœux, la répartition
+  et l'emploi du temps proposent les groupes de langue à la place des TP ; deux groupes de langue sans étudiant
+  commun peuvent avoir cours en même temps ; un groupe de langue et le TP de ses étudiants, jamais.
+- **Créneaux de la grille de disponibilités : 1h30, sans pause** (8h30-10h, 10h-11h30, 11h30-13h, 13h-14h30,
+  14h30-16h, 16h-17h30, 17h30-19h). Les grilles déjà remplies sont reportées sur les nouveaux créneaux (le niveau qui
+  couvre le plus de temps ; à égalité, le plus contraignant), de même à chaque changement des créneaux par l'équipe
+  et à l'import d'une fiche Excel du département faite sur l'ancienne grille.
+- **Fiche de vœux** : option « Reprendre l'organisation de l'an dernier » retirée ; pause déjeuner de **45 min au
+  minimum** (choix 45 min ou 1 h ; une ancienne réponse « 30 min » compte pour 45 min). Les étudiants ont aussi
+  45 min de pause déjeuner au minimum (1 h à partir de 6 h de cours dans la journée).

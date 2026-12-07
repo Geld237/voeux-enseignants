@@ -38,7 +38,11 @@ router.get('/export-repartition.csv', (_req, res) => {
   const sizes = new Map(R.getGroups(c.id).map((g) => [`${g.semester}/${g.name}`, g.size]));
   for (const course of repartition(c)) {
     const slots = [
-      ...(course.pnCm != null || course.assignments.some((a) => a.type === 'CM') ? [['CM', '']] : []),
+      // un CM par public (toute la promotion, ou une partie des groupes : « TD1,TD2,TD3 »)
+      ...(course.pnCm != null || course.assignments.some((a) => a.type === 'CM')
+        ? [...new Set(course.assignments.filter((a) => a.type === 'CM').map((a) => a.groupName || ''))].map((g) => ['CM', g]).concat(
+          course.assignments.some((a) => a.type === 'CM') ? [] : [['CM', '']])
+        : []),
       ...(course.pnTd != null || course.assignments.some((a) => a.type === 'TD') ? course.groupsTD.map((g) => ['TD', g]) : []),
       ...(course.pnTp != null || course.assignments.some((a) => a.type === 'TP') ? course.groupsTP.map((g) => ['TP', g]) : []),
       ...course.orphanAssignments.map((a) => [a.type, a.groupName]),
@@ -48,8 +52,9 @@ router.get('/export-repartition.csv', (_req, res) => {
       const t = a ? teachers.get(a.teacherId) : null;
       const pn = { CM: course.pnCm, TD: course.pnTd, TP: course.pnTp }[type];
       lines.push([
-        course.semester, course.parcours || 'Tronc commun', course.code, course.apogee, course.title, type, group || 'Promotion',
-        group ? sizes.get(`${course.semester}/${group}`) ?? '' : '', t ? `${t.last_name} ${t.first_name}` : 'À affecter', t?.email || '',
+        course.semester, course.parcours || 'Tronc commun', course.code, course.apogee, course.title, type,
+        group ? (type === 'CM' ? group.split(',').join('+') : group) : 'Promotion',
+        group ? (type === 'CM' ? group.split(',').reduce((n, g) => n + (sizes.get(`${course.semester}/${g}`) || 0), 0) : sizes.get(`${course.semester}/${group}`) ?? '') : '', t ? `${t.last_name} ${t.first_name}` : 'À affecter', t?.email || '',
         a ? frNum(a.hours) : '', frNum(pn), !a ? 'non affecté' : course.orphanAssignments.includes(a) ? 'groupe supprimé' : 'affecté',
       ]);
     }

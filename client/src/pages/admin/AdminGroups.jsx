@@ -2,6 +2,7 @@
  * Onglet « Groupes » : constitution manuelle des groupes de TD et de TP, par semestre.
  * Les enseignants choisissent parmi ces groupes dans leur fiche ; la répartition s'en sert
  * pour calculer les besoins et proposer une case d'affectation par groupe.
+ * Un TP peut être coupé en deux sous-groupes (moitiés) ; des groupes de langue réunissent ces sous-groupes.
  */
 import { useState } from 'react';
 import { api } from '../../api.js';
@@ -16,12 +17,16 @@ export default function AdminGroups() {
   if (!data) return <Loading error={error} />;
 
   const groups = data.groups.filter((g) => g.semester === semester);
-  const tds = groups.filter((g) => g.type === 'TD');
-  const orphanTps = groups.filter((g) => g.type === 'TP' && !tds.some((t) => t.id === g.parentId));
+  const tds = groups.filter((g) => g.type === 'TD' && !g.kind);
+  const orphanTps = groups.filter((g) => g.type === 'TP' && !g.kind && !tds.some((t) => t.id === g.parentId));
+  const langs = groups.filter((g) => g.kind === 'lang');
+  const subsOf = (tp) => groups.filter((g) => g.kind === 'sub' && g.parentId === tp.id);
+  const split = (tp) => run(() => api('POST', `/api/admin/groups/${tp.id}/split`, { parts: 2 }), (r) => `${tp.name} coupé en deux : ${r.created.join(', ')}.`).then(setGroups);
   const setGroups = (r) => r?.groups && setData((d) => ({ ...d, groups: r.groups }));
   const payload = (g, patch = {}) => {
     const x = { ...g, ...patch };
-    return { semester: x.semester, name: x.name, type: x.type, parcours: x.parcours || null, parentId: x.parentId ?? null, size: x.size ?? null, sort: x.sort };
+    return { semester: x.semester, name: x.name, type: x.type, parcours: x.parcours || null, parentId: x.parentId ?? null, size: x.size ?? null, sort: x.sort,
+      kind: x.kind || null, members: x.members || [], courses: x.courses || [] };
   };
   const save = (g, patch) => run(() => api('PUT', `/api/admin/groups/${g.id}`, payload(g, patch))).then(setGroups);
   const remove = async (g) => {
@@ -42,6 +47,11 @@ export default function AdminGroups() {
           <>
             <Button size="sm" variant="secondary" onClick={() => setPanel(panel === 'add' ? null : 'add')}>+ Ajouter un groupe</Button>
             <Button size="sm" variant="secondary" onClick={() => setPanel(panel === 'generate' ? null : 'generate')}>Générer une série</Button>
+            <Button size="sm" variant="secondary"
+              onClick={() => run(() => api('POST', '/api/admin/groups', { semester, type: 'TP', kind: 'lang', name: nextLangName(groups), members: [], courses: [] }),
+                'Groupe de langue créé : donnez-lui un nom, choisissez ses sous-groupes et ses ressources.').then(setGroups)}>
+              + Groupe de langue
+            </Button>
           </>
         }>
         Constituez vos groupes de TD et leurs groupes de TP. Ce sont ceux que les enseignants cocheront dans leur fiche et ceux du tableau de répartition.
@@ -60,17 +70,34 @@ export default function AdminGroups() {
       {panel === 'add' && <AddGroup data={data} semester={semester} tds={tds} run={run} onDone={setGroups} />}
       {panel === 'generate' && <Generate data={data} semester={semester} run={run} onDone={setGroups} />}
 
-      <p className="text-sm text-slate-600">{tds.length} groupe(s) de TD · {groups.length - tds.length} groupe(s) de TP · {total} étudiant(s) au total (effectifs des TD).</p>
+      <p className="text-sm text-slate-600">
+        {tds.length} groupe(s) de TD · {groups.filter((g) => g.type === 'TP' && !g.kind).length} groupe(s) de TP
+        {groups.some((g) => g.kind === 'sub') ? ` · ${groups.filter((g) => g.kind === 'sub').length} sous-groupe(s) de TP` : ''}
+        {langs.length ? ` · ${langs.length} groupe(s) de langue` : ''} · {total} étudiant(s) au total (effectifs des TD).
+      </p>
 
       {tds.length === 0 && <Card className="p-6 text-center text-sm text-slate-500">Aucun groupe pour ce semestre. Ajoutez-en ou générez une série.</Card>}
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
         {tds.map((td) => {
-          const tps = groups.filter((g) => g.type === 'TP' && g.parentId === td.id);
+          const tps = groups.filter((g) => g.type === 'TP' && !g.kind && g.parentId === td.id);
           return (
             <Card key={td.id} className="space-y-3 p-4">
               <GroupRow group={td} data={data} onSave={save} onRemove={remove} />
               <div className="space-y-2 border-l-2 border-slate-100 pl-3">
-                {tps.map((tp) => <GroupRow key={tp.id} group={tp} data={data} onSave={save} onRemove={remove} />)}
+                {tps.map((tp) => (
+                  <div key={tp.id} className="space-y-1.5">
+                    <GroupRow group={tp} data={data} onSave={save} onRemove={remove}
+                      extra={!subsOf(tp).length && (
+                        <button type="button" className="text-xs font-semibold text-blue-800 hover:underline" title="Deux sous-groupes de TP (moitiés), pour les langues"
+                          onClick={() => split(tp)}>Couper en 2</button>
+                      )} />
+                    {subsOf(tp).length > 0 && (
+                      <div className="space-y-1.5 border-l-2 border-dashed border-slate-200 pl-3">
+                        {subsOf(tp).map((st) => <GroupRow key={st.id} group={st} data={data} onSave={save} onRemove={remove} />)}
+                      </div>
+                    )}
+                  </div>
+                ))}
                 <Button size="sm" variant="ghost"
                   onClick={() => run(() => api('POST', '/api/admin/groups', {
                     semester, type: 'TP', name: nextTpName(td.name, tps, groups), parcours: td.parcours, parentId: td.id,
@@ -83,6 +110,7 @@ export default function AdminGroups() {
           );
         })}
       </div>
+      <LanguageGroups langs={langs} groups={groups} courses={data.courses.filter((c) => c.semester === semester)} onSave={save} onRemove={remove} />
       {orphanTps.length > 0 && (
         <Card className="space-y-2 p-4">
           <p className="text-sm font-semibold">TP non rattachés à un TD</p>
@@ -102,11 +130,11 @@ function nextTpName(tdName, tps, all) {
   return `${base}-${tps.length + 1}`;
 }
 
-function GroupRow({ group, data, tds, onSave, onRemove }) {
+function GroupRow({ group, data, tds, onSave, onRemove, extra }) {
   const [name, setName] = useState(group.name);
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Badge tone={group.type === 'TD' ? 'blue' : 'amber'}>{group.type}</Badge>
+      <Badge tone={group.type === 'TD' ? 'blue' : 'amber'}>{group.kind === 'sub' ? '½ TP' : group.type}</Badge>
       <input aria-label="Nom du groupe" className="w-28 rounded-md border-0 px-2 py-1 text-sm font-medium ring-1 ring-inset ring-slate-300 focus:ring-2 focus:ring-blue-700"
         value={name} onChange={(e) => setName(e.target.value)} onBlur={() => name.trim() && name !== group.name && onSave(group, { name: name.trim() })}
         onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} />
@@ -125,7 +153,96 @@ function GroupRow({ group, data, tds, onSave, onRemove }) {
       <span className="flex items-center gap-1 text-xs text-slate-500">
         <NumberCell ariaLabel={`Effectif ${group.name}`} value={group.size} step="1" onCommit={(v) => onSave(group, { size: v === null ? null : Math.round(v) })} /> étudiants
       </span>
+      {extra}
       <button type="button" className="ml-auto text-xs text-red-700 hover:underline" onClick={() => onRemove(group)}>Supprimer</button>
+    </div>
+  );
+}
+
+function nextLangName(groups) {
+  for (let i = 1; i < 50; i += 1) {
+    const name = `Langue ${i}`;
+    if (!groups.some((g) => g.name === name)) return name;
+  }
+  return `Langue ${Date.now() % 1000}`;
+}
+
+/**
+ * Groupes de langue (Espagnol débutant, Allemand…) : formés de sous-groupes de TP (moitiés) ou de TP entiers,
+ * et rattachés aux ressources de langue. Pour ces ressources, la répartition, la fiche de vœux et l'emploi du
+ * temps proposent ces groupes à la place des TP ; deux groupes de langue sans étudiant commun peuvent avoir cours en même temps.
+ */
+function LanguageGroups({ langs, groups, courses, onSave, onRemove }) {
+  const pool = groups.filter((g) => g.kind === 'sub' || (g.type === 'TP' && !g.kind));
+  // un TP coupé en deux se choisit par ses moitiés
+  const choices = pool.filter((g) => g.kind === 'sub' || !groups.some((x) => x.kind === 'sub' && x.parentId === g.id));
+  const [open, setOpen] = useState(null);
+  if (!langs.length) {
+    return (
+      <Card className="space-y-1 p-4 text-sm text-slate-600">
+        <p className="font-semibold text-slate-800">Groupes de langue</p>
+        <p>Pour les langues (débutants, confirmés, LV2…), coupez les TP en deux (« Couper en 2 ») puis créez des groupes de langue avec
+          « + Groupe de langue » : chacun réunit des moitiés de TP et se rattache aux ressources de langue concernées.</p>
+      </Card>
+    );
+  }
+  return (
+    <div className="space-y-2">
+      <p className="text-sm font-semibold">Groupes de langue</p>
+      <div className="grid gap-3 md:grid-cols-2">
+        {langs.map((l) => {
+          const size = l.size ?? l.members.reduce((s, m) => s + (groups.find((g) => g.name === m)?.size || 0), 0);
+          const toggle = (field, value) => {
+            const cur = l[field] || [];
+            onSave(l, { [field]: cur.includes(value) ? cur.filter((x) => x !== value) : [...cur, value] });
+          };
+          return (
+            <Card key={l.id} className="space-y-3 p-4">
+              <LangHeader l={l} size={size} onSave={onSave} onRemove={onRemove} />
+              <div className="space-y-1">
+                <p className="text-xs font-semibold text-slate-500 uppercase">Étudiants : sous-groupes et TP ({l.members.length})</p>
+                <div className="flex flex-wrap gap-1">
+                  {(open === l.id ? choices : choices.filter((g) => l.members.includes(g.name))).map((g) => (
+                    <Chip key={g.id} active={l.members.includes(g.name)} onClick={() => toggle('members', g.name)}>{g.name}</Chip>
+                  ))}
+                  <button type="button" className="px-2 text-xs font-semibold text-blue-800 hover:underline" onClick={() => setOpen(open === l.id ? null : l.id)}>
+                    {open === l.id ? 'Terminé' : l.members.length ? 'Modifier' : 'Choisir'}
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-1">
+                <p className="text-xs font-semibold text-slate-500 uppercase">Ressources concernées</p>
+                <select aria-label={`Ajouter une ressource à ${l.name}`} className="w-full rounded-md border-0 py-1 pr-7 pl-2 text-sm ring-1 ring-inset ring-slate-300"
+                  value="" onChange={(e) => e.target.value && toggle('courses', e.target.value)}>
+                  <option value="">+ Ajouter une ressource…</option>
+                  {courses.filter((c) => !l.courses.includes(c.code)).map((c) => <option key={c.code} value={c.code}>{c.code} · {c.title}</option>)}
+                </select>
+                <div className="flex flex-wrap gap-1">
+                  {l.courses.map((code) => (
+                    <Chip key={code} active onClick={() => toggle('courses', code)}>
+                      {code} {courses.find((c) => c.code === code)?.title?.slice(0, 28) || ''} ✕
+                    </Chip>
+                  ))}
+                </div>
+              </div>
+            </Card>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function LangHeader({ l, size, onSave, onRemove }) {
+  const [name, setName] = useState(l.name);
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <Badge tone="violet">Langue</Badge>
+      <input aria-label="Nom du groupe de langue" className="w-48 rounded-md border-0 px-2 py-1 text-sm font-semibold ring-1 ring-inset ring-slate-300 focus:ring-2 focus:ring-blue-700"
+        value={name} onChange={(e) => setName(e.target.value)} onBlur={() => name.trim() && name !== l.name && onSave(l, { name: name.trim() })}
+        onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} placeholder="Espagnol débutant" />
+      <span className="text-xs text-slate-500">{size} étudiant(s)</span>
+      <button type="button" className="ml-auto text-xs text-red-700 hover:underline" onClick={() => onRemove(l)}>Supprimer</button>
     </div>
   );
 }

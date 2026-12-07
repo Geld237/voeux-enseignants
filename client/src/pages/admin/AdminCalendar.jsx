@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { api } from '../../api.js';
 import { WEEK_KINDS, buildWeeks } from '@shared/calendar.js';
+import { DEFAULT_SLOTS } from '@shared/schemas.js';
 import { Alert, Button, Card, Field, Segmented, Select, inputClass } from '../../components/ui.jsx';
 import { Feedback, Loading, PageTitle, useAction } from './common.jsx';
 
@@ -250,7 +251,18 @@ export default function AdminCalendar() {
               </div>
             );
           })}
-          <Button variant="secondary" size="sm" onClick={() => set({ slots: [...form.slots, '18:45-20:15'] })}>+ Ajouter un créneau</Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" size="sm" onClick={() => {
+              // nouveau créneau de 1h30, juste après le dernier
+              const last = [...form.slots].sort().at(-1)?.slice(6, 11) || '08:30';
+              const m = Number(last.slice(0, 2)) * 60 + Number(last.slice(3, 5));
+              const t = (x) => `${String(Math.floor(x / 60) % 24).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}`;
+              set({ slots: [...form.slots, `${t(m)}-${t(m + 90)}`] });
+            }}>+ Ajouter un créneau</Button>
+            <Button variant="ghost" size="sm" title="8h30-10h, 10h-11h30, 11h30-13h, 13h-14h30, 14h30-16h, 16h-17h30, 17h30-19h"
+              onClick={() => set({ slots: DEFAULT_SLOTS })}>Créneaux de 1h30 sans pause (8h30 → 19h)</Button>
+          </div>
+          <p className="text-[13px] text-slate-500">Changer les créneaux ne fait rien perdre : les grilles déjà remplies par les enseignants sont reportées sur les nouveaux créneaux à l’enregistrement.</p>
           {slotsChanged && (
             <Alert tone="warning">
               Modifier les créneaux en cours de campagne : les disponibilités et le planning des salles saisis sur les créneaux supprimés ne seront plus pris en compte, et les enseignants devront renseigner les nouveaux créneaux.

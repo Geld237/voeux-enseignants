@@ -123,6 +123,45 @@ export const draftSchema = z.object({
 
 export const slotKey = (day, slot) => `${day}|${slot}`;
 
+/** Créneaux par défaut de la grille de disponibilités : 1h30, sans pause entre deux (8h30 → 19h). */
+export const DEFAULT_SLOTS = ['08:30-10:00', '10:00-11:30', '11:30-13:00', '13:00-14:30', '14:30-16:00', '16:00-17:30', '17:30-19:00'];
+
+const slotMinutes = (s) => [s.slice(0, 5), s.slice(6, 11)].map((t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5)));
+const STRICTNESS = { preferred: 0, possible: 1, avoid: 2, unavailable: 3 };
+
+/**
+ * Grille de disponibilités ramenée sur d'autres créneaux (quand l'équipe change les créneaux, ou pour une fiche
+ * Excel faite sur une autre grille). Pour chaque nouveau créneau : le niveau qui couvre le plus de minutes parmi
+ * les anciens créneaux qui le chevauchent ; à égalité, le plus contraignant. Les cases déjà sur la nouvelle grille
+ * sont gardées telles quelles.
+ */
+export function remapAvailability(availability, newSlots) {
+  const out = {};
+  const byDay = {};
+  for (const [k, lvl] of Object.entries(availability || {})) {
+    const [d, s] = k.split('|');
+    if (!d || !s) continue;
+    if (newSlots.includes(s)) out[k] = lvl;
+    else if (/^\d{2}:\d{2}-\d{2}:\d{2}$/.test(s)) (byDay[d] ||= []).push([s, lvl]);
+  }
+  for (const [d, list] of Object.entries(byDay)) {
+    for (const ns of newSlots) {
+      const key = slotKey(d, ns);
+      if (out[key]) continue;
+      const [a, b] = slotMinutes(ns);
+      const weight = {};
+      for (const [s, lvl] of list) {
+        const [c, e] = slotMinutes(s);
+        const ov = Math.min(b, e) - Math.max(a, c);
+        if (ov > 0) weight[lvl] = (weight[lvl] || 0) + ov;
+      }
+      const best = Object.entries(weight).sort((x, y) => y[1] - x[1] || (STRICTNESS[y[0]] ?? 0) - (STRICTNESS[x[0]] ?? 0))[0];
+      if (best) out[key] = best[0];
+    }
+  }
+  return out;
+}
+
 export function emptyDraft() {
   return {
     teacherStatus: null,
@@ -283,10 +322,23 @@ export function availabilityStats(availability, config) {
 
 /* ======================= Salles ======================= */
 
+/**
+ * Groupes d'une ressource pour un type d'intervention. TP : si des groupes de langue sont rattachés à la ressource
+ * (onglet Groupes), ce sont eux (Espagnol débutant, Allemand…) ; sinon les TP du semestre / parcours. Les sous-groupes
+ * de TP et les groupes de langue n'apparaissent jamais comme des TD / TP ordinaires.
+ */
+export function courseGroups(groupList, course, type) {
+  const sem = (groupList || []).filter((g) => g.semester === course.semester);
+  if (type === 'TP') {
+    const lang = sem.filter((g) => g.kind === 'lang' && (g.courses || []).includes(course.code));
+    if (lang.length) return lang;
+  }
+  return sem.filter((g) => g.type === type && !g.kind && (!course.parcours || g.parcours === course.parcours));
+}
+
 /** Effectif concerné par une intervention (CM = tous les TD du semestre / parcours). */
 export function audienceSize(iv, course, groupList = []) {
-  const sem = groupList.filter((g) => g.semester === course.semester && (!course.parcours || g.parcours === course.parcours));
-  const sizeOf = (type) => sem.filter((g) => g.type === type);
+  const sizeOf = (type) => courseGroups(groupList, course, type);
   if (iv.type === 'CM') return sizeOf('TD').reduce((s, g) => s + (g.size || 0), 0);
   const chosen = sizeOf(iv.type).filter((g) => iv.groups.includes(g.name));
   const pool = chosen.length ? chosen : sizeOf(iv.type);

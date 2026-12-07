@@ -43,12 +43,18 @@ export function getCampaign(id) {
 export function getGroups(campaignId) {
   return db
     .prepare(
-      `SELECT g.id, g.semester, g.name, g.type, g.parcours, g.parent_id AS parentId, p.name AS parentName, g.size, g.sort
+      `SELECT g.id, g.semester, g.name, g.type, g.parcours, g.parent_id AS parentId, p.name AS parentName, g.size, g.sort,
+              g.kind, g.members, g.courses
          FROM groups g LEFT JOIN groups p ON p.id = g.parent_id
         WHERE g.campaign_id = ? ORDER BY g.semester, g.sort, g.name`
     )
     .all(campaignId)
-    .map((g) => ({ ...g }));
+    .map((g) => ({
+      ...g,
+      kind: g.kind || null,
+      members: g.kind === 'lang' ? safeJson(g.members, [], `groupe ${g.name}`) || [] : [],
+      courses: g.kind === 'lang' ? safeJson(g.courses, [], `groupe ${g.name}`) || [] : [],
+    }));
 }
 
 export function getRooms(campaignId) {
@@ -229,3 +235,4 @@ export function summarize(draft, courses, config) {
   if (draft.exceptions.length) lines.push(`Absences signalées : ${draft.exceptions.length}`);
   return lines.join('\n');
 }
+

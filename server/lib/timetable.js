@@ -52,7 +52,7 @@ export function timetableData(campaignId, { level = null, group = null, teacherI
         const course = ctx.courses.get(a.courseId);
         if (course.parcours && g.parcours && course.parcours !== g.parcours) return false;
         return P.audienceAtoms(a, course, ctx.groups).some((x) => mine.has(x) && !x.endsWith(':*'))
-          || (a.type === 'CM' || !a.groupName);
+          || !a.groupName;
       };
       }
     } else {

@@ -18,11 +18,30 @@ const groupSchema = z.object({
   parentId: z.number().int().positive().nullable().optional(),
   size: z.number().int().min(0).max(1000).nullable().optional(),
   sort: z.number().int().min(0).max(10000).optional(),
+  // 'sub' : sous-groupe d'un TP (parentId = le TP) ; 'lang' : groupe de langue (members, courses)
+  kind: z.enum(['sub', 'lang']).nullable().optional(),
+  members: z.array(str(40)).max(60).optional(),
+  courses: z.array(str(40)).max(40).optional(),
 });
+/** Colonnes communes à l'ajout et à la modification ; un sous-groupe et un groupe de langue sont des TP. */
+const groupCols = (g) => {
+  const kind = g.kind || null;
+  const type = kind ? 'TP' : g.type;
+  return {
+    type, kind,
+    parent: type === 'TP' && kind !== 'lang' ? g.parentId ?? null : null,
+    members: kind === 'lang' ? JSON.stringify([...new Set(g.members || [])]) : null,
+    courses: kind === 'lang' ? JSON.stringify([...new Set(g.courses || [])]) : null,
+  };
+};
 
 router.get('/groups', (_req, res) => {
   const c = campaignOf();
-  res.json({ groups: R.getGroups(c.id), semesters: c.config.allSemesters, parcours: c.config.parcours });
+  res.json({
+    groups: R.getGroups(c.id), semesters: c.config.allSemesters, parcours: c.config.parcours,
+    // pour rattacher un groupe de langue à ses ressources (LV2, anglais…)
+    courses: R.getCourses(c.id).map((x) => ({ code: x.code, title: x.title, semester: x.semester, pnTp: x.pnTp ?? null })),
+  });
 });
 
 router.post('/groups', (req, res) => {
@@ -31,8 +50,9 @@ router.post('/groups', (req, res) => {
   if (!g) return;
   const sort = g.sort ?? (db.prepare('SELECT COALESCE(MAX(sort), 0) + 1 AS n FROM groups WHERE campaign_id = ?').get(c.id).n);
   try {
-    db.prepare('INSERT INTO groups (campaign_id, semester, name, type, parcours, parent_id, size, sort) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
-      c.id, g.semester, g.name, g.type, g.parcours || null, g.type === 'TP' ? g.parentId ?? null : null, g.size ?? null, sort
+    const k = groupCols(g);
+    db.prepare('INSERT INTO groups (campaign_id, semester, name, type, parcours, parent_id, size, sort, kind, members, courses) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+      c.id, g.semester, g.name, k.type, g.parcours || null, k.parent, g.size ?? null, sort, k.kind, k.members, k.courses
     );
   } catch (e) {
     if (isUnique(e)) return conflict(res, `Le groupe ${g.name} existe déjà en ${g.semester}.`);
@@ -49,8 +69,10 @@ router.put('/groups/:id', (req, res) => {
   if (!old) return res.status(404).json({ error: 'not_found' });
   try {
     db.transaction(() => {
-      db.prepare('UPDATE groups SET semester = ?, name = ?, type = ?, parcours = ?, parent_id = ?, size = ?, sort = ? WHERE id = ?').run(
-        g.semester, g.name, g.type, g.parcours || null, g.type === 'TP' ? g.parentId ?? null : null, g.size ?? null, g.sort ?? old.sort, old.id
+      const k = groupCols({ ...g, kind: g.kind === undefined ? old.kind : g.kind,
+        members: g.members ?? safeJson(old.members, [], 'groupe'), courses: g.courses ?? safeJson(old.courses, [], 'groupe') });
+      db.prepare('UPDATE groups SET semester = ?, name = ?, type = ?, parcours = ?, parent_id = ?, size = ?, sort = ?, kind = ?, members = ?, courses = ? WHERE id = ?').run(
+        g.semester, g.name, k.type, g.parcours || null, k.parent, g.size ?? null, g.sort ?? old.sort, k.kind, k.members, k.courses, old.id
       );
       // Un renommage suit dans les affectations et les fiches, uniquement pour les ressources du même semestre.
       if (old.name !== g.name) renameGroupEverywhere(c.id, old.semester, old.name, g.name);
@@ -76,7 +98,19 @@ router.delete('/groups/:id', (req, res) => {
       `DELETE FROM assignments WHERE campaign_id = ? AND group_name = ?
          AND course_id IN (SELECT id FROM courses WHERE campaign_id = ? AND semester = ?)`
     ).run(c.id, g.name, c.id, g.semester).changes;
+    // sous-groupes d'un TP supprimé : supprimés aussi (avant le TP) ; ils disparaissent des groupes de langue
+    const gone = [g.name];
+    if (g.type === 'TP' && !g.kind) {
+      for (const sub of db.prepare("SELECT id, name FROM groups WHERE parent_id = ? AND kind = 'sub'").all(g.id)) {
+        gone.push(sub.name);
+        db.prepare('DELETE FROM groups WHERE id = ?').run(sub.id);
+      }
+    }
     db.prepare('DELETE FROM groups WHERE id = ?').run(g.id);
+    for (const l of db.prepare("SELECT id, members FROM groups WHERE campaign_id = ? AND semester = ? AND kind = 'lang'").all(c.id, g.semester)) {
+      const m = safeJson(l.members, [], 'groupe de langue') || [];
+      if (m.some((x) => gone.includes(x))) db.prepare('UPDATE groups SET members = ? WHERE id = ?').run(JSON.stringify(m.filter((x) => !gone.includes(x))), l.id);
+    }
   })();
   res.json({ groups: R.getGroups(c.id), removedAssignments: removed });
 });
@@ -92,6 +126,26 @@ router.get('/groups/:id/impact', (req, res) => {
   ).get(c.id, g.name, c.id, g.semester).n;
   const tps = db.prepare('SELECT COUNT(*) n FROM groups WHERE parent_id = ?').get(g.id).n;
   res.json({ assignments, tps });
+});
+
+/** Coupe un TP en deux sous-groupes (TP1A → TP1A-1 et TP1A-2), chacun la moitié de l'effectif. */
+router.post('/groups/:id/split', (req, res) => {
+  const c = campaignOf();
+  const tp = db.prepare('SELECT * FROM groups WHERE id = ? AND campaign_id = ?').get(Number(req.params.id), c.id);
+  if (!tp || tp.type !== 'TP' || tp.kind) return res.status(404).json({ error: 'not_found', message: 'TP introuvable.' });
+  const n = Math.min(4, Math.max(2, Number(req.body?.parts) || 2));
+  const created = [];
+  db.transaction(() => {
+    for (let i = 1; i <= n; i += 1) {
+      const name = `${tp.name}-${i}`;
+      if (db.prepare('SELECT 1 FROM groups WHERE campaign_id = ? AND semester = ? AND name = ?').get(c.id, tp.semester, name)) continue;
+      const size = tp.size ? Math.floor(tp.size / n) + (i <= tp.size % n ? 1 : 0) : null;
+      db.prepare("INSERT INTO groups (campaign_id, semester, name, type, parcours, parent_id, size, sort, kind) VALUES (?, ?, ?, 'TP', ?, ?, ?, ?, 'sub')")
+        .run(c.id, tp.semester, name, tp.parcours, tp.id, size, tp.sort);
+      created.push(name);
+    }
+  })();
+  res.json({ created, groups: R.getGroups(c.id) });
 });
 
 /** Création d'une série de TD (et de leurs TP) en une seule opération ; les noms existants sont ignorés. */
@@ -131,6 +185,16 @@ router.post('/groups/generate', (req, res) => {
 });
 
 function renameGroupEverywhere(campaignId, semester, oldName, newName) {
+  // CM sur une partie des groupes (« TD1,TD2 ») et membres des groupes de langue
+  const swap = (list) => list.split(',').map((x) => (x.trim() === oldName ? newName : x.trim())).join(',');
+  for (const a of db.prepare(`SELECT id, group_name FROM assignments WHERE campaign_id = ? AND type = 'CM' AND group_name LIKE '%,%'
+                                 AND course_id IN (SELECT id FROM courses WHERE campaign_id = ? AND semester = ?)`).all(campaignId, campaignId, semester)) {
+    db.prepare('UPDATE assignments SET group_name = ? WHERE id = ?').run(swap(a.group_name), a.id);
+  }
+  for (const l of db.prepare("SELECT id, members FROM groups WHERE campaign_id = ? AND semester = ? AND kind = 'lang'").all(campaignId, semester)) {
+    const m = (safeJson(l.members, [], 'groupe de langue') || []).map((x) => (x === oldName ? newName : x));
+    db.prepare('UPDATE groups SET members = ? WHERE id = ?').run(JSON.stringify(m), l.id);
+  }
   db.prepare(
     `UPDATE assignments SET group_name = ? WHERE campaign_id = ? AND group_name = ?
        AND course_id IN (SELECT id FROM courses WHERE campaign_id = ? AND semester = ?)`

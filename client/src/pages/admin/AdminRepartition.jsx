@@ -225,14 +225,19 @@ const toPayload = (c) => ({
 
 function CourseDetail({ course, data, run, onCourse, onCourses, onDeleted }) {
   const [editing, setEditing] = useState(false);
+  // CM pour une partie des groupes, pas encore affecté (affiché en attendant le choix de l'enseignant)
+  const [pendingCm, setPendingCm] = useState([]);
   const candidates = new Map(); // teacherId → ce qu'il a demandé
   for (const w of course.wishes) {
     const list = candidates.get(w.teacherId) || [];
     list.push(w);
     candidates.set(w.teacherId, list);
   }
+  const cmAssigned = [...new Set(course.assignments.filter((a) => a.type === 'CM').map((a) => a.groupName || ''))];
+  const cmSections = [...new Set([...(cmAssigned.length ? cmAssigned : ['']), ...pendingCm.filter((p) => !cmAssigned.includes(p))])];
+  const showCm = course.need.CM !== null || course.wishes.some((w) => w.type === 'CM') || cmAssigned.length > 0;
   const rows = [
-    ['CM', course.need.CM !== null || course.wishes.some((w) => w.type === 'CM') || course.assignments.some((a) => a.type === 'CM') ? [''] : [], course.pnCm],
+    ['CM', showCm ? cmSections : [], course.pnCm],
     ['TD', course.groupsTD, course.pnTd],
     ['TP', course.groupsTP, course.pnTp],
   ];
@@ -298,12 +303,26 @@ function CourseDetail({ course, data, run, onCourse, onCourses, onDeleted }) {
         <div className="space-y-3">
           {rows.map(([type, groups, pn]) => groups.length > 0 && (
             <div key={type} className="space-y-1.5">
-              <p className="text-xs font-semibold text-slate-500 uppercase">{type}{pn != null ? ` · ${fmtHours(pn)} par ${type === 'CM' ? 'promotion' : 'groupe'}` : ''}</p>
+              <p className="text-xs font-semibold text-slate-500 uppercase">{type}{pn != null ? ` · ${fmtHours(pn)} par ${type === 'CM' ? 'public' : 'groupe'}` : ''}</p>
               <div className="grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
                 {groups.map((g) => (
-                  <AssignmentCell key={g || 'promo'} course={course} type={type} group={g} pn={pn} data={data} candidates={candidates} run={run} onCourse={onCourse} />
+                  <AssignmentCell key={g || 'promo'} course={course} type={type} group={g} pn={pn} data={data} candidates={candidates} run={run} onCourse={onCourse}
+                    onPendingChange={type === 'CM' ? (from, to) => setPendingCm((p) => [...new Set(p.map((x) => (x === from ? to : x)))]) : undefined}
+                    onPendingRemove={type === 'CM' && pendingCm.includes(g) ? () => setPendingCm((p) => p.filter((x) => x !== g)) : undefined} />
                 ))}
               </div>
+              {type === 'CM' && course.groupsTD.length > 1 && (
+                <button type="button" className="text-xs font-semibold text-blue-800 hover:underline"
+                  title="Quand un CM ne réunit que quelques groupes (ex. TD1 à TD3), et un autre CM les groupes restants"
+                  onClick={() => {
+                    const used = new Set(cmSections.filter(Boolean).flatMap((x) => x.split(',')));
+                    const rest = course.groupsTD.filter((n) => !used.has(n));
+                    const half = rest.length ? rest : course.groupsTD.slice(Math.ceil(course.groupsTD.length / 2));
+                    setPendingCm((p) => [...p, half.join(',')]);
+                  }}>
+                  + Un autre CM pour une partie des groupes
+                </button>
+              )}
             </div>
           ))}
         </div>
@@ -312,8 +331,16 @@ function CourseDetail({ course, data, run, onCourse, onCourses, onDeleted }) {
   );
 }
 
-function AssignmentCell({ course, type, group, pn, data, candidates, run, onCourse }) {
+function AssignmentCell({ course, type, group, pn, data, candidates, run, onCourse, onPendingChange, onPendingRemove }) {
   const current = course.assignments.find((a) => a.type === type && a.groupName === group);
+  const [editGroups, setEditGroups] = useState(false);
+  const cmLabel = (g) => (g ? g.split(',').join('+') : course.parcours ? `Parcours ${course.parcours}` : 'Promotion');
+  // Groupes d'un CM : enregistrés si le CM est affecté, sinon gardés à l'écran en attendant l'enseignant
+  const setCmGroups = (list) => {
+    const to = list.length === course.groupsTD.length ? '' : list.join(',');
+    onPendingChange?.(group, to);
+    if (current) run(() => api('PUT', '/api/admin/assignments/cm-groups', { courseId: course.id, from: group, to }), 'Groupes du CM enregistrés.').then((r) => r && onCourse(r.course));
+  };
   const wantedBy = (teacherId) =>
     (candidates.get(teacherId) || []).some((w) => w.type === type && (type === 'CM' || !w.groups.length || w.groups.includes(group)));
   const asked = data.teachers.filter((t) => wantedBy(t.id));
@@ -334,7 +361,34 @@ function AssignmentCell({ course, type, group, pn, data, candidates, run, onCour
   return (
     <div className={`flex items-center gap-2 rounded-xl bg-white p-2 ring-1 ${current && pn != null && current.hours > pn ? 'ring-red-400' : current ? 'ring-emerald-300' : 'ring-slate-200'}`}
       title={current && pn != null && current.hours > pn ? `Plus d'heures que le volume programme (${fmtHours(pn)})` : undefined}>
-      <span className="w-20 shrink-0 text-sm font-medium">{type === 'CM' ? 'Promotion' : group}</span>
+      {type === 'CM' ? (
+        <span className="relative w-24 shrink-0">
+          <button type="button" className="max-w-full truncate text-left text-sm font-medium text-blue-900 hover:underline" title="Groupes réunis dans ce CM : cliquez pour choisir"
+            onClick={() => setEditGroups((v) => !v)}>{cmLabel(group)} ▾</button>
+          {editGroups && (
+            <div className="absolute top-6 left-0 z-20 w-64 space-y-2 rounded-xl bg-white p-3 shadow-xl ring-1 ring-slate-200" onClick={(e) => e.stopPropagation()}>
+              <p className="text-xs font-semibold text-slate-600">Groupes réunis dans ce CM</p>
+              <div className="flex flex-wrap gap-1">
+                {course.groupsTD.map((n) => {
+                  const list = group ? group.split(',') : course.groupsTD;
+                  const on = list.includes(n);
+                  return (
+                    <Chip key={n} active={on}
+                      onClick={() => {
+                        const next = course.groupsTD.filter((x) => (x === n ? !on : list.includes(x)));
+                        if (next.length) setCmGroups(next);
+                      }}>{n}</Chip>
+                  );
+                })}
+              </div>
+              <div className="flex justify-between">
+                {onPendingRemove ? <button type="button" className="text-xs text-red-700 hover:underline" onClick={onPendingRemove}>Retirer ce CM</button> : <span />}
+                <button type="button" className="text-xs font-semibold text-blue-800 hover:underline" onClick={() => setEditGroups(false)}>Fermer</button>
+              </div>
+            </div>
+          )}
+        </span>
+      ) : <span className="w-20 shrink-0 text-sm font-medium">{group}</span>}
       <select aria-label={`Enseignant ${type} ${group || 'promotion'}`} className="min-w-0 flex-1 rounded-md border-0 bg-white py-1.5 pr-7 pl-2 text-sm ring-1 ring-inset ring-slate-300 focus:ring-2 focus:ring-blue-700"
         value={current?.teacherId ?? ''} onChange={(e) => assign(e.target.value ? Number(e.target.value) : null)}>
         <option value="">— Non affecté —</option>

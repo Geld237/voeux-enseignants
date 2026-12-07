@@ -109,29 +109,61 @@ export function levelViewWeeks(cfg, level) {
  *  L'atome « S1:* » représente la promotion entière : le CM l'occupe, et un groupe inconnu de l'onglet Groupes aussi,
  *  pour qu'il ne puisse jamais avoir cours en même temps que le CM. */
 export function audienceAtoms(a, course, groups) {
-  const sem = groups.filter((g) => g.semester === course.semester);
+  const S = course.semester;
+  const sem = groups.filter((g) => g.semester === S);
   const scoped = course.parcours ? sem.filter((g) => !g.parcours || g.parcours === course.parcours) : sem;
-  const all = `${course.semester}:*`;
-  const atomsOfTd = (td) => {
-    const tps = sem.filter((g) => g.type === 'TP' && g.parentName === td.name);
-    return tps.length ? tps.map((g) => `${course.semester}:${g.name}`) : [`${course.semester}:${td.name}`];
+  const all = `${S}:*`;
+  // « Atomes » : les plus petits groupes d'étudiants. Un TP coupé en sous-groupes (moitiés) → ses sous-groupes ;
+  // un TD → ses TP ; un groupe de langue → les sous-groupes / TP qui le composent.
+  const tpAtoms = (tp) => {
+    const subs = sem.filter((g) => g.kind === 'sub' && g.parentName === tp.name);
+    return subs.length ? subs.map((g) => `${S}:${g.name}`) : [`${S}:${tp.name}`];
   };
-  const orphanTps = (list) => list.filter((g) => g.type === 'TP' && !sem.some((t) => t.type === 'TD' && t.name === g.parentName)).map((g) => `${course.semester}:${g.name}`);
+  const atomsOfTd = (td) => {
+    const tps = sem.filter((g) => g.type === 'TP' && !g.kind && g.parentName === td.name);
+    return tps.length ? tps.flatMap(tpAtoms) : [`${S}:${td.name}`];
+  };
+  const atomsOf = (g, depth = 0) => {
+    if (g.kind === 'lang') {
+      if (depth > 1) return [];
+      return (g.members || []).flatMap((m) => {
+        const x = sem.find((y) => y.name === m);
+        return x ? atomsOf(x, depth + 1) : [`${S}:${m}`];
+      });
+    }
+    if (g.kind === 'sub') return [`${S}:${g.name}`];
+    return g.type === 'TD' ? atomsOfTd(g) : tpAtoms(g);
+  };
+  const orphanTps = (list) => list.filter((g) => g.type === 'TP' && !g.kind && !sem.some((t) => t.type === 'TD' && t.name === g.parentName)).flatMap(tpAtoms);
+  // CM sur une partie des groupes : « TD1,TD2,TD3 »
+  if (a.type === 'CM' && a.groupName) {
+    const names = a.groupName.split(',').map((x) => x.trim()).filter(Boolean);
+    return [...new Set(names.flatMap((n) => {
+      const g = sem.find((x) => x.name === n);
+      return g ? atomsOf(g) : [`${S}:${n}`];
+    }))];
+  }
   if (a.type === 'CM' || !a.groupName) {
-    const tds = scoped.filter((g) => g.type === 'TD');
+    const tds = scoped.filter((g) => g.type === 'TD' && !g.kind);
     return [...tds.flatMap(atomsOfTd), ...orphanTps(scoped), all];
   }
   const g = sem.find((x) => x.name === a.groupName);
-  if (g?.type === 'TD') return atomsOfTd(g);
-  if (g) return [`${course.semester}:${a.groupName}`];
-  return [`${course.semester}:${a.groupName}`, all];
+  if (g) return [...new Set(atomsOf(g))];
+  return [`${S}:${a.groupName}`, all];
 }
 
 export function audienceSizeOf(a, course, groups) {
   const sem = groups.filter((g) => g.semester === course.semester && (!course.parcours || !g.parcours || g.parcours === course.parcours));
-  if (a.type === 'CM' || !a.groupName) return sem.filter((g) => g.type === 'TD').reduce((s, g) => s + (g.size || 0), 0);
-  return sem.find((g) => g.name === a.groupName)?.size || 0;
+  if (a.type === 'CM' && a.groupName) {
+    const names = a.groupName.split(',').map((x) => x.trim());
+    return sem.filter((g) => names.includes(g.name)).reduce((s, g) => s + (g.size || 0), 0);
+  }
+  if (a.type === 'CM' || !a.groupName) return sem.filter((g) => g.type === 'TD' && !g.kind).reduce((s, g) => s + (g.size || 0), 0);
+  return groups.find((g) => g.semester === course.semester && g.name === a.groupName)?.size || 0;
 }
+
+/** Libellé du public d'un CM sur une partie des groupes : « TD1+TD2+TD3 ». */
+export const cmGroupsLabel = (groupName) => groupName.split(',').map((x) => x.trim()).filter(Boolean).join('+');
 
 /** Ce que la fiche de vœux dit de cette affectation : durée de séance, rythme, semaines, salles. */
 function wishFor(draft, a) {
@@ -147,7 +179,7 @@ export function describe(ctx, a) {
   return {
     assignmentId: a.id,
     code: c?.code, apogee: c?.apogee, title: c?.title, semester: c?.semester, type: a.type,
-    group: a.groupName || (c?.parcours ? `${c.semester} ${c.parcours}` : `${c?.semester} promo`),
+    group: a.groupName ? (a.type === 'CM' ? cmGroupsLabel(a.groupName) : a.groupName) : (c?.parcours ? `${c.semester} ${c.parcours}` : `${c?.semester} promo`),
     teacher: t ? `${t.last_name} ${t.first_name}` : '?',
     teacherHp: t ? `${t.last_name.toLocaleUpperCase('fr-FR')} ${t.first_name}` : '?',
     teacherId: a.teacherId,
@@ -270,12 +302,14 @@ function lunchGap(intervals) {
   }
   return Math.max(best, W1 - cursor);
 }
-/** Pause des étudiants : 30 min si la journée chevauche midi, 1 h à partir de 6 h de cours dans la journée. */
+/** Pause déjeuner minimale : 45 min. */
+export const LUNCH_MIN = 45;
+/** Pause des étudiants : 45 min si la journée chevauche midi, 1 h à partir de 6 h de cours dans la journée. */
 export function studentLunchNeeded(intervals) {
   const touches = intervals.some((x) => x.start < 14 * 60 && x.end > 11 * 60 + 30);
   if (!touches) return 0;
   const total = intervals.reduce((s, x) => s + (x.end - x.start), 0);
-  return total >= 6 * 60 ? 60 : 30;
+  return total >= 6 * 60 ? 60 : LUNCH_MIN;
 }
 
 /**
@@ -334,7 +368,7 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {})
   if (org.quarterBreak === 'yes' && today.some((x) => (x.start === end || x.end === start))) {
     out.push('L’enseignant a demandé une pause entre deux cours.');
   }
-  const lunch = org.lunch && org.lunch !== 'none' ? Number(org.lunch) : 0;
+  const lunch = org.lunch && org.lunch !== 'none' ? Math.max(LUNCH_MIN, Number(org.lunch)) : 0;
   if (lunch && lunchGap([...today, cand]) < lunch) out.push(`L’enseignant a demandé ${lunch} min de pause déjeuner (entre 11h30 et 14h).`);
   if (org.maxSameGroup) {
     const same = [...today, cand].filter((x) => [...x.atoms].some((t) => cand.atoms.has(t))).sort((p, q) => p.start - q.start);

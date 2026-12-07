@@ -1,11 +1,13 @@
 /**
  * Étape « Organisation » : les préférences qui, dans les anciennes fiches, étaient noyées
- * dans le champ libre (jours regroupés, horaires, pauses, reprise de l'organisation de l'an dernier).
+ * dans le champ libre (jours regroupés, horaires, pauses).
  */
 import { Card, Field, Segmented, Select, inputClass } from '../ui.jsx';
 
-const START = ['08:00', '08:30', '09:00', '09:30', '10:00', '10:15', '12:00', '13:30'];
-const END = ['12:00', '13:00', '13:30', '15:00', '16:00', '16:30', '17:00', '18:00', '18:45'];
+const START = ['08:00', '08:30', '09:00', '09:30', '10:00', '10:30', '11:30', '13:00', '14:30'];
+const END = ['11:30', '12:00', '13:00', '14:30', '15:00', '16:00', '17:00', '17:30', '18:00', '19:00'];
+// valeur choisie avant le changement des horaires : gardée dans la liste
+const withCurrent = (list, v) => (v && !list.includes(v) ? [...list, v].sort() : list);
 const hhmm = (t) => t.replace(':', 'h').replace(/^0/, '');
 
 export default function StepOrganisation({ draft, update, readOnly, showErrors }) {
@@ -31,11 +33,11 @@ export default function StepOrganisation({ draft, update, readOnly, showErrors }
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Arriver au plus tôt à">
             <Select value={o.earliestStart} disabled={readOnly} onChange={(v) => set({ earliestStart: v })}
-              options={[{ value: null, label: 'Indifférent' }, ...START.map((t) => ({ value: t, label: hhmm(t) }))]} />
+              options={[{ value: null, label: 'Indifférent' }, ...withCurrent(START, o.earliestStart).map((t) => ({ value: t, label: hhmm(t) }))]} />
           </Field>
           <Field label="Finir au plus tard à" error={endInvalid ? 'Doit être après l’heure d’arrivée.' : null}>
             <Select value={o.latestEnd} disabled={readOnly} invalid={endInvalid} onChange={(v) => set({ latestEnd: v })}
-              options={[{ value: null, label: 'Indifférent' }, ...END.map((t) => ({ value: t, label: hhmm(t) }))]} />
+              options={[{ value: null, label: 'Indifférent' }, ...withCurrent(END, o.latestEnd).map((t) => ({ value: t, label: hhmm(t) }))]} />
           </Field>
         </div>
         <Field label="Durée maximale d'affilée avec un même groupe">
@@ -48,7 +50,7 @@ export default function StepOrganisation({ draft, update, readOnly, showErrors }
         <h2 className="font-semibold">Pauses</h2>
         <Field label="Pause déjeuner pour vous">
           <Segmented value={o.lunch} disabled={readOnly} onChange={(v) => set({ lunch: v })} name="Pause déjeuner"
-            options={[{ value: null, label: 'Indifférent' }, { value: 'none', label: 'Pas nécessaire' }, { value: '30', label: '30 min' }, { value: '45', label: '45 min' }, { value: '60', label: '1 h' }]} />
+            options={[{ value: null, label: 'Indifférent' }, { value: 'none', label: 'Pas nécessaire' }, { value: '45', label: '45 min' }, { value: '60', label: '1 h' }]} />
         </Field>
         <Field label="Quart d'heure de pause entre deux cours">
           <Segmented value={o.quarterBreak} disabled={readOnly} onChange={(v) => set({ quarterBreak: v })} name="Pause entre cours"
@@ -57,11 +59,6 @@ export default function StepOrganisation({ draft, update, readOnly, showErrors }
       </Card>
 
       <Card className="space-y-4 p-5">
-        <label className="flex flex-row-reverse items-center justify-between gap-4 text-sm">
-          <input type="checkbox" className="ios-switch" checked={o.keepLastYear} disabled={readOnly}
-            onChange={(e) => set({ keepLastYear: e.target.checked })} />
-          <span>Reprendre si possible l&apos;organisation de mon emploi du temps de l&apos;an dernier</span>
-        </label>
         <Field label="Autres précisions pour l'équipe programme" htmlFor="comment">
           <textarea id="comment" rows={4} className={inputClass(false)} value={draft.comment || ''} disabled={readOnly} maxLength={3000}
             placeholder="Ex. ordre de préférence entre plusieurs journées, groupes à mettre en parallèle avec un collègue…"

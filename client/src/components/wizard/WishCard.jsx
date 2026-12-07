@@ -6,6 +6,7 @@ import { useState } from 'react';
 import {
   suggestRooms, EVALUATION_KINDS, ROOM_NEEDS, RHYTHMS, fmtH, formatWeeks, groupCount, interventionHours,
   newIntervention, sessionsPerGroup,
+  courseGroups,
 } from '@shared/schemas.js';
 import { Card, Chip, DecimalInput, Field, Segmented, Select, inputClass } from '../ui.jsx';
 import WeekPicker from './WeekPicker.jsx';
@@ -190,9 +191,7 @@ export default function WishCard({ wish, index, count, course, wishes, coursesBy
 
 function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange }) {
   // Groupes constitués par l'équipe programme (onglet « Groupes »), filtrés par semestre et parcours.
-  const options = (config.groupList || []).filter(
-    (g) => g.semester === course.semester && g.type === iv.type && (!course.parcours || g.parcours === course.parcours)
-  );
+  const options = courseGroups(config.groupList, course, iv.type);
   const anyMode = iv.anyGroups !== null && iv.anyGroups !== undefined;
   const pn = { CM: course.pnCm, TD: course.pnTd, TP: course.pnTp }[iv.type];
   const n = sessionsPerGroup(iv);

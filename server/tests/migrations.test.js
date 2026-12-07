@@ -111,3 +111,26 @@ test('calendrier universitaire 2026-2027 : semaines, cours / évaluations / stag
   assert.deepEqual(days.get('2026-12-11').levels, ['BUT1', 'BUT2']);
   assert.ok(days.has('2026-10-02'), 'jour ajouté par l’équipe gardé');
 });
+
+test('créneaux de 1h30 sans pause : grilles déjà remplies ramenées sur les nouveaux créneaux', () => {
+  const camp = db.prepare('SELECT id, config FROM campaigns').get();
+  const cfg = JSON.parse(camp.config);
+  const OLD = ['08:30-10:00', '10:15-12:00', '12:00-13:30', '13:30-15:00', '15:00-17:00', '17:15-18:45'];
+  db.prepare('UPDATE campaigns SET config = ? WHERE id = ?').run(JSON.stringify({ ...cfg, slots: OLD }), camp.id);
+  const t = db.prepare("INSERT INTO teachers (last_name, first_name, email) VALUES ('ESSAI-GRILLE', 'Léa', 'grille@example.org')").run().lastInsertRowid;
+  const availability = { 'MON|08:30-10:00': 'unavailable', 'MON|10:15-12:00': 'avoid', 'MON|12:00-13:30': 'possible', 'MON|15:00-17:00': 'preferred', 'MON|17:15-18:45': 'unavailable' };
+  const rid = db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, ?, 'draft', ?)").run(t, camp.id, JSON.stringify({ availability })).lastInsertRowid;
+  db.prepare("DELETE FROM settings WHERE key = 'migration:creneaux-1h30'").run();
+  applyDataMigrations();
+  const c = JSON.parse(db.prepare('SELECT config FROM campaigns').get().config);
+  assert.deepEqual(c.slots, ['08:30-10:00', '10:00-11:30', '11:30-13:00', '13:00-14:30', '14:30-16:00', '16:00-17:30', '17:30-19:00']);
+  const av = JSON.parse(db.prepare('SELECT data FROM responses WHERE id = ?').get(rid).data).availability;
+  assert.equal(av['MON|08:30-10:00'], 'unavailable');
+  assert.equal(av['MON|10:00-11:30'], 'avoid');
+  assert.equal(av['MON|11:30-13:00'], 'possible'); // 60 min sur 12h-13h30 contre 30 min sur 10h15-12h
+  assert.equal(av['MON|16:00-17:30'], 'preferred');
+  assert.equal(av['MON|17:30-19:00'], 'unavailable');
+  assert.ok(!Object.keys(av).some((k) => k.includes('10:15')));
+  const rows = db.prepare('SELECT slot FROM availabilities WHERE response_id = ?').all(rid).map((r) => r.slot);
+  assert.ok(rows.includes('10:00-11:30') && !rows.includes('10:15-12:00'));
+});

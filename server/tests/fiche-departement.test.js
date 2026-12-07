@@ -104,7 +104,7 @@ test('fiche du département : enseignant créé et fiche importée en une fois',
   assert.ok(r101.rooms.includes('projector')); // « vidéoprojecteur » dans les précisions
   assert.equal(draft.availability['FRI|08:30-10:00'], 'unavailable');
   assert.equal(draft.availability['MON|08:30-10:00'], 'possible');
-  assert.equal(draft.availability['TUE|10:15-12:00'], 'avoid');
+  assert.equal(draft.availability['TUE|10:00-11:30'], 'avoid'); // fiche en 10h15-12h ramenée sur les créneaux de 1h30
   assert.match(draft.comment, /lundi après les vacances/);
   assert.doesNotMatch(draft.comment, /R1\.09|indisponibilités en rouge/);
 
