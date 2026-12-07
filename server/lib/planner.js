@@ -21,6 +21,7 @@ import { safeJson } from './safe.js';
 import { activeSemesters, weekOutside } from '../../shared/levels.js';
 
 const NEED_FEATURE = { projector: 'projector', computer: 'computer', hybrid: 'hybrid' };
+export const toMinutes = (hhmm) => toMin(hhmm);
 const toMin = (hhmm) => {
   const [h, m] = hhmm.split(':').map(Number);
   return h * 60 + m;
@@ -50,7 +51,48 @@ export function loadContext(campaignId) {
   const rooms = R.getRooms(campaignId);
   const groups = cfg.groupList;
   const levels = activeSemesters(cfg); // [{ key: 'S1', level: 'BUT1', start }]
-  return { campaign, cfg, courses, teachers, assignments, drafts, rooms, groups, levels };
+  const blocks = loadBlocks(campaignId, groups);
+  return { campaign, cfg, courses, teachers, assignments, drafts, rooms, groups, levels, blocks };
+}
+
+/* ======================= Créneaux bloqués ======================= */
+
+/** Créneaux bloqués de la campagne, avec les « atomes » de public d'un blocage de groupe. */
+export function loadBlocks(campaignId, groups) {
+  return db.prepare('SELECT * FROM blocks WHERE campaign_id = ? ORDER BY day, start_time').all(campaignId).map((b) => {
+    const weeks = safeJson(b.weeks, [], 'créneau bloqué');
+    const out = { id: b.id, scope: b.scope, ref: b.ref, weeks: Array.isArray(weeks) ? weeks.map(Number) : [], day: b.day, start: b.start_time, end: b.end_time, label: b.label || '' };
+    if (b.scope === 'group') {
+      const [sem, name] = b.ref.split('|');
+      const g = groups.find((x) => x.semester === sem && x.name === name);
+      out.atoms = new Set(audienceAtoms({ type: g?.type || 'TD', groupName: name }, { semester: sem, parcours: null }, groups).filter((x) => !x.endsWith(':*')));
+    }
+    return out;
+  });
+}
+
+/** Libellé lisible de la portée d'un blocage. */
+export function blockScopeLabel(ctx, b) {
+  if (b.scope === 'level') return `${ctx.levels.find((l) => l.key === b.ref)?.level || b.ref} (toute la promotion)`;
+  if (b.scope === 'group') return `groupe ${b.ref.replace('|', ' ')}`;
+  if (b.scope === 'teacher') {
+    const t = ctx.teachers.get(Number(b.ref));
+    return t ? `${t.first_name} ${t.last_name}` : 'enseignant';
+  }
+  return `salle ${b.ref}`;
+}
+
+/** Blocages qui empêchent cette séance (affectation a, semaine w, jour d, start–end, salle). */
+export function blockHits(ctx, st, a, w, d, start, end, room) {
+  const course = ctx.courses.get(a.courseId);
+  return (ctx.blocks || []).filter((b) => {
+    if (b.day !== d || (b.weeks.length && !b.weeks.includes(w))) return false;
+    if (!(toMin(b.start) < end && toMin(b.end) > start)) return false;
+    if (b.scope === 'level') return course?.semester === b.ref;
+    if (b.scope === 'group') return course?.semester === b.ref.split('|')[0] && st.atomsOf(a).some((x) => b.atoms.has(x));
+    if (b.scope === 'teacher') return a.teacherId === Number(b.ref);
+    return room === b.ref;
+  });
 }
 
 /** Semaines de cours d'un niveau (n° de semaine, dans l'ordre du calendrier). */
@@ -272,6 +314,8 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {})
       if (size && r.capacity && r.capacity < size) out.push(`La salle ${room} (${r.capacity} places) est trop petite pour ${size} étudiants.`);
     }
   }
+  // Créneaux bloqués (réunion, sport, journée banalisée…)
+  for (const b of blockHits(ctx, st, a, w, d, start, end, room)) out.push(`Créneau bloqué${b.label ? ` « ${b.label} »` : ''} pour ${blockScopeLabel(ctx, b)}.`);
   // Fiche de l'enseignant
   const lvl = availability(cfg, draft, d, start, end);
   if (lvl === 'unavailable') out.push('L’enseignant a indiqué ce créneau comme impossible.');
@@ -351,8 +395,11 @@ function roomCandidates(ctx, a) {
       .map((x) => x.r),
   };
 }
+const roomBlocked = (ctx, name, w, d, start, end) => (ctx.blocks || []).some((b) => b.scope === 'room' && b.ref === name && b.day === d
+  && (!b.weeks.length || b.weeks.includes(w)) && toMin(b.start) < end && toMin(b.end) > start);
 function freeRoom(ctx, st, rooms, w, d, start, end) {
-  return rooms.find((r) => !cfgRoomBusy(ctx.cfg, r, d, start, end) && units(start, end).every((m) => !st.busy.has(`R${r.name}|${w}|${d}|${m}`)))?.name ?? null;
+  return rooms.find((r) => !cfgRoomBusy(ctx.cfg, r, d, start, end) && !roomBlocked(ctx, r.name, w, d, start, end)
+    && units(start, end).every((m) => !st.busy.has(`R${r.name}|${w}|${d}|${m}`)))?.name ?? null;
 }
 const cfgRoomBusy = (cfg, r, d, start, end) => cfg.slots.some((s) => r.busy?.[slotKey(d, s)] && toMin(slotStart(s)) < end && toMin(slotEnd(s)) > start);
 
@@ -668,6 +715,18 @@ function fullState(ctx) {
   return st;
 }
 
+/** Nombre de séances déjà placées sur un créneau bloqué donné. */
+export function blockOverlaps(ctx, blockId) {
+  const st = fullState(ctx);
+  const b = ctx.blocks.find((x) => x.id === blockId);
+  if (!b) return 0;
+  const only = { ...ctx, blocks: [b] };
+  return db.prepare('SELECT * FROM placements WHERE campaign_id = ?').all(ctx.campaign.id).filter((p) => {
+    const a = st.byId.get(p.assignment_id);
+    return a && blockHits(only, st, a, p.week, p.day, toMin(slotStart(p.slot)), toMin(slotEnd(p.slot)), p.room).length > 0;
+  }).length;
+}
+
 /** Règles enfreintes si la séance placementId (0 = nouvelle) était à (w, d, slot, room). Vide = possible. */
 export function conflictsFor(ctx, placementId, a, w, d, slot, room, kind) {
   const st = fullState(ctx);
@@ -735,6 +794,7 @@ export const HP_COLUMNS = {
   email: { label: 'E-mail de l’enseignant', header: 'E-mail', get: (r) => r.email },
   promotion: { label: 'Promotion (BUT1…)', header: 'Promotion', get: (r) => r.level },
   semestre: { label: 'Semestre', header: 'Semestre', get: (r) => r.semester },
+  partition: { label: 'Partition (TD ou TP)', header: 'Partition', get: (r) => (r.type === 'TD' || r.type === 'TP' ? r.type : '') },
   groupe: { label: 'Groupe / TD', header: 'Groupe', get: (r) => r.group },
   salle: { label: 'Salle', header: 'Salle', get: (r) => r.room || '' },
   jour: { label: 'Jour', header: 'Jour', get: (r) => DAY_FR[r.day] || r.day },

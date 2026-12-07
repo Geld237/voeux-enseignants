@@ -350,3 +350,66 @@ test('journée sans cours pour certains niveaux ; impression et Excel de toutes 
   assert.ok(wb.worksheets[0].rowCount > 1);
   assert.ok(wb.getWorksheet('S37') && wb.getWorksheet('S51'), 'une feuille par semaine');
 });
+
+test('créneaux bloqués : promotion, groupe, enseignant, salle ; respectés par la génération et les déplacements', async () => {
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns').get().config);
+  const ps = db.prepare(`SELECT p.*, a.teacher_id, a.group_name, a.type FROM placements p JOIN assignments a ON a.id = p.assignment_id JOIN courses c ON c.id = a.course_id
+                          WHERE c.semester = 'S1' AND p.kind IS NULL ORDER BY p.id`).all();
+  const s1 = ps[0];
+  // bloquer le mardi 13h30-17h30 pour toute la promotion BUT1, toutes les semaines
+  const b1 = await api('POST', '/api/admin/planning/blocks', { scope: 'level', ref: 'S1', weeks: [], day: 'TUE', slot: '13:30-17:30', label: 'Sport' });
+  assert.equal(b1.status, 201, JSON.stringify(b1.body));
+  const mv = await api('PUT', `/api/admin/planning/sessions/${s1.id}`, { day: 'TUE', slot: '14:00-15:30' });
+  assert.equal(mv.status, 409);
+  assert.ok(mv.body.conflicts.some((c) => /Créneau bloqué « Sport »/.test(c)), JSON.stringify(mv.body));
+  // la génération ne place plus rien le mardi après-midi en BUT1
+  const g = await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  assert.equal(g.status, 200, JSON.stringify(g.body));
+  const tue = db.prepare(`SELECT p.slot FROM placements p JOIN assignments a ON a.id = p.assignment_id JOIN courses c ON c.id = a.course_id
+                           WHERE c.semester = 'S1' AND p.day = 'TUE' AND p.locked = 0`).all();
+  const m = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  assert.ok(tue.every((p) => m(p.slot.slice(6, 11)) <= 13 * 60 + 30 || m(p.slot.slice(0, 5)) >= 17 * 60 + 30), JSON.stringify(tue));
+  // affiché dans la vue du niveau, cette semaine
+  const view = await api('GET', '/api/admin/planning?level=BUT1');
+  assert.ok(view.body.blocks.some((b) => b.label === 'Sport' && b.scope === 'level'));
+  // enseignant : bloqué une seule semaine ; autre semaine : possible
+  const one = db.prepare(`SELECT p.*, a.teacher_id FROM placements p JOIN assignments a ON a.id = p.assignment_id JOIN courses c ON c.id = a.course_id
+                           WHERE c.semester = 'S1' AND p.kind IS NULL AND p.locked = 0 ORDER BY p.id LIMIT 1`).get();
+  const bt = await api('POST', '/api/admin/planning/blocks', { scope: 'teacher', ref: String(one.teacher_id), weeks: [one.week], day: one.day, slot: one.slot, label: 'Réunion' });
+  assert.equal(bt.status, 201);
+  assert.ok(bt.body.overlapping >= 1, 'séance déjà placée sur le créneau signalée');
+  const ctxConf = await api('GET', `/api/admin/planning?level=BUT1&week=${one.week}`);
+  assert.ok(ctxConf.body.sessions.find((x) => x.id === one.id).conflicts.some((c) => /Réunion/.test(c)));
+  // modifier : retirer la semaine → plus de conflit
+  const other = cfg.weeks.find((w) => w.kind === 'teaching' && w.week !== one.week).week;
+  assert.equal((await api('PUT', `/api/admin/planning/blocks/${bt.body.id}`, { weeks: [other] })).status, 200);
+  const after = await api('GET', `/api/admin/planning?level=BUT1&week=${one.week}`);
+  assert.ok(!after.body.sessions.find((x) => x.id === one.id).conflicts.some((c) => /Réunion/.test(c)));
+  // validations
+  assert.equal((await api('POST', '/api/admin/planning/blocks', { scope: 'room', ref: 'Salle inconnue', weeks: [], day: 'MON', slot: '08:30-10:00' })).status, 422);
+  assert.equal((await api('POST', '/api/admin/planning/blocks', { scope: 'level', ref: 'S1', weeks: [], day: 'MON', slot: '08:40-10:00' })).status, 422);
+  // salle bloquée : la génération ne la choisit pas sur ce créneau
+  const room = db.prepare('SELECT name FROM rooms ORDER BY id LIMIT 1').get().name;
+  assert.equal((await api('POST', '/api/admin/planning/blocks', { scope: 'room', ref: room, weeks: [], day: 'MON', slot: '08:00-19:00', label: 'Travaux' })).status, 201);
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM placements WHERE day = 'MON' AND room = ? AND locked = 0").get(room).n, 0);
+  // suppression
+  for (const b of db.prepare('SELECT id FROM blocks').all()) assert.equal((await api('DELETE', `/api/admin/planning/blocks/${b.id}`)).status, 200);
+});
+
+test('travail à plusieurs : numéro de version gardé en base, avec le nom de qui a modifié', async () => {
+  const v1 = (await api('GET', '/api/admin/changes')).body;
+  await api('POST', '/api/admin/planning/blocks', { scope: 'level', ref: 'S1', weeks: [], day: 'FRI', slot: '16:00-17:00' });
+  const v2 = (await api('GET', '/api/admin/changes')).body;
+  assert.ok(v2.version > v1.version);
+  assert.ok(v2.by, 'auteur de la modification');
+  assert.ok(v2.at);
+  assert.equal(Number(db.prepare("SELECT value FROM settings WHERE key = 'data:version'").get().value), v2.version);
+  // export Hyperplanning : fichier texte (tabulations) et version à copier
+  const txt = await fetch(base + '/api/admin/planning/hyperplanning.csv?level=BUT1&sep=tab&ext=txt', { headers: { Cookie: cookie } });
+  assert.match(txt.headers.get('content-disposition'), /hyperplanning-BUT1\.txt/);
+  const inline = await fetch(base + '/api/admin/planning/hyperplanning.csv?level=BUT1&sep=tab&inline=1', { headers: { Cookie: cookie } });
+  const body = await inline.text();
+  assert.ok(!body.startsWith('\uFEFF'));
+  assert.ok(body.split('\r\n')[0].includes('\t'));
+});

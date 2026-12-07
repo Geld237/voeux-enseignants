@@ -373,3 +373,22 @@ avant chaque mise en ligne.
   ouvre une page à imprimer ou enregistrer en PDF, une semaine par page (A4 paysage), vacances et stages indiqués ;
   « Excel (toutes les semaines) » donne la liste des séances et une feuille par semaine. La portée suit ce qui est
   affiché : niveau, groupe (ses TD/TP et les CM de la promotion), enseignant ou salle.
+
+## Version 1.14 : travail à deux en temps réel, créneaux bloqués, frise des semaines, onglet Hyperplanning
+
+- **Temps réel** : rien à enregistrer, chaque modification est écrite sur le serveur immédiatement. Les écrans
+  ouverts chez un collègue se mettent à jour en quelques secondes (« Mis à jour par … à … »). Le numéro de version
+  des données est désormais gardé en base : avant, il repartait de zéro quand l'espace en ligne redémarrait, et
+  les écrans déjà ouverts ne voyaient plus les modifications de l'autre compte.
+- **Créneaux bloqués** : dans l'emploi du temps, sélectionnez une plage en glissant (ou clic droit sur un espace
+  vide) › « Bloquer ce créneau » › toute la promotion, un groupe, un enseignant ou une salle ; motif (réunion,
+  sport, langues…), horaire et semaines (celle-ci, celle-ci et les suivantes, toutes, au choix). Aucun cours n'y
+  est placé, ni par la génération ni par un déplacement ; les séances déjà dessus passent en rouge. Clic droit sur
+  un créneau bloqué : modifier, débloquer cette semaine, supprimer.
+- **Menus du clic droit avec sous-menus** : sur une séance, déplacer vers une autre semaine, salle, durée,
+  reproduire, bloquer le créneau… ; sur un espace vide : bloquer, placer un cours.
+- **Frise des semaines** sous la grille : toutes les semaines avec leur nombre de séances ; cliquer pour y aller,
+  faire défiler en glissant, et **déposer une séance sur une semaine** pour l'y déplacer (même jour, même heure).
+- **Onglet Hyperplanning** : « Copier pour Hyperplanning » (à coller avec Ctrl+V dans Hyperplanning), fichier
+  texte (.txt) ou CSV, aperçu des lignes, colonnes et pas-à-pas d'import. La fenêtre « Import standard pour un
+  partenaire (EDT) » d'Hyperplanning n'est pas la bonne : elle n'accepte que les fichiers du logiciel EDT.

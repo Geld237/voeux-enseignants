@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { tokenTtlDays } from '../../lib/tokens.js';
 import * as B from '../../lib/backup.js';
-import { dataVersion } from '../../lib/changes.js';
+import { lastChange } from '../../lib/changes.js';
 import { appUrl, getSetting, setSetting, lanAddresses, isDesktop, passwordSource, checkPassword, hashPassword, demoMode } from '../../lib/settings.js';
 import { conflict, parse, str } from './common.js';
 
@@ -61,7 +61,7 @@ router.put('/settings', (req, res) => {
 
 /* ---------- travail à plusieurs ---------- */
 
-router.get('/changes', (_req, res) => res.json({ version: dataVersion() }));
+router.get('/changes', (_req, res) => res.json(lastChange()));
 
 /* ---------- sauvegarde (logiciel de bureau seulement : on écrit sur le disque de ce poste) ---------- */
 

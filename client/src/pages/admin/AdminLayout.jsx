@@ -21,6 +21,7 @@ export const GROUPS = [
   { key: 'organisation', label: 'Organisation', short: 'Organisation', icon: 'calendar',
     pages: [{ to: 'calendrier', label: 'Calendrier', icon: 'calendar' }, { to: 'groupes', label: 'Groupes', icon: 'groups' }, { to: 'salles', label: 'Salles', icon: 'door' }] },
   { key: 'edt', label: 'Emploi du temps', short: 'EDT', icon: 'clock', pages: [{ to: 'emploi-du-temps', label: 'Emploi du temps' }] },
+  { key: 'hyperplanning', label: 'Hyperplanning', short: 'Export', icon: 'export', pages: [{ to: 'hyperplanning', label: 'Hyperplanning' }] },
   { key: 'reglages', label: 'Réglages', short: 'Réglages', icon: 'gear', pages: [{ to: 'reglages', label: 'Réglages' }], menuOnly: true },
 ];
 const pageOf = (pathname) => pathname.replace(/^\/admin\/?/, '').split('/')[0];
@@ -68,8 +69,9 @@ export default function AdminLayout() {
     return () => { off1?.(); off2?.(); };
   }, [navigate]);
 
-  // Travail à plusieurs sur la même instance : toutes les 10 s, on regarde si un collègue a modifié
-  // quelque chose ; si oui, les écrans se rechargent (sauf modifications en cours ici : bandeau).
+  // Travail à plusieurs : toutes les 4 s, on regarde si un collègue a modifié quelque chose ; si oui, les écrans
+  // se rechargent tout seuls (sauf formulaire en cours de saisie ici : bandeau). Rien à « enregistrer » :
+  // chaque modification est écrite sur le serveur immédiatement.
   const [remote, setRemote] = useState(false);
   useEffect(() => {
     if (!auth?.admin) return undefined;
@@ -77,15 +79,17 @@ export default function AdminLayout() {
       if (document.hidden) return;
       const before = getSeenVersion();
       const r = await api('GET', '/api/admin/changes').catch(() => null);
-      if (!r || !before || r.version <= before) return;
+      if (!r || !before || r.version === before) return;
       if (dirty) setRemote(true);
       else {
-        window.dispatchEvent(new Event(REMOTE_CHANGE));
+        window.dispatchEvent(new CustomEvent(REMOTE_CHANGE, { detail: r }));
         loadCampaign();
       }
     };
-    const id = setInterval(tick, 10_000);
-    return () => clearInterval(id);
+    const id = setInterval(tick, 4_000);
+    const onVisible = () => { if (!document.hidden) tick(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onVisible); };
   }, [auth, dirty, loadCampaign]);
   useEffect(() => {
     window.scrollTo(0, 0);

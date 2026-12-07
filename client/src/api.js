@@ -18,8 +18,9 @@ export async function api(method, url, body) {
   } catch {
     throw new ApiError(0, { error: 'network' });
   }
+  // dernier numéro vu (et non le plus grand) : reste juste même si le serveur repart d'un autre numéro
   const v = Number(res.headers.get('X-Data-Version'));
-  if (v > seenVersion) seenVersion = v;
+  if (v) seenVersion = v;
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(res.status, data);
   return data;

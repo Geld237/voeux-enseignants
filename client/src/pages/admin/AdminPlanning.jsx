@@ -70,6 +70,10 @@ export default function AdminPlanning() {
   const [filter, setFilter] = useState(''); // « t:12 » enseignant, « g:TD1 » groupe
   const [suggest, setSuggest] = useState(null); // { item, list }
   const [undo, setUndo] = useState([]); // modifications annulables (dernière en tête)
+  const [sel, setSel] = useState(null); // plage sélectionnée en glissant sur la grille { day, start, end }
+  const [blockDialog, setBlockDialog] = useState(null); // création / modification d'un créneau bloqué
+  const [remoteNote, setRemoteNote] = useState(null); // « Mis à jour par … »
+  const menuAt = useRef(0);
   const phone = useIsPhone();
   const [day, setDay] = useState('MON');
   const gridRef = useRef(null);
@@ -85,18 +89,26 @@ export default function AdminPlanning() {
       .catch((e) => setError(errorMessage(e)));
   }, []);
   useEffect(() => { load(); }, [load]);
+  // Travail à plusieurs : la page se met à jour toute seule quand un collègue modifie l'emploi du temps.
   useEffect(() => {
-    const on = () => load();
+    const on = (e) => {
+      if (e.detail?.path?.startsWith('/teacher')) return; // fiche d'un enseignant : rien à redessiner ici
+      // pas pendant un glisser-déposer : on attend qu'il soit fini
+      const later = () => (document.querySelector('.session.dragging, #drag-badge') ? setTimeout(later, 800) : load());
+      later();
+      const by = e.detail?.by;
+      if (by) setRemoteNote(`Mis à jour par ${by} à ${new Date(e.detail.at || Date.now()).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`);
+    };
     window.addEventListener(REMOTE_CHANGE, on);
     return () => window.removeEventListener(REMOTE_CHANGE, on);
   }, [load]);
   useEffect(() => {
-    const close = () => setMenu(null);
+    // le clic qui suit l'ouverture du menu (fin d'une sélection) ne doit pas le refermer
+    const close = () => { if (Date.now() - menuAt.current < 300) return; setMenu(null); setSel(null); };
     window.addEventListener('click', close);
     window.addEventListener('scroll', close, true);
     return () => { window.removeEventListener('click', close); window.removeEventListener('scroll', close, true); };
   }, []);
-  useEffect(() => { if (window.location.hash === '#export') document.getElementById('export')?.scrollIntoView(); }, [data?.level]);
   useEffect(() => {
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
@@ -179,10 +191,33 @@ export default function AdminPlanning() {
     const y0 = e.clientY;
     const ghost = { id: s.id, day: s.day, start: s.start, end: s.end };
     let moved = false;
+    let dropWeek = null; // semaine visée dans la frise du bas
     const el = document.getElementById(`s-${s.id}`);
     const onMove = (ev) => {
       const dy = Math.round((ev.clientY - y0) / ROW) * STEP;
       if (Math.abs(ev.clientY - y0) > 3) moved = true;
+      if (mode === 'move') {
+        const tile = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-week]');
+        const wk = tile ? Number(tile.dataset.week) : null;
+        if (wk !== dropWeek) {
+          document.querySelectorAll('[data-week].drop-target').forEach((t) => t.classList.remove('drop-target'));
+          if (tile && wk !== s.week) tile.classList.add('drop-target');
+          dropWeek = wk;
+        }
+        // étiquette qui suit le pointeur au-dessus de la frise des semaines (la séance reste dans la grille)
+        let badge = document.getElementById('drag-badge');
+        if (dropWeek && dropWeek !== s.week) {
+          if (!badge) { badge = document.createElement('div'); badge.id = 'drag-badge'; document.body.appendChild(badge); }
+          badge.textContent = `${s.code} ${s.type} ${s.group} → semaine ${dropWeek}`;
+          badge.style.left = `${ev.clientX + 14}px`;
+          badge.style.top = `${ev.clientY + 14}px`;
+          el.classList.add('dragging');
+          el.style.opacity = '0.35';
+          return;
+        }
+        badge?.remove();
+        el.style.opacity = '';
+      }
       if (mode === 'move') {
         const col = Math.min(days.length - 1, Math.max(0, Math.floor((ev.clientX - grid.left - 56) / colW)));
         const dur = s.end - s.start;
@@ -206,17 +241,60 @@ export default function AdminPlanning() {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       el.classList.remove('dragging');
+      document.querySelectorAll('[data-week].drop-target').forEach((t) => t.classList.remove('drop-target'));
+      document.getElementById('drag-badge')?.remove();
+      el.style.opacity = '';
       if (!moved) {
         setSelected(selected?.id === s.id ? null : s);
         return;
       }
       el.style.transform = '';
+      if (dropWeek && dropWeek !== s.week) {
+        update(s, { week: dropWeek }, 'Déplacer quand même');
+        return;
+      }
       if (ghost.day === s.day && ghost.start === s.start && ghost.end === s.end) return;
       update(s, { day: ghost.day, slot: slotOf(ghost.start, ghost.end) }, mode === 'move' ? 'Déplacer quand même' : 'Changer la durée quand même');
     };
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
   };
+
+  /* ---------- sélectionner une plage horaire en glissant (puis menu : bloquer, placer…) ---------- */
+  const openMenu = (m) => { menuAt.current = Date.now(); setMenu(m); };
+  const startSelect = (e, dayKey) => {
+    if (e.button !== 0 || adding || e.pointerType === 'touch' || e.target.closest('.session')) return;
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const at = (y) => Math.min(bottom, Math.max(top, top + Math.round((y - rect.top) / ROW) * STEP));
+    const a0 = Math.min(bottom - STEP, top + Math.floor((e.clientY - rect.top) / ROW) * STEP);
+    let cur = { day: dayKey, start: a0, end: a0 + STEP };
+    let moved = false;
+    const onMove = (ev) => {
+      if (Math.abs(ev.clientY - e.clientY) > 4) moved = true;
+      if (!moved) return;
+      const m = at(ev.clientY);
+      cur = { day: dayKey, start: Math.min(a0, m), end: Math.max(a0 + STEP, m) };
+      setSel(cur);
+    };
+    const onUp = (ev) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      if (!moved) { setSel(null); return; }
+      setSel(cur);
+      openMenu({ x: ev.clientX, y: ev.clientY, ...cur, range: true });
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+  // Créneaux bloqués visibles dans la vue affichée (niveau et ses groupes, enseignant filtré, salle)
+  const viewBlocks = (data.blocks || []).filter((b) => {
+    if (data.room) return b.scope === 'room' && b.ref === data.room.name;
+    if (b.scope === 'level') return b.ref === data.semester;
+    if (b.scope === 'group') return b.ref.startsWith(`${data.semester}|`);
+    if (b.scope === 'teacher') return filter === `t:${b.ref}`;
+    return false;
+  });
 
   const clickGrid = (e, dayKey) => {
     if (!adding) return;
@@ -241,7 +319,7 @@ export default function AdminPlanning() {
   return (
     <>
       <PageTitle title="Emploi du temps"
-        actions={<a href="#export" className="text-[14px] font-semibold text-blue-900 hover:underline">Export Hyperplanning ↓</a>}>
+        actions={<Link to="../hyperplanning" className="text-[14px] font-semibold text-blue-900 hover:underline">Export Hyperplanning →</Link>}>
         Proposition automatique par niveau, puis ajustements : glissez une séance pour la déplacer, tirez son bord pour changer sa durée,
         clic droit pour plus d’options. Grille au quart d’heure.
       </PageTitle>
@@ -313,6 +391,9 @@ export default function AdminPlanning() {
                   ...groupOptions.map((g) => ({ value: `g:${g}`, label: `Groupe : ${g}` })),
                   ...data.rooms.map((n) => ({ value: `r:${n}`, label: `Salle : ${n}` }))]} />
               <span className="flex-1" />
+              <span className="text-[12px] text-slate-500" title="Chaque modification est enregistrée sur le serveur dès qu’elle est faite, et apparaît chez vos collègues en quelques secondes.">
+                {remoteNote ? <span className="font-semibold text-blue-900">↻ {remoteNote}</span> : '✓ Enregistré automatiquement'}
+              </span>
               <Button id="undo-btn" size="sm" variant="secondary" disabled={!undo.length} onClick={undoLast} title="Annuler la dernière modification (Ctrl+Z)">↶ Annuler</Button>
               <Button size="sm" variant="secondary" onClick={() => window.print()} title="Imprimer la semaine affichée">Imprimer la semaine</Button>
               <a className="inline-flex h-8 items-center rounded-lg px-2.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50"
@@ -357,12 +438,18 @@ export default function AdminPlanning() {
                     const dayItems = items.filter((s) => s.day === d.key);
                     const lay = lanes(dayItems);
                     return (
-                      <div key={d.key} className={`relative border-l border-slate-100 ${adding ? 'cursor-copy bg-blue-50/40' : ''}`}
+                      <div key={d.key} className={`relative border-l border-slate-100 ${adding ? 'cursor-copy bg-blue-50/40' : 'cursor-cell'}`}
                         onClick={(e) => clickGrid(e, d.key)}
+                        onPointerDown={(e) => startSelect(e, d.key)}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           const rect = e.currentTarget.getBoundingClientRect();
-                          setMenu({ x: e.clientX, y: e.clientY, day: d.key, start: top + Math.floor((e.clientY - rect.top) / ROW) * STEP });
+                          const start = Math.min(bottom - STEP, top + Math.floor((e.clientY - rect.top) / ROW) * STEP);
+                          // clic droit dans une plage déjà sélectionnée : menu de cette plage
+                          const inSel = sel && sel.day === d.key && start >= sel.start && start < sel.end;
+                          const range = inSel ? sel : { day: d.key, start, end: Math.min(bottom, start + 60) };
+                          setSel(range);
+                          openMenu({ x: e.clientX, y: e.clientY, ...range, range: true });
                         }}>
                         {Array.from({ length: rows }, (_, i) => (
                           (top + i * STEP) % 30 === 0 && <div key={i} className={`absolute inset-x-0 border-t ${(top + i * STEP) % 60 === 0 ? 'border-slate-200' : 'border-dashed border-slate-100'}`} style={{ top: i * ROW }} />
@@ -373,6 +460,24 @@ export default function AdminPlanning() {
                           return <div key={b.slot} className="pointer-events-none absolute inset-x-0 rounded-sm border border-slate-300 bg-[repeating-linear-gradient(45deg,#e2e8f0_0_4px,transparent_4px_9px)]"
                             style={{ top: ((sp.start - top) / STEP) * ROW, height: ((sp.end - sp.start) / STEP) * ROW }} title="Réservée (planning des salles)" />;
                         })}
+                        {viewBlocks.filter((b) => b.day === d.key).map((b) => {
+                          const bs = toMin(b.start);
+                          const be = toMin(b.end);
+                          return (
+                            <div key={`b${b.id}`} className="block-zone absolute inset-x-0 flex items-end overflow-hidden rounded-sm border border-red-300 bg-[repeating-linear-gradient(135deg,rgba(254,226,226,.9)_0_5px,rgba(255,255,255,.6)_5px_10px)] px-1 text-[10.5px] font-semibold leading-tight text-red-800"
+                              style={{ top: ((bs - top) / STEP) * ROW, height: ((be - bs) / STEP) * ROW }}
+                              title={`Bloqué${b.label ? ` : ${b.label}` : ''}\n${b.scopeLabel} · ${hhmm(bs)}–${hhmm(be)}\n${b.weeks.length ? `Semaines ${b.weeks.join(', ')}` : 'Toutes les semaines'}\nClic droit pour modifier ou débloquer`}
+                              onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSel(null); openMenu({ x: e.clientX, y: e.clientY, block: b }); }}>
+                              <span className="truncate pb-0.5">⛔ {b.label || 'Bloqué'} · {b.scope === 'group' ? b.ref.split('|')[1] : b.scope === 'level' ? 'promo' : b.scopeLabel}</span>
+                            </div>
+                          );
+                        })}
+                        {sel?.day === d.key && (
+                          <div className="pointer-events-none absolute inset-x-0.5 z-20 rounded-md border-2 border-blue-600 bg-blue-500/15"
+                            style={{ top: ((sel.start - top) / STEP) * ROW, height: ((sel.end - sel.start) / STEP) * ROW }}>
+                            <span className="absolute -top-5 left-0 rounded bg-blue-600 px-1.5 text-[11px] font-semibold text-white">{hhmm(sel.start)} – {hhmm(sel.end)}</span>
+                          </div>
+                        )}
                         {dayItems.map((s) => {
                           const l = lay.get(s.id);
                           const st = styleOf(s);
@@ -413,6 +518,7 @@ export default function AdminPlanning() {
               ))}
               {data.evals > 0 && !data.room && <span>· {data.evals} évaluation(s) placée(s) pour {data.level}</span>}
             </div>
+            <WeekStrip weeks={data.weeks} current={data.week} onGo={goWeek} />
             {selected && <SessionPanel s={data.sessions.find((x) => x.id === selected.id) || selected} rooms={data.rooms} onClose={() => setSelected(null)}
               onUpdate={(body, label) => update(selected, body, label)} />}
           </Card>
@@ -459,8 +565,21 @@ export default function AdminPlanning() {
         </div>
       </div>
 
-      {menu && <ContextMenu menu={menu} data={data} onClose={() => setMenu(null)}
+      {blockDialog && <BlockDialog init={blockDialog} data={data} onClose={() => { setBlockDialog(null); setSel(null); }}
+        onSaved={(msg) => { setBlockDialog(null); setSel(null); run(() => Promise.resolve(), msg); load(); }} />}
+
+      {menu && <ContextMenu menu={menu} data={data} filter={filter} teachers={teacherOptions} onClose={() => { setMenu(null); setSel(null); }}
         actions={{
+          move: (s, week) => update(s, { week }, 'Déplacer quand même'),
+          block: (range, scope, ref, refLabel) => { setSel(range); setBlockDialog({ ...range, scope, ref, refLabel }); },
+          editBlock: (b) => setBlockDialog({ edit: b, day: b.day, start: toMin(b.start), end: toMin(b.end), scope: b.scope, ref: b.ref, refLabel: b.scopeLabel }),
+          unblockWeek: (b) => {
+            const weeks = (b.weeks.length ? b.weeks : data.weeks.map((w) => w.week)).filter((w) => w !== data.week);
+            run(() => (weeks.length ? api('PUT', `/api/admin/planning/blocks/${b.id}`, { weeks }) : api('DELETE', `/api/admin/planning/blocks/${b.id}`)),
+              `Débloqué pour la semaine ${data.week}.`).then(() => load());
+          },
+          removeBlock: (b) => window.confirm(`Supprimer ce blocage${b.label ? ` « ${b.label} »` : ''} sur toutes ses semaines ?`)
+            && run(() => api('DELETE', `/api/admin/planning/blocks/${b.id}`), 'Créneau débloqué.').then(() => load()),
           lock: (s) => update(s, { locked: !s.locked }),
           kind: (s) => update(s, { kind: s.kind === 'eval' ? null : 'eval' }, s.kind === 'eval' ? 'En faire un cours quand même' : 'En faire une évaluation quand même'),
           room: (s, r) => update(s, { room: r }, 'Changer de salle quand même'),
@@ -469,58 +588,236 @@ export default function AdminPlanning() {
             (r) => `${r.created} séance(s) ajoutée(s)${r.skipped.length ? ` ; ${r.skipped.length} semaine(s) impossible(s) : ${r.skipped.slice(0, 3).join(' · ')}` : ''}.`).then(() => load()),
           remove: (s) => window.confirm('Supprimer cette séance ?') && run(() => api('DELETE', `/api/admin/planning/sessions/${s.id}`), 'Séance supprimée.').then(() => { setSelected(null); load(); }),
           focus: (s) => { setFilter(`t:${s.teacherId}`); if (data.room) load(data.level, data.week, null); },
-          place: (item, dayKey, start) => create(item, dayKey, slotOf(start, start + Math.min(item.minutes, Math.ceil(((item.planned - item.placed) * 60) / STEP) * STEP))),
+          place: (item, dayKey, start, end) => create(item, dayKey, slotOf(start, end && end - start > STEP ? end
+            : start + Math.min(item.minutes, Math.ceil(((item.planned - item.placed) * 60) / STEP) * STEP))),
         }} />}
 
-      <ExportSettings level={data.level} />
     </>
   );
 }
 
-/** Menu du clic droit : sur une séance, ou sur un emplacement vide (placer un enseignement incomplet). */
-function ContextMenu({ menu, data, actions, onClose }) {
+/**
+ * Menu du clic droit, avec sous-menus (›) qui s'ouvrent au survol ou au clic :
+ *  - sur une séance : verrouiller, déplacer vers une autre semaine, salle, durée, reproduire, bloquer, supprimer… ;
+ *  - sur une plage vide (ou sélectionnée en glissant) : bloquer le créneau (promotion, groupe, enseignant, salle), placer un cours ;
+ *  - sur un créneau bloqué : modifier, débloquer cette semaine, supprimer.
+ */
+function ContextMenu({ menu, data, filter, teachers, actions, onClose }) {
   const s = menu.session ? { ...menu.session, ...span(menu.session.slot) } : null;
-  const [sub, setSub] = useState(null);
-  const style = { left: Math.min(menu.x, window.innerWidth - 260), top: Math.min(menu.y, window.innerHeight - 320) };
-  const Item = ({ children, onClick, danger, disabled }) => (
-    <button type="button" disabled={disabled} onClick={(e) => { e.stopPropagation(); onClick(); if (!disabled) onClose(); }}
-      className={`block w-full rounded-md px-3 py-1.5 text-left text-[13px] hover:bg-blue-600 hover:text-white disabled:opacity-40 ${danger ? 'text-red-700' : 'text-slate-800'}`}>{children}</button>
-  );
-  const Sep = () => <div className="my-1 border-t border-slate-200" />;
+  const dayLabel = (k) => data.days.find((d) => d.key === k)?.label;
+  const range = s ? { day: s.day, start: s.start, end: s.end } : { day: menu.day, start: menu.start, end: menu.end };
+  const blockItems = () => {
+    const filtered = filter.startsWith('t:') ? teachers.find(([id]) => `t:${id}` === filter) : null;
+    return [
+      { header: `Bloquer ${dayLabel(range.day)} ${hhmm(range.start)}–${hhmm(range.end)} pour :` },
+      ...(data.room ? [{ label: `La salle ${data.room.name}`, onClick: () => actions.block(range, 'room', data.room.name, `salle ${data.room.name}`) }] : []),
+      ...(filtered ? [{ label: filtered[1], onClick: () => actions.block(range, 'teacher', String(filtered[0]), filtered[1]) }] : []),
+      { label: `Toute la promotion (${data.level} · ${data.semester})`, onClick: () => actions.block(range, 'level', data.semester, `${data.level} (toute la promotion)`) },
+      { label: 'Un groupe', sub: data.groups.map((g) => ({ label: `${g.type} · ${g.name}`, onClick: () => actions.block(range, 'group', `${data.semester}|${g.name}`, `groupe ${g.name}`) })) },
+      { label: 'Un enseignant', sub: teachers.map(([id, n]) => ({ label: n, onClick: () => actions.block(range, 'teacher', String(id), n) })) },
+      { label: 'Une salle', sub: data.rooms.map((r) => ({ label: r, onClick: () => actions.block(range, 'room', r, `salle ${r}`) })) },
+    ];
+  };
+  let items;
+  if (menu.block) {
+    const b = menu.block;
+    items = [
+      { header: `⛔ ${b.label || 'Créneau bloqué'} · ${b.scopeLabel}` },
+      { header: `${dayLabel(b.day)} ${b.start.replace(':', 'h')}–${b.end.replace(':', 'h')} · ${b.weeks.length ? `semaine(s) ${b.weeks.join(', ')}` : 'toutes les semaines'}` },
+      { label: 'Modifier (libellé, horaire, semaines)…', onClick: () => actions.editBlock(b) },
+      { label: `Débloquer la semaine ${data.week} seulement`, onClick: () => actions.unblockWeek(b) },
+      '-',
+      { label: 'Supprimer le blocage (toutes ses semaines)', danger: true, onClick: () => actions.removeBlock(b) },
+    ];
+  } else if (s) {
+    items = [
+      { header: `${s.kind === 'eval' ? 'Évaluation · ' : ''}${s.code} ${s.type} ${s.group} · ${hhmm(s.start)}–${hhmm(s.end)}` },
+      { label: s.locked ? 'Déverrouiller' : 'Verrouiller (garder au recalcul)', onClick: () => actions.lock(s) },
+      '-',
+      { label: 'Déplacer vers la semaine', sub: data.weeks.map((w) => ({ label: `Semaine ${w.week} · ${fmtMonday(w.monday)}${w.exam ? ' · éval.' : ''}`, check: w.week === s.week, disabled: w.week === s.week, hint: String(w.count), onClick: () => actions.move(s, w.week) })) },
+      { label: 'Salle', sub: [{ label: 'Sans salle', check: !s.room, onClick: () => actions.room(s, null) }, ...data.rooms.map((r) => ({ label: r, check: r === s.room, onClick: () => actions.room(s, r) }))] },
+      { label: 'Durée', sub: [45, 60, 90, 105, 120, 150, 180, 210, 240].map((m) => ({ label: hhmm(m).replace(/^0/, '').replace('h00', ' h'), check: m === s.end - s.start, onClick: () => actions.duration(s, m) })) },
+      { label: 'Reproduire', disabled: s.kind === 'eval', sub: [
+        { label: 'Sur les semaines suivantes', onClick: () => actions.repeat(s, 'following') },
+        { label: 'Sur toutes les semaines', onClick: () => actions.repeat(s, 'all') },
+      ] },
+      '-',
+      { label: s.kind === 'eval' ? 'En faire une séance de cours' : 'En faire une séance d’évaluation', onClick: () => actions.kind(s) },
+      { label: `Afficher l’emploi du temps de ${s.teacher}`, onClick: () => actions.focus(s) },
+      { label: 'Ouvrir la fiche de vœux de l’enseignant', onClick: () => window.open(`/admin/fiche/${s.teacherId}`, '_self') },
+      { label: 'Bloquer ce créneau', sub: blockItems() },
+      '-',
+      { label: 'Supprimer la séance', danger: true, onClick: () => actions.remove(s) },
+    ];
+  } else {
+    items = [
+      { header: `${dayLabel(range.day)} ${hhmm(range.start)} – ${hhmm(range.end)}` },
+      { label: 'Bloquer ce créneau', sub: blockItems() },
+      { label: 'Placer un cours ici', disabled: !data.missing.length, hint: data.missing.length ? String(data.missing.length) : 'tout est placé',
+        sub: data.missing.map((m) => ({ label: `${m.code} ${m.type} ${m.group} · ${m.teacher}`, onClick: () => actions.place(m, range.day, range.start, menu.range && range.end - range.start > STEP ? range.end : null) })) },
+    ];
+  }
+  const flip = menu.x + 2 * 260 > window.innerWidth;
+  const style = { left: Math.max(8, Math.min(menu.x, window.innerWidth - 264)), top: Math.max(8, Math.min(menu.y, window.innerHeight - 360)) };
   return (
-    <div className="fixed z-50 w-60 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-xl backdrop-blur" style={style} onClick={(e) => e.stopPropagation()} role="menu">
-      {s ? (
-        <>
-          <div className="px-3 py-1 text-[12px] font-semibold text-slate-500">{s.kind === 'eval' ? 'Évaluation · ' : ''}{s.code} {s.type} {s.group} · {hhmm(s.start)}–{hhmm(s.end)}</div>
-          <Item onClick={() => actions.lock(s)}>{s.locked ? 'Déverrouiller' : 'Verrouiller (garder au recalcul)'}</Item>
-          <Sep />
-          {sub === 'room' ? (
-            <div className="max-h-48 overflow-y-auto">
-              <Item onClick={() => actions.room(s, null)}>Sans salle</Item>
-              {data.rooms.map((r) => <Item key={r} onClick={() => actions.room(s, r)}>{r === s.room ? '✓ ' : ''}{r}</Item>)}
-            </div>
-          ) : <button type="button" className="block w-full rounded-md px-3 py-1.5 text-left text-[13px] hover:bg-slate-100" onClick={() => setSub('room')}>Changer de salle ›</button>}
-          {sub === 'dur' ? (
-            [60, 90, 105, 120, 150, 180, 240].map((m) => <Item key={m} onClick={() => actions.duration(s, m)}>{m === s.end - s.start ? '✓ ' : ''}{hhmm(m).replace('h00', ' h')}</Item>)
-          ) : <button type="button" className="block w-full rounded-md px-3 py-1.5 text-left text-[13px] hover:bg-slate-100" onClick={() => setSub('dur')}>Durée ›</button>}
-          <Sep />
-          <Item onClick={() => actions.kind(s)}>{s.kind === 'eval' ? 'En faire une séance de cours' : 'En faire une séance d’évaluation'}</Item>
-          <Item disabled={s.kind === 'eval'} onClick={() => actions.repeat(s, 'following')}>Reproduire sur les semaines suivantes</Item>
-          <Item disabled={s.kind === 'eval'} onClick={() => actions.repeat(s, 'all')}>Reproduire sur toutes les semaines</Item>
-          <Item onClick={() => actions.focus(s)}>Afficher l’emploi du temps de {s.teacher}</Item>
-          <Item onClick={() => window.open(`/admin/fiche/${s.teacherId}`, '_self')}>Ouvrir la fiche de vœux de l’enseignant</Item>
-          <Sep />
-          <Item danger onClick={() => actions.remove(s)}>Supprimer la séance</Item>
-        </>
-      ) : (
-        <>
-          <div className="px-3 py-1 text-[12px] font-semibold text-slate-500">{data.days.find((d) => d.key === menu.day)?.label} {hhmm(menu.start)} — placer ici :</div>
-          {data.missing.length === 0 && <div className="px-3 py-1.5 text-[13px] text-slate-500">Tout est placé pour ce niveau.</div>}
-          <div className="max-h-64 overflow-y-auto">
-            {data.missing.map((m) => <Item key={m.assignmentId} onClick={() => actions.place(m, menu.day, menu.start)}>{m.code} {m.type} {m.group} · {m.teacher}</Item>)}
+    <div className="fixed z-50" style={style} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+      <MenuList items={items} onClose={onClose} flip={flip} />
+    </div>
+  );
+}
+
+function MenuList({ items, onClose, flip, scroll }) {
+  const [open, setOpen] = useState(null);
+  return (
+    <div role="menu" className={`w-64 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-xl backdrop-blur ${scroll ? 'max-h-80 overflow-y-auto' : ''}`}>
+      {items.map((it, i) => {
+        if (it === '-') return <div key={i} className="my-1 border-t border-slate-200" />;
+        if (it.header) return <div key={i} className="px-3 py-1 text-[12px] font-semibold text-slate-500">{it.header}</div>;
+        const hasSub = Array.isArray(it.sub);
+        return (
+          <div key={i} className="relative" onMouseEnter={() => setOpen(hasSub && !it.disabled ? i : null)}>
+            <button type="button" role="menuitem" disabled={it.disabled} aria-haspopup={hasSub || undefined} aria-expanded={hasSub ? open === i : undefined}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (hasSub) { setOpen(open === i ? null : i); return; }
+                it.onClick();
+                onClose();
+              }}
+              className={`flex w-full items-center gap-2 rounded-md px-3 py-1.5 text-left text-[13px] disabled:opacity-40 ${open === i ? 'bg-slate-100' : ''} ${it.danger ? 'text-red-700 hover:bg-red-600 hover:text-white' : 'text-slate-800 hover:bg-blue-600 hover:text-white'}`}>
+              <span className="w-3 shrink-0">{it.check ? '✓' : ''}</span>
+              <span className="grow truncate">{it.label}</span>
+              {it.hint && <span className="text-[11px] opacity-60">{it.hint}</span>}
+              {hasSub && <span aria-hidden="true">›</span>}
+            </button>
+            {hasSub && open === i && (
+              <div className={`absolute top-0 z-10 ${flip ? 'right-full pr-1' : 'left-full pl-1'}`}>
+                {it.sub.length ? <MenuList items={it.sub} onClose={onClose} flip={flip} scroll={it.sub.length > 10} />
+                  : <div className="w-56 rounded-lg border border-slate-200 bg-white p-3 text-[13px] text-slate-500 shadow-xl">Aucun choix.</div>}
+              </div>
+            )}
           </div>
-        </>
-      )}
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Frise des semaines, en bas de la grille : cliquer pour changer de semaine, faire défiler en glissant,
+ * et y déposer une séance (glisser une séance de la grille sur une semaine) pour la déplacer à la même heure.
+ */
+function WeekStrip({ weeks, current, onGo }) {
+  const ref = useRef(null);
+  const drag = useRef(null);
+  const max = Math.max(1, ...weeks.map((w) => w.count));
+  useEffect(() => {
+    const el = ref.current?.querySelector(`[data-week="${current}"]`);
+    el?.scrollIntoView({ block: 'nearest', inline: 'center', behavior: 'smooth' });
+  }, [current]);
+  return (
+    <div className="space-y-1 print:hidden">
+      <div className="flex items-center justify-between text-[12px] text-slate-500">
+        <span className="font-semibold text-slate-600">Semaines</span>
+        <span>Cliquez pour changer de semaine · glissez une séance sur une semaine pour l’y déplacer (même jour, même heure)</span>
+      </div>
+      <div ref={ref} className="flex cursor-grab gap-1 overflow-x-auto pb-1 [scrollbar-width:thin]"
+        onWheel={(e) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) ref.current.scrollLeft += e.deltaY; }}
+        onPointerDown={(e) => { if (e.button === 0) drag.current = { x: e.clientX, left: ref.current.scrollLeft, moved: false }; }}
+        onPointerMove={(e) => {
+          const d = drag.current;
+          if (!d) return;
+          if (Math.abs(e.clientX - d.x) > 5) d.moved = true;
+          if (d.moved) ref.current.scrollLeft = d.left - (e.clientX - d.x);
+        }}
+        onPointerUp={() => { setTimeout(() => { drag.current = null; }, 0); }}
+        onPointerLeave={() => { drag.current = null; }}>
+        {weeks.map((w) => {
+          const on = w.week === current;
+          return (
+            <button key={w.week} type="button" data-week={w.week}
+              onClick={() => { if (!drag.current?.moved) onGo(w.week); }}
+              aria-current={on ? 'true' : undefined}
+              title={`Semaine ${w.week} · lundi ${fmtMonday(w.monday)}${w.exam ? ' · évaluations' : ''} · ${w.count} séance(s)`}
+              className={`week-tile flex w-[68px] shrink-0 flex-col items-stretch rounded-lg px-1.5 pt-1 pb-1.5 text-left transition ${on ? 'bg-blue-600 text-white shadow' : w.exam ? 'bg-violet-50 text-violet-900 hover:bg-violet-100' : 'bg-slate-50 text-slate-700 hover:bg-slate-100'}`}>
+              <span className="text-[12px] font-semibold leading-tight">S{w.week}</span>
+              <span className={`text-[10.5px] leading-tight ${on ? 'text-white/80' : 'text-slate-500'}`}>{fmtMonday(w.monday)}</span>
+              <span className={`mt-1 h-1.5 rounded-full ${on ? 'bg-white/30' : 'bg-slate-200'}`}>
+                <span className={`block h-1.5 rounded-full ${on ? 'bg-white' : w.exam ? 'bg-violet-500' : 'bg-blue-500'}`} style={{ width: `${(w.count / max) * 100}%` }} />
+              </span>
+              <span className={`mt-0.5 text-[10.5px] tabular-nums ${on ? 'text-white/90' : 'text-slate-500'}`}>{w.count} séance{w.count > 1 ? 's' : ''}</span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+const BLOCK_LABELS = ['Réunion', 'Sport', 'Langues', 'Journée banalisée', 'Projet tutoré', 'Conseil'];
+
+/** Fenêtre « Bloquer ce créneau » : libellé, horaire, semaines concernées. */
+function BlockDialog({ init, data, onClose, onSaved }) {
+  const edit = init.edit || null;
+  const [label, setLabel] = useState(edit?.label || '');
+  const [day, setDay] = useState(init.day);
+  const [start, setStart] = useState(hhmm(init.start).replace('h', ':'));
+  const [end, setEnd] = useState(hhmm(init.end).replace('h', ':'));
+  const allWeeks = data.weeks.map((w) => w.week);
+  const startMode = edit ? (edit.weeks.length ? 'pick' : 'all') : 'this';
+  const [mode, setMode] = useState(startMode);
+  const [picked, setPicked] = useState(edit?.weeks.length ? edit.weeks : [data.week]);
+  const [action, run, clear] = useAction();
+  const weeks = mode === 'all' ? [] : mode === 'this' ? [data.week] : mode === 'from' ? allWeeks.filter((w) => allWeeks.indexOf(w) >= allWeeks.indexOf(data.week)) : picked;
+  const save = () => run(async () => {
+    const body = { scope: init.scope, ref: init.ref, weeks, day, slot: `${start}-${end}`, label: label.trim() };
+    if (edit) await api('PUT', `/api/admin/planning/blocks/${edit.id}`, body);
+    else return api('POST', '/api/admin/planning/blocks', body);
+    return {};
+  }).then((r) => r && onSaved(`Créneau bloqué pour ${init.refLabel}${r.overlapping ? ` : ${r.overlapping} séance(s) déjà placée(s) dessus, en rouge (à déplacer ou recalculer)` : ''}.`));
+  const quarter = Array.from({ length: (21 - 7) * 4 + 1 }, (_, i) => 7 * 60 + i * 15).map((m) => hhmm(m).replace('h', ':'));
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label="Bloquer un créneau" className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div>
+          <h2 className="text-[17px] font-semibold">{edit ? 'Modifier le créneau bloqué' : 'Bloquer un créneau'}</h2>
+          <p className="text-[13px] text-slate-500">Pour {init.refLabel}. Aucun cours n’y sera placé (génération et déplacements).</p>
+        </div>
+        <label className="block space-y-1 text-[13px] font-medium text-slate-700">
+          <span>Motif (facultatif)</span>
+          <input autoFocus className="w-full rounded-lg bg-slate-100 px-3 py-2 text-[14px]" maxLength={60} value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Réunion, sport, langues…"
+            onKeyDown={(e) => { if (e.key === 'Enter') save(); }} />
+        </label>
+        <div className="flex flex-wrap gap-1.5">{BLOCK_LABELS.map((l) => <Chip key={l} onClick={() => setLabel(l)}>{l}</Chip>)}</div>
+        <div className="flex flex-wrap items-end gap-2 text-[13px]">
+          <label className="space-y-1"><span className="block font-medium text-slate-700">Jour</span>
+            <Select value={day} onChange={setDay} options={data.days.map((d) => ({ value: d.key, label: d.label }))} /></label>
+          <label className="space-y-1"><span className="block font-medium text-slate-700">De</span>
+            <Select value={start} onChange={setStart} options={quarter.map((q) => ({ value: q, label: q.replace(':', 'h') }))} /></label>
+          <label className="space-y-1"><span className="block font-medium text-slate-700">À</span>
+            <Select value={end} onChange={setEnd} options={quarter.filter((q) => q > start).map((q) => ({ value: q, label: q.replace(':', 'h') }))} /></label>
+        </div>
+        <div className="space-y-2">
+          <span className="block text-[13px] font-medium text-slate-700">Semaines</span>
+          <Segmented name="Semaines" value={mode} onChange={setMode}
+            options={[{ value: 'this', label: `Semaine ${data.week}` }, { value: 'from', label: 'Celle-ci et les suivantes' }, { value: 'all', label: 'Toutes' }, { value: 'pick', label: 'Choisir' }]} />
+          {mode === 'pick' && (
+            <div className="flex flex-wrap gap-1">
+              {data.weeks.map((w) => {
+                const on = picked.includes(w.week);
+                return (
+                  <button key={w.week} type="button" onClick={() => setPicked(on ? picked.filter((x) => x !== w.week) : [...picked, w.week])}
+                    className={`rounded-md px-2 py-1 text-[12px] font-semibold ${on ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>S{w.week}</button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        <Feedback state={action} onClose={clear} />
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>Annuler</Button>
+          <Button disabled={action.busy || (mode === 'pick' && !picked.length) || end <= start} onClick={save}>{edit ? 'Enregistrer' : 'Bloquer'}</Button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -563,65 +860,5 @@ function SessionPanel({ s, rooms, onClose, onUpdate }) {
       <Button size="sm" variant="secondary" onClick={() => onUpdate({ locked: !s.locked })}>{s.locked ? 'Déverrouiller' : 'Verrouiller'}</Button>
       <Button size="sm" variant="ghost" onClick={onClose}>Fermer</Button>
     </div>
-  );
-}
-
-/** Colonnes de l'export Hyperplanning (ordre, séparateur, une ligne par cours ou par séance). */
-function ExportSettings({ level }) {
-  const [data, setData] = useState(null);
-  const [action, run, clear] = useAction();
-  const [dirty, setDirty] = useState(false);
-  useEffect(() => { api('GET', '/api/admin/planning/export-config').then(setData).catch(() => {}); }, []);
-  if (!data) return null;
-  const cfg = data.config;
-  const set = (patch) => { setDirty(true); setData((d) => ({ ...d, config: { ...d.config, ...patch } })); };
-  const sepKey = { ';': 'semicolon', ',': 'comma', '\t': 'tab' };
-  const url = (lvl) => `/api/admin/planning/hyperplanning.csv?level=${lvl}&columns=${cfg.columns.join(',')}&sep=${sepKey[cfg.separator]}&perSession=${cfg.perSession ? 1 : 0}`;
-  const label = Object.fromEntries(data.columns.map((c) => [c.key, c.label]));
-  const move = (i, dir) => {
-    const cols = [...cfg.columns];
-    [cols[i], cols[i + dir]] = [cols[i + dir], cols[i]];
-    set({ columns: cols });
-  };
-  return (
-    <Card id="export" className="scroll-mt-20 space-y-3 p-4">
-      <div>
-        <h3 className="font-semibold">Export Hyperplanning</h3>
-        <p className="text-sm text-slate-600">
-          Fichier CSV à importer dans Hyperplanning (Fichier › Imports/Exports › Importer un fichier texte). Choisissez les colonnes et leur ordre
-          pour qu&apos;elles correspondent à votre modèle d&apos;import ; par défaut, une ligne par cours régulier avec la liste de ses semaines.
-        </p>
-      </div>
-      <ol className="space-y-1">
-        {cfg.columns.map((k, i) => (
-          <li key={k} className="flex items-center gap-2 rounded-lg bg-slate-50 px-2 py-1 text-sm">
-            <span className="w-5 text-right text-slate-400">{i + 1}</span>
-            <span className="grow">{label[k]}</span>
-            <Button size="sm" variant="ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Monter">↑</Button>
-            <Button size="sm" variant="ghost" disabled={i === cfg.columns.length - 1} onClick={() => move(i, 1)} aria-label="Descendre">↓</Button>
-            <Button size="sm" variant="ghost" onClick={() => set({ columns: cfg.columns.filter((x) => x !== k) })} aria-label="Retirer">✕</Button>
-          </li>
-        ))}
-      </ol>
-      <div className="flex flex-wrap gap-1.5">
-        {data.columns.filter((c) => !cfg.columns.includes(c.key)).map((c) => (
-          <Chip key={c.key} onClick={() => set({ columns: [...cfg.columns, c.key] })}>+ {c.label}</Chip>
-        ))}
-      </div>
-      <div className="flex flex-wrap items-center gap-3">
-        <Segmented name="Séparateur" value={cfg.separator} onChange={(v) => set({ separator: v })}
-          options={[{ value: ';', label: 'Point-virgule' }, { value: ',', label: 'Virgule' }, { value: '\t', label: 'Tabulation' }]} />
-        <Segmented name="Lignes" value={cfg.perSession} onChange={(v) => set({ perSession: v })}
-          options={[{ value: false, label: 'Une ligne par cours' }, { value: true, label: 'Une ligne par séance' }]} />
-      </div>
-      <Feedback state={action} onClose={clear} />
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" disabled={action.busy || !cfg.columns.length}
-          onClick={() => run(() => api('PUT', '/api/admin/planning/export-config', cfg), 'Format d’export enregistré.').then((r) => r && setDirty(false))}>Enregistrer le format</Button>
-        {dirty && <span className="self-center text-xs text-amber-800">Format modifié, pas encore enregistré (le téléchargement l&apos;utilise déjà)</span>}
-        <a href={url(level)} className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Télécharger ({level})</a>
-        <a href={url('all')} className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Télécharger (tous niveaux)</a>
-      </div>
-    </Card>
   );
 }

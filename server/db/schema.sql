@@ -213,3 +213,19 @@ CREATE TABLE IF NOT EXISTS user_sessions (
   session_hash  TEXT PRIMARY KEY,
   user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
 );
+
+-- Créneaux bloqués dans l'emploi du temps (réunion, sport, journée banalisée…) : aucun cours n'y est placé.
+-- scope : level (ref = semestre, ex. S1), group (ref = « S1|TD1 »), teacher (ref = id), room (ref = nom).
+-- weeks : JSON [37, 38] ; [] = toutes les semaines.
+CREATE TABLE IF NOT EXISTS blocks (
+  id           INTEGER PRIMARY KEY,
+  campaign_id  INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  scope        TEXT NOT NULL CHECK (scope IN ('level','group','teacher','room')),
+  ref          TEXT NOT NULL,
+  weeks        TEXT NOT NULL DEFAULT '[]',
+  day          TEXT NOT NULL,
+  start_time   TEXT NOT NULL,
+  end_time     TEXT NOT NULL,
+  label        TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS blocks_campaign ON blocks (campaign_id);

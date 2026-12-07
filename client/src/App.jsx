@@ -11,6 +11,7 @@ import AdminMessages from './pages/admin/AdminMessages.jsx';
 import AdminCalendar from './pages/admin/AdminCalendar.jsx';
 import AdminGroups from './pages/admin/AdminGroups.jsx';
 import AdminPlanning from './pages/admin/AdminPlanning.jsx';
+import AdminHyperplanning from './pages/admin/AdminHyperplanning.jsx';
 import AdminInvitation from './pages/admin/AdminInvitation.jsx';
 import AdminRooms from './pages/admin/AdminRooms.jsx';
 import AdminSettings from './pages/admin/AdminSettings.jsx';
@@ -34,6 +35,7 @@ export default function App() {
         <Route path="groupes" element={<AdminGroups />} />
         <Route path="salles" element={<AdminRooms />} />
         <Route path="emploi-du-temps" element={<AdminPlanning />} />
+        <Route path="hyperplanning" element={<AdminHyperplanning />} />
         <Route path="reglages" element={<AdminSettings />} />
       </Route>
       <Route path="*" element={<NotFound />} />

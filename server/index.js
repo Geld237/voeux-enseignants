@@ -12,7 +12,8 @@ import { demoMode, isDesktop, appUrl, passwordSource } from './lib/settings.js';
 import { startAutoBackup, backupNow, backupDir } from './lib/backup.js';
 import { bump, dataVersion } from './lib/changes.js';
 export { backupNow, backupDir };
-import { purgeExpiredSessions } from './lib/sessions.js';
+import { purgeExpiredSessions, getSession, SESSION_COOKIE } from './lib/sessions.js';
+import * as U from './lib/users.js';
 import authRoutes from './routes/auth.js';
 import teacherRoutes from './routes/teacher.js';
 import adminRoutes from './routes/admin/index.js';
@@ -60,9 +61,18 @@ export function createApp() {
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
   // Formulaire en ligne : toute modification réussie (lien créé, fiche corrigée…) y est publiée peu après.
+  // Travail à plusieurs : chaque écriture augmente le numéro de version (avec le nom du compte qui l'a faite).
   app.use('/api', (req, res, next) => {
-    if (req.method !== 'GET') bump();
-    res.setHeader('X-Data-Version', String(dataVersion()));
+    try {
+      if (req.method !== 'GET' && !req.path.startsWith('/auth/') && !req.path.startsWith('/__test')) {
+        const sid = req.cookies?.[SESSION_COOKIE];
+        const s = sid ? getSession(sid) : null;
+        const u = s?.role === 'admin' ? U.userOfSession(sid) : null;
+        const by = s?.role === 'admin' ? (u?.name || u?.email?.split('@')[0] || 'Équipe programme') : s?.role === 'teacher' ? 'un enseignant' : '';
+        bump(by, req.path.split('/').slice(0, 3).join('/'));
+      }
+      res.setHeader('X-Data-Version', String(dataVersion()));
+    } catch { /* jamais bloquant */ }
     next();
   });
 

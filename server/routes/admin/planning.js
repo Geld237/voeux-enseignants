@@ -55,7 +55,64 @@ router.get('/planning', (req, res) => {
     sessions, total: all.length, hoursPlaced: courseHours(all), outside, missing: P.coverage(ctx, level.level),
     evals: all.filter((p) => p.kind === 'eval').length,
     assignments: ctx.assignments.filter((a) => levelIds.has(a.id)).length,
+    // créneaux bloqués actifs cette semaine (l'écran n'affiche que ceux de la vue : niveau, groupe, enseignant, salle)
+    blocks: ctx.blocks.filter((b) => !b.weeks.length || b.weeks.includes(week))
+      .map(({ atoms, ...b }) => ({ ...b, scopeLabel: P.blockScopeLabel(ctx, b) })),
+    groups: ctx.groups.filter((g) => g.semester === level.key).map((g) => ({ name: g.name, type: g.type })),
   });
+});
+
+/* ---------- créneaux bloqués ---------- */
+
+const blockSchema = z.object({
+  scope: z.enum(['level', 'group', 'teacher', 'room']),
+  ref: z.string().trim().min(1).max(80),
+  weeks: z.array(z.number().int().min(1).max(53)).max(60),
+  day: z.string().max(4),
+  slot: z.string().regex(/^\d{2}:\d{2}-\d{2}:\d{2}$/, 'Horaire invalide.'),
+  label: z.string().trim().max(60).default(''),
+});
+function blockProblem(ctx, b) {
+  if (!ctx.cfg.days.some((d) => d.key === b.day)) return 'Jour inconnu.';
+  const s = P.toMinutes(b.slot.slice(0, 5));
+  const e = P.toMinutes(b.slot.slice(6, 11));
+  if (s % P.STEP || e % P.STEP || e <= s) return 'Le créneau doit commencer et finir au quart d’heure.';
+  if (b.scope === 'level' && !ctx.levels.some((l) => l.key === b.ref)) return 'Niveau inconnu.';
+  if (b.scope === 'group' && !/^S\d\|.+/.test(b.ref)) return 'Groupe inconnu.';
+  if (b.scope === 'teacher' && !ctx.teachers.has(Number(b.ref))) return 'Enseignant inconnu.';
+  if (b.scope === 'room' && !ctx.rooms.some((r) => r.name === b.ref)) return 'Salle inconnue.';
+  return null;
+}
+router.post('/planning/blocks', (req, res) => {
+  const c = campaignOf();
+  const b = parse(blockSchema, req.body, res);
+  if (!b) return;
+  const ctx = P.loadContext(c.id);
+  const bad = blockProblem(ctx, b);
+  if (bad) return res.status(422).json({ error: 'invalid', message: bad });
+  const r = db.prepare('INSERT INTO blocks (campaign_id, scope, ref, weeks, day, start_time, end_time, label) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(c.id, b.scope, b.ref, JSON.stringify([...new Set(b.weeks)].sort((x, y) => x - y)), b.day, b.slot.slice(0, 5), b.slot.slice(6, 11), b.label);
+  // séances déjà placées sur ce créneau : signalées (elles apparaîtront en conflit)
+  const id = Number(r.lastInsertRowid);
+  res.status(201).json({ id, overlapping: P.blockOverlaps(P.loadContext(c.id), id) });
+});
+router.put('/planning/blocks/:id', (req, res) => {
+  const c = campaignOf();
+  const cur = db.prepare('SELECT * FROM blocks WHERE id = ? AND campaign_id = ?').get(Number(req.params.id), c.id);
+  if (!cur) return res.status(404).json({ error: 'not_found' });
+  const merged = { scope: cur.scope, ref: cur.ref, weeks: safeJson(cur.weeks, [], 'créneau bloqué'), day: cur.day, slot: `${cur.start_time}-${cur.end_time}`, label: cur.label, ...req.body };
+  const b = parse(blockSchema, merged, res);
+  if (!b) return;
+  const bad = blockProblem(P.loadContext(c.id), b);
+  if (bad) return res.status(422).json({ error: 'invalid', message: bad });
+  db.prepare('UPDATE blocks SET scope = ?, ref = ?, weeks = ?, day = ?, start_time = ?, end_time = ?, label = ? WHERE id = ?')
+    .run(b.scope, b.ref, JSON.stringify([...new Set(b.weeks)].sort((x, y) => x - y)), b.day, b.slot.slice(0, 5), b.slot.slice(6, 11), b.label, cur.id);
+  res.json({ ok: true });
+});
+router.delete('/planning/blocks/:id', (req, res) => {
+  const r = db.prepare('DELETE FROM blocks WHERE id = ? AND campaign_id = ?').run(Number(req.params.id), campaignOf().id);
+  if (!r.changes) return res.status(404).json({ error: 'not_found' });
+  res.json({ ok: true });
 });
 
 router.post('/planning/generate', (req, res) => {
@@ -278,9 +335,10 @@ router.get('/planning/hyperplanning.csv', (req, res) => {
   // Format affiché à l'écran (non encore enregistré) : ?columns=a,b&sep=;&perSession=1
   if (req.query.columns) {
     const cols = [...new Set(String(req.query.columns).split(',').filter((k) => P.HP_COLUMNS[k]))];
-    const sep = { semicolon: ';', comma: ',', tab: '\t' }[req.query.sep] || cfg.separator;
-    if (cols.length) cfg = { columns: cols, separator: sep, perSession: req.query.perSession === '1' };
+    if (cols.length) cfg = { ...cfg, columns: cols, perSession: req.query.perSession === '1' };
   }
+  const askedSep = { semicolon: ';', comma: ',', tab: '\t' }[req.query.sep];
+  if (askedSep) cfg = { ...cfg, separator: askedSep };
   const level = String(req.query.level || 'all');
   if (level !== 'all' && !P.loadContext(c.id).levels.some((l) => l.level === level)) return res.status(422).json({ error: 'invalid', message: 'Niveau inconnu.' });
   const rows = P.exportRows(c.id, level, { perSession: cfg.perSession });
@@ -292,9 +350,12 @@ router.get('/planning/hyperplanning.csv', (req, res) => {
     return s.includes(sep) || /["\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const lines = [cols.map((x) => x.header), ...rows.map((r) => cols.map((x) => x.get(r)))];
-  res.set('Content-Type', 'text/csv; charset=utf-8');
-  res.set('Content-Disposition', `attachment; filename="hyperplanning-${level}.csv"`);
-  res.send('﻿' + lines.map((l) => l.map(cell).join(sep)).join('\r\n'));
+  const body = lines.map((l) => l.map(cell).join(sep)).join('\r\n');
+  // ?ext=txt : fichier texte (Hyperplanning › Importer un fichier texte) ; ?inline=1 : pour copier-coller
+  const txt = req.query.ext === 'txt';
+  res.set('Content-Type', `${txt || req.query.inline ? 'text/plain' : 'text/csv'}; charset=utf-8`);
+  if (!req.query.inline) res.set('Content-Disposition', `attachment; filename="hyperplanning-${level}.${txt ? 'txt' : 'csv'}"`);
+  res.send(req.query.inline ? body : '﻿' + body);
 });
 
 /* ---------- emploi du temps de toutes les semaines : impression et Excel ---------- */

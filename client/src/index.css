@@ -129,6 +129,14 @@
   background: rgb(15 23 42 / 0.85); color: white; border-radius: 4px; padding: 1px 5px; font-size: 11px; font-weight: 600;
 }
 
+/* Frise des semaines : semaine visée quand on y dépose une séance */
+.week-tile.drop-target { outline: 3px solid #2563eb; outline-offset: 1px; background: #dbeafe; color: #0b3d7a; transform: scale(1.06); }
+#drag-badge {
+  position: fixed; z-index: 60; pointer-events: none; white-space: nowrap;
+  background: #2563eb; color: white; border-radius: 8px; padding: 4px 10px; font-size: 12px; font-weight: 600;
+  box-shadow: 0 8px 20px rgb(0 0 0 / 0.2);
+}
+
 /* Impression : seule la grille de l'emploi du temps */
 @media print {
   @page { size: A4 landscape; margin: 10mm; }
