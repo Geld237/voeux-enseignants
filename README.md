@@ -176,16 +176,8 @@ Réglages › **Sauvegarde (Google Drive)** : choisissez un dossier synchronisé
 
 ## Travailler à deux
 
-Depuis la version 1.9, le logiciel installé ouvre l'espace en ligne : chacun se connecte avec son propre compte
-(adresse e-mail et mot de passe), dans le logiciel ou dans le navigateur, et tout le monde voit les mêmes données.
-
-### Ancienne méthode (versions 1.2–1.3)
-
-Réglages › **Accès partagé de l'équipe programme** : copiez le lien (`http://<adresse-du-poste>:4310/admin`) et envoyez-le
-à votre collègue. Il l'ouvre dans son navigateur (même réseau ou VPN) et se connecte avec le mot de passe de l'équipe :
-vous travaillez tous les deux sur la même base. Les écrans se rechargent d'eux-mêmes quand l'autre modifie quelque chose,
-et une modification faite depuis une vue périmée est refusée au lieu d'écraser celle du collègue. Le poste hôte reste allumé,
-logiciel ouvert (Windows peut demander d'autoriser le logiciel dans le pare-feu la première fois).
+Depuis la version 2.0, chaque ordinateur a sa propre base et l'équipe se passe la main par fichier :
+Réglages › **Passer la main** (voir « Installer le logiciel » plus haut).
 
 ## Des fiches au planning
 
@@ -197,20 +189,11 @@ logiciel ouvert (Windows peut demander d'autoriser le logiciel dans le pare-feu 
    semaines choisies et rythme (une semaine sur deux strict). Le regroupement sur une demi-journée est une préférence.
    Évaluations, co-interventions, besoins de salle particuliers et ordre entre ressources sont signalés pour arbitrage.
 
-## Espace en ligne (version 1.3) — recommandé
+## Espace en ligne (versions 1.3 à 1.18) — fermé
 
-Tout le logiciel tourne aussi en ligne, gratuitement, sur Cloudflare : **https://voeux-enseignants.voeux-gea-6d9ead.workers.dev/admin**.
-Une seule base de données pour toute l'équipe ; chacun se connecte avec **son adresse e-mail et son mot de passe**, mêmes droits pour tous.
-Les enseignants remplissent leur fiche sur la même adresse. Plus besoin d'ordinateur allumé ni de réseau commun.
-
-- Premier compte : code d'installation à lire dans Cloudflare › Compute › Workers › voeux-enseignants › Settings › Variables (`SETUP_CODE`).
-- Mot de passe oublié : « Mot de passe oublié ? » sur la page de connexion, avec ce même code (code de secours).
-- Données hébergées dans l'Union européenne (juridiction « eu » de Cloudflare). Réglages › Revenir en arrière : état des données à n'importe quel moment des 30 derniers jours.
-- Collègues : Réglages › Comptes de l'équipe programme › Inviter → envoyer le lien (valable 7 jours).
-- Reprendre les données du logiciel installé : dans le logiciel, Réglages › Transférer les données › Exporter ; dans l'espace en ligne, même endroit › Importer.
-- Aucun e-mail ne part de l'application : l'onglet Messages prépare les e-mails à copier dans votre messagerie.
-- Technique : application Express exécutée dans un Durable Object (SQLite) ; dossier `online/`, mise en ligne par GitHub Actions (`.github/workflows/online.yml`).
-
+L'espace en ligne hébergé chez Cloudflare a été **arrêté et ses données supprimées le 8 décembre 2026** (base, service et
+accès), pour que les données personnelles restent sur les ordinateurs de l'équipe (RGPD). Le code correspondant (`online/`)
+et sa mise en ligne automatique ont été retirés du dépôt.
 
 ## Se repérer dans le code
 
@@ -455,5 +438,5 @@ avant chaque mise en ligne.
   du fichier plus ancien que le dernier reçu, et copie de sécurité avant chaque réception. Indicateur en haut de l'écran.
 - Sans lien personnel : messages avec la fiche Excel pré-remplie en pièce jointe ; boutons « Copier le lien » masqués.
 - Sauvegardes locales par défaut (dossier « sauvegardes »), à l'ouverture, toutes les 2 heures, à la fermeture.
-- L'espace en ligne Cloudflare reste en service jusqu'à ce que les données aient été récupérées et vérifiées sur les
-  ordinateurs de l'équipe ; il sera ensuite arrêté et ses données supprimées.
+- L'espace en ligne Cloudflare a été arrêté et ses données supprimées le 8 décembre 2026, après récupération et
+  vérification des données sur les ordinateurs de l'équipe.
