@@ -293,8 +293,10 @@ export function proposals(c) {
     const slots = avail.get(w.teacherId) ?? 0;
     const h = assigned.get(w.teacherId) ?? 0;
     const p = prio.get(w.teacherId);
+    // élevée (1) passe avant moyenne (vide), qui passe avant faible (5) ; puis disponibilités et heures déjà affectées
     const score = -10 * (p ?? 3) + slots / 8 - h / 60;
-    return { score, why: `${p ? `priorité ${p}` : 'priorité normale'} · ${slots} créneau(x) disponible(s) · ${Math.round(h)} h déjà affectées` };
+    const label = p === 1 ? 'priorité élevée' : p === 5 ? 'priorité faible' : 'priorité moyenne';
+    return { score, why: `${label} · ${slots} créneau(x) disponible(s) · ${Math.round(h)} h déjà affectées` };
   };
   const items = [];
   for (const course of rows) {

@@ -15,6 +15,11 @@ const STATE = {
   not_started: ['Pas commencée', 'slate'],
 };
 
+/** Priorité fixée par l'équipe : élevée, moyenne (par défaut) ou faible. */
+const PRIORITY_LABEL = { high: 'élevée', medium: 'moyenne', low: 'faible' };
+const PRIORITY_TONE = { high: 'bg-emerald-50 text-emerald-900', medium: 'bg-white text-slate-800', low: 'bg-amber-50 text-amber-900' };
+const priorityKey = (p) => (p === 1 ? 'high' : p === 5 ? 'low' : 'medium');
+
 export default function AdminTeachers() {
   const phone = useIsPhone();
   const [data, setData, { error }] = useLoad('/api/admin/teachers');
@@ -38,13 +43,17 @@ export default function AdminTeachers() {
     (t) => (filter === 'all' || t.state === filter) && (!q || `${t.lastName} ${t.firstName} ${t.email}`.toLowerCase().includes(q))
   );
   const update = (r) => r?.teachers && setData((d) => ({ ...d, teachers: r.teachers }));
-  const setPriority = (t, v) => run(() => api('PUT', `/api/admin/teachers/${t.id}/priority`, { priority: v === '' ? null : Number(v) }).then((r) => { update(r); return null; }));
+  const setPriority = (t, v) => run(() => api('PUT', `/api/admin/teachers/${t.id}/priority`, { priority: v }).then((r) => { update(r); return null; }),
+    `Priorité de ${t.firstName} ${t.lastName} : ${PRIORITY_LABEL[v]}.`);
   const prioritySelect = (t) => (
-    <select aria-label={`Priorité de ${t.firstName} ${t.lastName}`} title="Priorité fixée par l'équipe (1 = servi en premier dans les propositions)"
-      className="h-8 rounded-lg border border-black/10 bg-white px-1.5 text-[13px]" value={t.priority ?? ''} disabled={action.busy}
+    <select aria-label={`Priorité de ${t.firstName} ${t.lastName}`}
+      title="Priorité fixée par l'équipe : quand plusieurs enseignants demandent le même groupe, la priorité élevée est proposée en premier"
+      className={`h-8 rounded-lg border border-black/10 px-1.5 text-[13px] font-medium ${PRIORITY_TONE[priorityKey(t.priority)]}`}
+      value={priorityKey(t.priority)} disabled={action.busy}
       onChange={(e) => setPriority(t, e.target.value)}>
-      <option value="">—</option>
-      {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}
+      <option value="high">Élevée</option>
+      <option value="medium">Moyenne</option>
+      <option value="low">Faible</option>
     </select>
   );
 

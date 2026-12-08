@@ -120,6 +120,22 @@ test('propositions depuis les fiches reçues : groupes demandés, indifférents,
   assert.ok(!mine.some((x) => x.teacherId === d), 'brouillon pris en compte');
   assert.ok(r.body.drafts >= 1);
 
+  // priorité fixée par l'équipe : élevée / moyenne / faible, elle décide qui est proposé pour TD1
+  const td1For = async () => (await api('GET', '/api/admin/repartition/proposals')).body.items.find((x) => x.courseId === course && x.type === 'TD' && x.group === 'TD1');
+  let pr = await api('PUT', `/api/admin/teachers/${b}/priority`, { priority: 'high' });
+  assert.equal(pr.status, 200);
+  assert.equal(pr.body.teachers.find((t) => t.id === b).priority, 1);
+  assert.equal((await td1For()).teacherId, b, 'priorité élevée proposée en premier');
+  assert.match((await td1For()).alternatives.find((x) => x.teacherId === b).why, /priorité élevée/);
+  await api('PUT', `/api/admin/teachers/${b}/priority`, { priority: 'low' });
+  assert.equal((await td1For()).teacherId, a, 'priorité faible passe après la moyenne');
+  await api('PUT', `/api/admin/teachers/${a}/priority`, { priority: 'high' });
+  await api('PUT', `/api/admin/teachers/${b}/priority`, { priority: 'medium' });
+  assert.equal((await td1For()).teacherId, a);
+  const back = await api('PUT', `/api/admin/teachers/${a}/priority`, { priority: 'medium' });
+  assert.equal(back.body.teachers.find((t) => t.id === a).priority, null, 'moyenne = valeur par défaut');
+  assert.equal((await api('PUT', `/api/admin/teachers/${a}/priority`, { priority: 3 })).status, 422);
+
   // validation : n'écrase pas une affectation existante
   await api('PUT', '/api/admin/assignments', { courseId: course, type: 'CM', teacherId: d, hours: 10 });
   const ap = await api('POST', '/api/admin/repartition/apply', { items: [{ courseId: course, type: 'CM', group: '', teacherId: a, hours: 12 }, { courseId: course, type: 'TD', group: 'TD1', teacherId: b, hours: 12 }] });

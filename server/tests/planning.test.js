@@ -241,11 +241,12 @@ test('évaluations placées automatiquement, hors décompte ; vue « salle » ; 
   assert.equal((await api('GET', '/api/admin/planning?room=Inexistante')).status, 404);
 
   // priorité fixée par l'équipe
-  const p1 = await api('PUT', `/api/admin/teachers/${td.teacher_id}/priority`, { priority: 1 });
+  const p1 = await api('PUT', `/api/admin/teachers/${td.teacher_id}/priority`, { priority: 'high' });
   assert.equal(p1.status, 200);
   assert.equal(p1.body.teachers.find((t) => t.id === td.teacher_id).priority, 1);
   assert.equal((await api('PUT', `/api/admin/teachers/${td.teacher_id}/priority`, { priority: 9 })).status, 422);
-  assert.equal((await api('PUT', `/api/admin/teachers/${td.teacher_id}/priority`, { priority: null })).status, 200);
+  assert.equal((await api('PUT', `/api/admin/teachers/${td.teacher_id}/priority`, { priority: 'medium' })).status, 200);
+  assert.equal((await api('PUT', '/api/admin/teachers/999999/priority', { priority: 'low' })).status, 404);
 });
 
 test('groupes en parallèle : même créneau, salles différentes, déplacés ensemble', async () => {

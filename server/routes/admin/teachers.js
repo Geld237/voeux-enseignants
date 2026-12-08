@@ -101,11 +101,16 @@ router.delete('/teachers/:id', (req, res) => {
   res.json({ teachers: teacherRows(campaignOf()) });
 });
 
-/** Priorité de l'enseignant fixée par l'équipe (1 = la plus haute ; vide = normale) : départage les vœux concurrents. */
+/**
+ * Priorité de l'enseignant fixée par l'équipe : élevée, moyenne (par défaut) ou faible. Départage les vœux concurrents
+ * dans « Proposer depuis les fiches ». Stockée en nombre : 1 = élevée, NULL = moyenne, 5 = faible.
+ */
+export const PRIORITY_VALUE = { high: 1, medium: null, low: 5 };
 router.put('/teachers/:id/priority', (req, res) => {
   const p = req.body?.priority;
-  if (p !== null && !(Number.isInteger(p) && p >= 1 && p <= 5)) return res.status(422).json({ error: 'invalid', message: 'Priorité de 1 à 5, ou vide.' });
-  db.prepare('UPDATE teachers SET priority = ?, updated_at = ? WHERE id = ?').run(p, nowIso(), Number(req.params.id));
+  if (!Object.hasOwn(PRIORITY_VALUE, p)) return res.status(422).json({ error: 'invalid', message: 'Priorité : élevée, moyenne ou faible.' });
+  const r = db.prepare('UPDATE teachers SET priority = ?, updated_at = ? WHERE id = ?').run(PRIORITY_VALUE[p], nowIso(), Number(req.params.id));
+  if (!r.changes) return res.status(404).json({ error: 'not_found', message: 'Enseignant introuvable.' });
   res.json({ teachers: teacherRows(campaignOf()) });
 });
 

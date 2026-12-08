@@ -134,3 +134,12 @@ test('créneaux de 1h30 sans pause : grilles déjà remplies ramenées sur les n
   const rows = db.prepare('SELECT slot FROM availabilities WHERE response_id = ?').all(rid).map((r) => r.slot);
   assert.ok(rows.includes('10:00-11:30') && !rows.includes('10:15-12:00'));
 });
+
+test('priorité des enseignants ramenée à trois niveaux (élevée / moyenne / faible)', () => {
+  const ids = [1, 2, 3, 4, 5].map((p, i) => db.prepare('INSERT INTO teachers (last_name, first_name, email, priority) VALUES (?, ?, ?, ?)')
+    .run(`PRIO${i}`, 'Test', `prio${i}@example.org`, p).lastInsertRowid);
+  db.prepare("DELETE FROM settings WHERE key = 'migration:priorite-3-niveaux'").run();
+  applyDataMigrations();
+  const got = ids.map((id) => db.prepare('SELECT priority FROM teachers WHERE id = ?').get(id).priority);
+  assert.deepEqual(got, [1, 1, null, 5, 5]);
+});

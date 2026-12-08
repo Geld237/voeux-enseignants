@@ -432,3 +432,11 @@ avant chaque mise en ligne.
 - **Fiche de vœux** : option « Reprendre l'organisation de l'an dernier » retirée ; pause déjeuner de **45 min au
   minimum** (choix 45 min ou 1 h ; une ancienne réponse « 30 min » compte pour 45 min). Les étudiants ont aussi
   45 min de pause déjeuner au minimum (1 h à partir de 6 h de cours dans la journée).
+
+## Version 1.18 : priorité élevée / moyenne / faible
+
+- La priorité fixée par l'équipe (Suivi des réponses) se choisit en trois niveaux : **Élevée**, **Moyenne** (par
+  défaut) ou **Faible**, avec une couleur. Quand plusieurs enseignants demandent le même groupe, « Proposer depuis
+  les fiches » propose d'abord la priorité élevée, puis la moyenne, puis la faible ; à priorité égale, les
+  disponibilités puis les heures déjà affectées départagent. Les anciennes valeurs 1-2 deviennent « élevée »,
+  3 « moyenne », 4-5 « faible ».

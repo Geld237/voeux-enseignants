@@ -249,6 +249,12 @@ export function applyDataMigrations() {
     mark('migration:calendrier-2026-2027');
   }
 
+  // Priorité des enseignants en trois niveaux : 1-2 → élevée (1), 3 → moyenne (vide), 4-5 → faible (5).
+  if (!done('migration:priorite-3-niveaux')) {
+    db.prepare('UPDATE teachers SET priority = CASE WHEN priority <= 2 THEN 1 WHEN priority >= 4 THEN 5 ELSE NULL END WHERE priority IS NOT NULL').run();
+    mark('migration:priorite-3-niveaux');
+  }
+
   // Créneaux de 1h30 sans pause entre deux (8h30-10h, 10h-11h30… 17h30-19h) ; grilles déjà remplies reprises.
   if (!done('migration:creneaux-1h30')) {
     const saved = safeParse(db.prepare('SELECT config FROM campaigns WHERE id = ?').get(camp.id).config);
