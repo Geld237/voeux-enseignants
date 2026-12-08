@@ -206,7 +206,6 @@ et sa mise en ligne automatique ont été retirés du dépôt.
 | `server/routes/teacher.js`, `auth.js` | Fiche enseignant (brouillon, envoi) et connexions (liens, comptes, invitations) |
 | `server/lib/` | Logique métier : `planner.js` (placement), `excelFiche.js`, `users.js` (comptes), `responses.js` (fiches), `tokens.js` (liens) |
 | `server/db/` | Schéma SQLite, données initiales (catalogue GEA), connexion (Node ou Cloudflare) |
-| `online/` | Espace en ligne Cloudflare (`src/worker.js`) |
 | `electron/` | Logiciel installé (fenêtre, mises à jour) |
 | `server/tests/` | Tests automatiques (`npm test`) |
 
