@@ -1,0 +1,58 @@
+# Fermeture définitive de l'espace en ligne (RGPD : les données sont désormais sur les ordinateurs de l'équipe).
+# 1. supprime la base (Durable Object « VoeuxApp » et toutes ses données) ; 2. supprime le service ;
+# 3. vérifie que l'adresse ne répond plus. À lancer à la main (Actions › Fermer l'espace en ligne › Run workflow).
+name: Fermer l'espace en ligne
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirmation:
+        description: 'Écrire SUPPRIMER pour confirmer (définitif)'
+        required: true
+
+jobs:
+  fermeture:
+    if: ${{ inputs.confirmation == 'SUPPRIMER' }}
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+      - name: Vérifier les secrets
+        run: |
+          TOKEN=$(printf '%s' "$CLOUDFLARE_API_TOKEN" | grep -oE '[A-Za-z0-9_-]{40,}' | head -1 || true)
+          ACCOUNT=$(printf '%s' "$CLOUDFLARE_ACCOUNT_ID" | grep -oE '[0-9a-f]{32}' | head -1 || true)
+          [ -n "$TOKEN" ] && [ -n "$ACCOUNT" ] || { echo "::error::Clé Cloudflare absente"; exit 1; }
+          echo "::add-mask::$TOKEN"
+          echo "CLOUDFLARE_API_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+          echo "CLOUDFLARE_ACCOUNT_ID=$ACCOUNT" >> "$GITHUB_ENV"
+          SUB=$(curl -fsS -H "Authorization: Bearer $TOKEN" "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/subdomain" | jq -r '.result.subdomain // empty' || true)
+          echo "URL=https://voeux-enseignants.$SUB.workers.dev" >> "$GITHUB_ENV"
+          echo "Adresse : https://voeux-enseignants.$SUB.workers.dev"
+      - name: Supprimer la base (toutes les données de l'espace en ligne)
+        working-directory: online/fermeture
+        run: npx --yes wrangler@4 deploy
+      - name: Supprimer le service
+        working-directory: online/fermeture
+        run: npx --yes wrangler@4 delete --name voeux-enseignants --force
+      - name: Vérifier que l'adresse ne répond plus
+        run: |
+          sleep 20
+          for i in 1 2 3 4 5 6; do
+            CODE=$(curl -s -o /tmp/r.txt -w '%{http_code}' --max-time 20 "$URL/api/health" || true)
+            echo "Essai $i : HTTP $CODE — $(head -c 120 /tmp/r.txt)"
+            if ! grep -q '"ok"' /tmp/r.txt; then echo "L'espace en ligne ne répond plus."; exit 0; fi
+            sleep 20
+          done
+          echo "::error::L'adresse répond encore"; exit 1
+      - name: Vérifier que le service n'existe plus chez Cloudflare
+        run: |
+          CODE=$(curl -s -o /tmp/s.txt -w '%{http_code}' -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/voeux-enseignants/settings")
+          echo "API Cloudflare : HTTP $CODE"
+          [ "$CODE" = "404" ] || { echo "::error::Le service existe encore"; cat /tmp/s.txt; exit 1; }
+          echo "Supprimé le $(date -u +%Y-%m-%dT%H:%MZ)."
