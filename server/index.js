@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { projectRoot } from './db/connection.js';
 import { seedIfEmpty, ensureSetup, applyDataMigrations } from './db/seed.js';
-import { demoMode, isDesktop, appUrl, passwordSource } from './lib/settings.js';
+import { demoMode, isDesktop, localOnly, appUrl, passwordSource } from './lib/settings.js';
 import { startAutoBackup, backupNow, backupDir } from './lib/backup.js';
 import { bump, dataVersion } from './lib/changes.js';
 export { backupNow, backupDir };
@@ -64,7 +64,7 @@ export function createApp() {
   // Travail à plusieurs : chaque écriture augmente le numéro de version (avec le nom du compte qui l'a faite).
   app.use('/api', (req, res, next) => {
     try {
-      if (req.method !== 'GET' && !req.path.startsWith('/auth/') && !req.path.startsWith('/__test')) {
+      if (req.method !== 'GET' && !req.path.startsWith('/auth/') && !req.path.startsWith('/__test') && !req.path.startsWith('/admin/transfer/')) {
         const sid = req.cookies?.[SESSION_COOKIE];
         const s = sid ? getSession(sid) : null;
         const u = s?.role === 'admin' ? U.userOfSession(sid) : null;
@@ -115,9 +115,9 @@ export function createApp() {
 
 /**
  * Démarre le serveur. Utilisé par `npm start` et par le logiciel de bureau (electron/main.cjs).
- * En version bureau, le serveur écoute sur le réseau local pour que les enseignants puissent ouvrir leur lien.
+ * En version bureau, le serveur n'écoute que ce poste (données sur cet ordinateur) ; VOEUX_RESEAU=1 l'ouvre au réseau local.
  */
-export function startServer({ port = Number(process.env.PORT || 3001), host = isDesktop() ? '0.0.0.0' : undefined } = {}) {
+export function startServer({ port = Number(process.env.PORT || 3001), host = isDesktop() ? (localOnly() ? '127.0.0.1' : '0.0.0.0') : undefined } = {}) {
   if (seedIfEmpty({ withTeachers: demoMode() })) console.log('Base vide : campagne initiale créée.');
   ensureSetup();
   applyDataMigrations();

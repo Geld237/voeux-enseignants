@@ -25,3 +25,22 @@ export function bump(by = '', path = '') {
     .run(JSON.stringify({ by, at: nowIso(), path }));
   return dataVersion();
 }
+
+/**
+ * Passer la main (logiciel installé, une base par ordinateur) : dernier fichier envoyé ou reçu, et nombre de
+ * modifications faites ici depuis. Si ce nombre n'est pas nul, importer un fichier les effacerait.
+ */
+export function handoffStatus() {
+  const r = db.prepare("SELECT value FROM settings WHERE key = 'handoff:last'").get();
+  let last = null;
+  try { last = r ? JSON.parse(r.value) : null; } catch { last = null; }
+  const version = dataVersion();
+  const hasData = Boolean(db.prepare('SELECT 1 FROM teachers LIMIT 1').get() || db.prepare('SELECT 1 FROM assignments LIMIT 1').get());
+  const unsent = last ? Math.max(0, version - last.version) : hasData ? version : 0;
+  return { last, unsent, version, lastChange: lastChange() };
+}
+
+export function markHandoff(info) {
+  db.prepare("INSERT INTO settings (key, value) VALUES ('handoff:last', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+    .run(JSON.stringify({ ...info, version: dataVersion(), at: nowIso() }));
+}

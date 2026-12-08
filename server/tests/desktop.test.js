@@ -145,3 +145,62 @@ test('logiciel installé : l’espace équipe refuse les connexions venant du r�
   const a = await fetch(base + '/api/admin/teachers', { headers: { 'X-Forwarded-For': '192.168.1.50' } });
   assert.equal(a.status, 403);
 });
+
+test('données sur cet ordinateur : passer la main par fichier, sans écraser des modifications non envoyées', async () => {
+  // nom du poste, qui signe les fichiers
+  const named = await api('PUT', '/api/admin/transfer/poste', { name: 'Ordinateur de Léa' });
+  assert.equal(named.body.poste, 'Ordinateur de Léa');
+  // des données saisies ici, jamais envoyées
+  await api('POST', '/api/admin/teachers', { lastName: 'PASSATION', firstName: 'Un', email: 'passation1@example.org' });
+  let st = (await api('GET', '/api/admin/transfer/status')).body;
+  assert.ok(st.unsent > 0);
+  assert.ok((await api('GET', '/api/admin/changes')).body.unsent > 0, 'compteur affiché dans la barre');
+
+  // passer la main : fichier signé et daté ; plus rien « à envoyer »
+  const r = await fetch(base + '/api/admin/transfer/export.json?handoff=1', { headers: { Cookie: cookie } });
+  assert.match(r.headers.get('content-disposition'), /voeux-Ordinateur-de-Lea-\d{4}-\d\d-\d\d_\d\dh\d\d\.json/);
+  const file = await r.json();
+  assert.equal(file.handoff.by, 'Ordinateur de Léa');
+  st = (await api('GET', '/api/admin/transfer/status')).body;
+  assert.equal(st.unsent, 0);
+  assert.equal(st.last.kind, 'export');
+
+  // l'autre poste a travaillé et renvoie son fichier ; ici, entre-temps, une modification non envoyée
+  const theirs = JSON.parse(JSON.stringify(file));
+  theirs.handoff = { by: 'Ordinateur de Jhonatan', at: new Date(Date.now() + 60_000).toISOString() };
+  theirs.tables.teachers.push({ ...theirs.tables.teachers.find((t) => t.email === 'passation1@example.org'), id: 99001, email: 'jhonatan-ajout@example.org', last_name: 'AJOUT' });
+  await api('POST', '/api/admin/teachers', { lastName: 'NONENVOYE', firstName: 'Deux', email: 'passation2@example.org' });
+  const refused = await api('POST', '/api/admin/transfer/import', theirs);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error, 'unsent_changes');
+  assert.ok(refused.body.unsent >= 1);
+  assert.ok(db.prepare("SELECT 1 FROM teachers WHERE email = 'passation2@example.org'").get(), 'rien n’a été effacé');
+
+  // import confirmé : copie de sécurité d'abord, puis les données de l'autre poste
+  const ok = await api('POST', '/api/admin/transfer/import?force=1', theirs);
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.from, 'Ordinateur de Jhonatan');
+  assert.ok(ok.body.safetyCopy);
+  assert.ok(fs.existsSync(path.join(ok.body.safetyDir, ok.body.safetyCopy)), 'copie de sécurité écrite');
+  assert.ok(db.prepare("SELECT 1 FROM teachers WHERE email = 'jhonatan-ajout@example.org'").get());
+  assert.ok(!db.prepare("SELECT 1 FROM teachers WHERE email = 'passation2@example.org'").get());
+  st = (await api('GET', '/api/admin/transfer/status')).body;
+  assert.equal(st.unsent, 0);
+  assert.equal(st.last.kind, 'import');
+  assert.equal(st.poste, 'Ordinateur de Léa', 'le nom du poste reste celui d’ici');
+
+  // un fichier plus ancien que le dernier reçu : signalé
+  const old = await api('POST', '/api/admin/transfer/import', file);
+  assert.equal(old.status, 409);
+  assert.equal(old.body.error, 'older_file');
+});
+
+test('données sur cet ordinateur : messages sans lien, fiche Excel jointe', async () => {
+  const { localOnly } = await import('../lib/settings.js');
+  assert.equal(localOnly(), true);
+  const { getTemplate } = await import('../lib/messages.js');
+  assert.match(getTemplate('invitation').body, /fiche de vœux et de disponibilités jointe à ce message/);
+  assert.doesNotMatch(getTemplate('invitation').body, /\{lien\}/);
+  const status = await api('GET', '/api/auth/admin');
+  assert.equal(status.body.localOnly, true);
+});

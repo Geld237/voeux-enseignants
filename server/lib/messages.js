@@ -15,7 +15,7 @@
  */
 import { db } from '../db/connection.js';
 import { issueToken } from './tokens.js';
-import { getSetting } from './settings.js';
+import { getSetting, localOnly } from './settings.js';
 import * as R from './responses.js';
 import * as P from './planner.js';
 import { equivalentTD } from '../../shared/schemas.js';
@@ -192,6 +192,55 @@ export const TEMPLATE_VARS = {
   edt_groupe: [...COMMON_VARS],
 };
 
+/**
+ * Logiciel installé, données sur cet ordinateur : pas de lien personnel (personne d'autre ne peut ouvrir l'application),
+ * les enseignants remplissent la fiche Excel jointe au message et la renvoient.
+ */
+export const LOCAL_TEMPLATES = {
+  invitation: {
+    subject: DEFAULT_TEMPLATES.invitation.subject,
+    body: `Bonjour {prénom},
+
+Merci de remplir la fiche de vœux et de disponibilités jointe à ce message (fichier Excel) et de nous la renvoyer avant le {date_limite}.
+
+Les listes déroulantes de la fiche vous guident ; la grille des disponibilités se remplit en choisissant une couleur par créneau.
+
+${SIGN}`,
+  },
+  relance: {
+    subject: DEFAULT_TEMPLATES.relance.subject,
+    body: `Bonjour {prénom},
+
+{situation} {échéance}
+
+Vous trouverez à nouveau la fiche Excel en pièce jointe : merci de nous la renvoyer remplie.
+
+${SIGN}`,
+  },
+  relance_groupe: {
+    subject: DEFAULT_TEMPLATES.relance_groupe.subject,
+    body: `Bonjour à toutes et à tous,
+
+Certaines fiches de vœux ne nous sont pas encore parvenues. {échéance}
+
+Si vous ne retrouvez plus la fiche Excel, répondez simplement à ce message : nous vous la renverrons.
+
+${SIGN}`,
+  },
+  recu: {
+    subject: DEFAULT_TEMPLATES.recu.subject,
+    body: `Bonjour {prénom},
+
+Nous avons bien reçu votre fiche de vœux, merci.
+{récapitulatif}
+
+Pour la modifier, renvoyez-nous la fiche corrigée avant le {date_limite}.
+
+${SIGN}`,
+  },
+};
+const defaultTemplate = (key) => (localOnly() && LOCAL_TEMPLATES[key]) || DEFAULT_TEMPLATES[key];
+
 export function getTemplate(key) {
   const saved = getSetting(`modele:${key}`);
   if (saved) {
@@ -200,12 +249,12 @@ export function getTemplate(key) {
       if (t?.subject !== undefined && t?.body !== undefined) return { ...t, custom: true };
     } catch { /* modèle illisible : texte d'origine */ }
   }
-  return { ...DEFAULT_TEMPLATES[key], custom: false };
+  return { ...defaultTemplate(key), custom: false };
 }
 
 export function templatesView() {
   return Object.fromEntries(Object.keys(DEFAULT_TEMPLATES).map((k) => [k, {
-    ...getTemplate(k), default: DEFAULT_TEMPLATES[k], vars: TEMPLATE_VARS[k].map(([name, help]) => ({ name, help })),
+    ...getTemplate(k), default: defaultTemplate(k), vars: TEMPLATE_VARS[k].map(([name, help]) => ({ name, help })),
   }]));
 }
 
@@ -236,6 +285,14 @@ function deadlineSentence(c) {
 }
 
 function personalLink(t, c, kind) {
+  if (localOnly()) {
+    // pas de lien : la fiche Excel part en pièce jointe ; on garde la trace « préparé le »
+    if (kind === 'invitation' || kind === 'relance') {
+      db.prepare("INSERT INTO email_log (teacher_id, kind, recipient, subject, status) VALUES (?, 'invitation', ?, ?, 'sent')")
+        .run(t.id, addressOf(t), kind === 'invitation' ? 'Invitation préparée, fiche Excel jointe' : 'Relance préparée, fiche Excel jointe');
+    }
+    return '';
+  }
   const { url } = issueToken({ teacherId: t.id, campaignId: c.id, revokePrevious: false });
   // Trace « lien transmis le » dans le suivi des réponses.
   if (kind === 'invitation' || kind === 'relance') {

@@ -8,17 +8,23 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { db } from '../db/connection.js';
-import { getSetting, setSetting } from './settings.js';
+import { getSetting, isDesktop, setSetting } from './settings.js';
 
 const KEEP = 30;
 const PREFIX = 'voeux-sauvegarde-';
 
-export const backupDir = () => getSetting('backupDir') || '';
+/**
+ * Dossier des sauvegardes : celui choisi dans Réglages ; sinon, logiciel installé, le dossier « sauvegardes »
+ * à côté de la base (sur cet ordinateur).
+ */
+export const defaultBackupDir = () => (isDesktop() && process.env.DB_PATH ? path.join(path.dirname(process.env.DB_PATH), 'sauvegardes') : '');
+export const backupDir = () => getSetting('backupDir') || defaultBackupDir();
 
 /** Vérifie qu'un dossier existe et qu'on peut y écrire. Renvoie un message d'erreur ou null. */
 export function checkDir(dir) {
   if (!dir || !path.isAbsolute(dir)) return 'Indiquez le chemin complet du dossier (par ex. G:\\Mon Drive\\VO-Auto).';
   try {
+    if (dir === defaultBackupDir()) fs.mkdirSync(dir, { recursive: true });
     if (!fs.statSync(dir).isDirectory()) return 'Ce chemin n’est pas un dossier.';
     const probe = path.join(dir, `.test-ecriture-${process.pid}`);
     fs.writeFileSync(probe, 'ok');

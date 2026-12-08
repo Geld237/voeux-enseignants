@@ -17,9 +17,10 @@ export default function AdminSettings() {
     <>
       <PageTitle title="Réglages" />
       <Feedback state={action} onClose={clear} />
-      <AccountsSection s={s} run={run} />
-      <AccessSection s={s} run={run} onSaved={saved} />
-      <TransferSection s={s} run={run} />
+      {s.localOnly && <HandoffSection run={run} />}
+      {!s.localOnly && <AccountsSection s={s} run={run} />}
+      {!s.localOnly && <AccessSection s={s} run={run} onSaved={saved} />}
+      {!s.localOnly && <TransferSection s={s} run={run} />}
       {s.desktop && <BackupSection s={s} run={run} onSaved={saved} />}
       {s.cloud && <RestoreSection run={run} />}
       {!s.accounts && !s.cloud && <PasswordSection s={s} run={run} onSaved={saved} />}
@@ -194,6 +195,99 @@ function RestoreSection({ run }) {
   );
 }
 
+const fmtWhen = (iso) => (iso ? new Date(iso).toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }) : '');
+
+/**
+ * Données sur cet ordinateur : « passer la main » à un collègue par fichier.
+ * Envoyer = exporter un fichier daté et signé ; Recevoir = importer le fichier du collègue (copie de sécurité
+ * d'abord ; refus s'il reste ici des modifications jamais envoyées, sauf confirmation).
+ */
+function HandoffSection({ run }) {
+  const [st, setSt] = useState(null);
+  const [poste, setPoste] = useState('');
+  const load = () => api('GET', '/api/admin/transfer/status').then((r) => { setSt(r); setPoste(r.poste); }).catch(() => {});
+  useEffect(() => { load(); }, []);
+  useEffect(() => {
+    if (window.location.hash === '#passer-la-main') document.getElementById('passer-la-main')?.scrollIntoView({ block: 'start' });
+  }, [st !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!st) return null;
+  const send = () => {
+    // téléchargement du fichier, puis l'état se met à jour (plus rien à envoyer)
+    const a = document.createElement('a');
+    a.href = '/api/admin/transfer/export.json?handoff=1';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(load, 1200);
+  };
+  const receive = async (file) => {
+    if (!file) return;
+    let dump;
+    try {
+      dump = JSON.parse(await file.text());
+    } catch {
+      return run(() => Promise.reject(Object.assign(new Error('x'), { body: { message: 'Fichier illisible : choisissez le fichier .json envoyé par votre collègue.' } })));
+    }
+    const from = dump.handoff?.by ? `de ${dump.handoff.by}, ` : '';
+    const when = dump.handoff?.at || dump.exportedAt;
+    if (!window.confirm(`Recevoir le fichier ${from}du ${fmtWhen(when)} ?\n\nIl remplace toutes les données de cet ordinateur (une copie de sécurité est faite avant). Les mots de passe ne sont pas touchés.`)) return;
+    const go = (force) => api('POST', `/api/admin/transfer/import${force ? '?force=1' : ''}`, dump);
+    run(async () => {
+      try {
+        return await go(false);
+      } catch (e) {
+        const b = e.body || {};
+        if (b.error !== 'unsent_changes' && b.error !== 'older_file') throw e;
+        const msg = b.error === 'unsent_changes'
+          ? `Attention : ${b.message}\n\nDernière modification ici : ${fmtWhen(b.lastChange?.at)}.\nPour les garder, annulez, cliquez sur « Envoyer mes données » et réglez la situation avec votre collègue.\n\nRemplacer quand même (une copie de sécurité est faite) ?`
+          : `Attention : ${b.message}\n\nRemplacer quand même par ce fichier plus ancien ?`;
+        if (!window.confirm(msg)) return { cancelled: true };
+        return go(true);
+      }
+    }, (r) => (r.cancelled ? 'Import annulé : rien n’a changé.'
+      : `Données reçues${r.from ? ` de ${r.from}` : ''} : ${r.counts.teachers ?? 0} enseignant(s), ${r.counts.responses ?? 0} fiche(s), ${r.counts.assignments ?? 0} affectation(s). Copie de sécurité : ${r.safetyCopy || '—'}.`))
+      .then((r) => r && !r.cancelled && setTimeout(() => window.location.reload(), 1800));
+  };
+  const last = st.last;
+  return (
+    <section id="passer-la-main" className="scroll-mt-20">
+      <SectionHeader>Passer la main</SectionHeader>
+      <Card className="space-y-4 p-4 sm:p-5">
+        <div className={`flex flex-wrap items-center gap-3 rounded-xl p-3 text-[14px] ${st.unsent ? 'bg-amber-50 text-amber-950' : 'bg-emerald-50 text-emerald-950'}`}>
+          <span className="text-[22px]" aria-hidden="true">{st.unsent ? '↗' : '✓'}</span>
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold">{st.unsent ? `${st.unsent} modification(s) faite(s) ici, pas encore envoyée(s)` : 'Tout ce qui a été fait ici a été envoyé ou vient du dernier fichier reçu'}</p>
+            <p className="text-[13px] opacity-80">
+              {last ? (last.kind === 'export'
+                ? `Dernier envoi : ${fmtWhen(last.at)}${last.file ? ` (${last.file})` : ''}.`
+                : `Dernier fichier reçu${last.by ? ` de ${last.by}` : ''} : ${fmtWhen(last.at)}.`) : 'Rien n’a encore été envoyé ni reçu sur cet ordinateur.'}
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={send}>Envoyer mes données (fichier)</Button>
+          <label className="inline-flex h-10 cursor-pointer items-center rounded-full px-4 text-[15px] font-semibold text-blue-900 ring-1 ring-blue-900/20 hover:bg-blue-900/5">
+            Recevoir le fichier d’un collègue…
+            <input type="file" accept=".json,application/json" className="sr-only" onChange={(e) => { receive(e.target.files[0]); e.target.value = ''; }} />
+          </label>
+        </div>
+        <div className="flex flex-wrap items-end gap-2">
+          <Field label="Nom de cet ordinateur (signe les fichiers envoyés)">
+            <input className={`${inputClass(false)} sm:w-72`} value={poste} maxLength={40} onChange={(e) => setPoste(e.target.value)} placeholder="Ordinateur de Jhonatan" />
+          </Field>
+          <Button variant="secondary" disabled={!poste.trim() || poste === st.poste}
+            onClick={() => run(() => api('PUT', '/api/admin/transfer/poste', { name: poste }), 'Nom enregistré.').then((r) => r && setSt((x) => ({ ...x, ...r })))}>Enregistrer</Button>
+        </div>
+      </Card>
+      <p className="px-4 pt-1.5 text-[13px] leading-snug text-slate-500">
+        Les données sont sur cet ordinateur uniquement. Une seule personne travaille à la fois : quand vous avez fini, « Envoyer mes données »
+        puis transmettez le fichier à votre collègue par la messagerie ou le Drive de l’université ; il clique sur « Recevoir le fichier d’un collègue ».
+        Avant chaque réception, une copie de sécurité de cet ordinateur est faite (dossier des sauvegardes ci-dessous).
+      </p>
+    </section>
+  );
+}
+
 /** Passer toutes les données du logiciel installé vers l'espace en ligne (ou l'inverse). */
 function TransferSection({ s, run }) {
   const pick = async (file) => {
@@ -238,9 +332,9 @@ function BackupSection({ s, run, onSaved }) {
     run(() => api('POST', '/api/admin/settings/backup/restore', { name }), 'Restauration programmée : redémarrage…').then((r) => r && desktop?.relaunch?.());
   };
   return (
-    <Section title="Sauvegarde (Google Drive)"
-      footer="Choisissez un dossier synchronisé par « Google Drive pour ordinateur » (par exemple Mon Drive › VO-Auto). Le logiciel y dépose une copie complète des données à l’ouverture, toutes les 2 heures et à la fermeture ; les 30 dernières sont gardées. Sur un autre ordinateur, installez le logiciel, choisissez le même dossier puis « Restaurer ».">
-      <Field label="Dossier de sauvegarde" hint="Exemples : G:\Mon Drive\VO-Auto (Windows) · ~/Library/CloudStorage/GoogleDrive-…/Mon Drive/VO-Auto (Mac)">
+    <Section title="Sauvegardes"
+      footer="Le logiciel fait une copie complète des données à l’ouverture, toutes les 2 heures, à la fermeture et avant chaque fichier reçu d’un collègue ; les 30 dernières sont gardées. Par défaut, dans le dossier « sauvegardes » de cet ordinateur. Vous pouvez choisir un autre dossier, par exemple un partage ou un disque de l’université (évitez un service de stockage personnel : ce sont des données personnelles).">
+      <Field label="Dossier des sauvegardes" hint="Par défaut : le dossier « sauvegardes » à côté des données, sur cet ordinateur.">
         <div className="flex flex-wrap gap-2">
           <input className={`${inputClass(false)} min-w-0 flex-1`} value={dir} onChange={(e) => setDir(e.target.value)} placeholder="Aucun dossier : pas de sauvegarde externe" />
           {desktop?.chooseFolder && <Button variant="secondary" onClick={choose}>Choisir…</Button>}

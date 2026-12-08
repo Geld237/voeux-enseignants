@@ -11,7 +11,7 @@ import { Router } from 'express';
 import { verifyToken } from '../lib/tokens.js';
 import { createSession, destroySession, getSession, cookieOptions, SESSION_COOKIE } from '../lib/sessions.js';
 import { rateLimit } from '../lib/rateLimit.js';
-import { checkPassword, hashPassword, isDesktop, passwordSource, setSetting } from '../lib/settings.js';
+import { checkPassword, hashPassword, isDesktop, localOnly, passwordSource, setSetting } from '../lib/settings.js';
 import { isCloud } from '../db/connection.js';
 import * as U from '../lib/users.js';
 import { isLocal } from '../lib/local.js';
@@ -71,7 +71,7 @@ router.get('/admin', (req, res) => {
   const source = passwordSource();
   res.json({
     admin: s?.role === 'admin', demoPassword: source === 'demo', needsSetup: !source, canSetup: !source && canSetupHere(req),
-    desktop: isDesktop(), cloud: isCloud, accounts: source === 'accounts',
+    desktop: isDesktop(), localOnly: localOnly(), cloud: isCloud, accounts: source === 'accounts',
     user: s?.role === 'admin' ? U.userOfSession(req.cookies?.[SESSION_COOKIE]) : null,
   });
 });

@@ -9,8 +9,8 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { tokenTtlDays } from '../../lib/tokens.js';
 import * as B from '../../lib/backup.js';
-import { lastChange } from '../../lib/changes.js';
-import { appUrl, getSetting, setSetting, lanAddresses, isDesktop, passwordSource, checkPassword, hashPassword, demoMode } from '../../lib/settings.js';
+import { handoffStatus, lastChange } from '../../lib/changes.js';
+import { appUrl, getSetting, setSetting, lanAddresses, isDesktop, localOnly, passwordSource, checkPassword, hashPassword, demoMode } from '../../lib/settings.js';
 import { conflict, parse, str } from './common.js';
 
 const router = Router();
@@ -31,6 +31,7 @@ function settingsView() {
   return {
     version: version(),
     desktop: isDesktop(),
+    localOnly: localOnly(),
     cloud: isCloud,
     accounts: passwordSource() === 'accounts',
     appUrl: appUrl(),
@@ -61,7 +62,8 @@ router.put('/settings', (req, res) => {
 
 /* ---------- travail à plusieurs ---------- */
 
-router.get('/changes', (_req, res) => res.json(lastChange()));
+// Logiciel installé : nombre de modifications pas encore envoyées (« passer la main »), affiché dans la barre.
+router.get('/changes', (_req, res) => res.json({ ...lastChange(), ...(isDesktop() ? { unsent: handoffStatus().unsent } : {}) }));
 
 /* ---------- sauvegarde (logiciel de bureau seulement : on écrit sur le disque de ce poste) ---------- */
 

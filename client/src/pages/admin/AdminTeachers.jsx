@@ -7,7 +7,7 @@ import { api, formatDate } from '../../api.js';
 import { Button, Card, Chip, Field, inputClass } from '../../components/ui.jsx';
 import { Badge, Feedback, Loading, PageTitle, Stat, copyText, fmtHours, useAction, useIsPhone, useLoad } from './common.jsx';
 import { Alert } from '../../components/ui.jsx';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useOutletContext } from 'react-router-dom';
 
 const STATE = {
   submitted: ['Envoyée', 'green'],
@@ -22,6 +22,8 @@ const priorityKey = (p) => (p === 1 ? 'high' : p === 5 ? 'low' : 'medium');
 
 export default function AdminTeachers() {
   const phone = useIsPhone();
+  // Données sur cet ordinateur : pas de lien personnel (les enseignants remplissent la fiche Excel)
+  const { localOnly } = useOutletContext() || {};
   const [data, setData, { error }] = useLoad('/api/admin/teachers');
   const navigate = useNavigate();
   const [action, run, clear] = useAction();
@@ -95,7 +97,9 @@ export default function AdminTeachers() {
             <a href="/api/admin/export.json" className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Export JSON</a>
           </>
         }>
-        Importez la liste des enseignants, transmettez-leur leur lien personnel (onglet Messages : e-mails prêts à copier) et suivez qui a répondu. L&apos;export CSV (point-virgule, UTF-8) s&apos;ouvre dans Excel et sert à préparer l&apos;import Hyperplanning.
+        {localOnly
+          ? 'Importez la liste des enseignants, envoyez-leur la fiche Excel pré-remplie (bouton Excel, ou onglet Messages : e-mails prêts à copier), importez les fiches reçues et suivez qui a répondu.'
+          : 'Importez la liste des enseignants, transmettez-leur leur lien personnel (onglet Messages : e-mails prêts à copier) et suivez qui a répondu.'} L&apos;export CSV (point-virgule, UTF-8) s&apos;ouvre dans Excel et sert à préparer l&apos;import Hyperplanning.
       </PageTitle>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -119,8 +123,8 @@ export default function AdminTeachers() {
         </div>
         {teachers.length > 0 && <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => navigate(`../messages?kind=${counts.submitted === teachers.length ? 'recu' : 'relance'}`)}>Préparer les e-mails</Button>
-          <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLinks('pending')}>Copier les liens des non-répondants</Button>
-          <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLinks('all')}>Copier les liens de tous</Button>
+          {!localOnly && <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLinks('pending')}>Copier les liens des non-répondants</Button>}
+          {!localOnly && <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLinks('all')}>Copier les liens de tous</Button>}
         </div>}
       </Card>
 
@@ -148,7 +152,7 @@ export default function AdminTeachers() {
                 <Link to={`/admin/fiche/${t.id}`} className="inline-flex h-10 items-center rounded-full bg-blue-900/10 px-3.5 text-[14px] font-semibold text-blue-900">
                   {t.state === 'not_started' ? 'Saisir la fiche' : 'Voir la fiche'}
                 </Link>
-                <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLink(t)}>Copier le lien</Button>
+                {!localOnly && <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLink(t)}>Copier le lien</Button>}
                 <a href={`/api/admin/excel/fiche.xlsx?teacherId=${t.id}`} className="inline-flex h-10 items-center rounded-full bg-blue-900/10 px-3.5 text-[14px] font-semibold text-blue-900">Excel</a>
                 <Button size="sm" variant="secondary" onClick={() => mailTo(t)}>E-mail</Button>
                 <Button size="sm" variant="danger" onClick={() => remove(t)}>Supprimer</Button>
@@ -200,7 +204,7 @@ export default function AdminTeachers() {
                       {t.state === 'not_started' ? 'Saisir la fiche' : 'Voir la fiche'}
                     </Link>
                     <a href={`/api/admin/excel/fiche.xlsx?teacherId=${t.id}`} className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8" title="Fiche Excel pré-remplie">Excel</a>
-                    <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => copyLink(t)}>Copier le lien</Button>
+                    {!localOnly && <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => copyLink(t)}>Copier le lien</Button>}
                     <Button size="sm" variant="ghost" onClick={() => mailTo(t)}>E-mail</Button>
                     <Button size="sm" variant="ghost" className="text-red-700" onClick={() => remove(t)}>Supprimer</Button>
                   </td>

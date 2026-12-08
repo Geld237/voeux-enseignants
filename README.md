@@ -14,16 +14,22 @@ La fiche de vœux est en **version 2**, refondue à partir de l'analyse des fich
    https://github.com/Geld237/voeux-enseignants/releases/latest
    - Windows : `Voeux-enseignants-x.y.z-win-x64.exe` (installation sans droits administrateur)
    - macOS : `Voeux-enseignants-x.y.z-mac-universal.dmg`
-2. Le logiciel ouvre l'**espace en ligne** de l'équipe : connectez-vous avec votre adresse e-mail et votre mot de passe,
-   les mêmes que dans le navigateur. Comptes et données sont communs à toute l'équipe (logiciel ou navigateur).
-3. L'application n'envoie aucun e-mail : l'onglet **Messages** prépare les e-mails complets, à copier dans votre messagerie.
-
-**Connexion Internet nécessaire.** Sans connexion, le logiciel affiche une page d'attente et réessaie tout seul.
-
-**Données de l'ancienne version (1.0 à 1.8).** Ce qui avait été saisi dans le logiciel restait sur l'ordinateur. Au premier
-lancement de la version 1.9, le logiciel propose de l'enregistrer dans un fichier, à importer ensuite dans
-Réglages › Transférer les données › « Importer » (cela remplace les données en ligne : à ne faire que si l'équipe n'a pas
-encore travaillé en ligne). Ces données ne sont jamais effacées ; menu *Aide › Données de l'ancienne version* pour y revenir.
+2. **Les données sont enregistrées sur cet ordinateur uniquement** (version 2.0) : rien ne part sur Internet ni sur le
+   réseau. Au premier lancement, créez le mot de passe de ce poste, puis récupérez les données :
+   Réglages › **Passer la main** › « Recevoir le fichier d'un collègue » (fichier exporté de l'ancien espace en ligne,
+   ou envoyé par un collègue).
+3. **Travailler à deux : on se passe la main.** Une seule personne travaille à la fois. Quand vous avez fini :
+   Réglages › Passer la main › « Envoyer mes données » (fichier daté, signé du nom de l'ordinateur), puis transmettez
+   ce fichier par la messagerie ou le Drive de l'université. Votre collègue clique sur « Recevoir le fichier d'un collègue ».
+   Le logiciel prévient s'il reste sur l'ordinateur des modifications jamais envoyées (l'import les effacerait) ou si le
+   fichier est plus ancien que le dernier reçu, et fait toujours une copie de sécurité avant. En haut de l'écran :
+   « Sur cet ordinateur » (tout est envoyé) ou le nombre de modifications à envoyer.
+4. **Fiches des enseignants : par Excel.** Sans espace en ligne, il n'y a plus de lien personnel. L'onglet Messages
+   prépare les e-mails avec la fiche Excel pré-remplie à joindre ; les fiches reçues s'importent avec
+   « Importer des fiches Excel » (Suivi des réponses).
+5. **Sauvegardes** : copie complète à l'ouverture, toutes les 2 heures, à la fermeture et avant chaque fichier reçu,
+   dans le dossier « sauvegardes » à côté des données (ou un dossier choisi dans Réglages, par ex. un partage de l'université).
+   Menu Fichier › « Ouvrir le dossier des données et sauvegardes ».
 
 **Mises à jour.** Le logiciel vérifie au démarrage (puis toutes les 6 h) s'il existe une nouvelle version,
 la télécharge en arrière-plan et l'installe au redémarrage (bandeau « Redémarrer maintenant »).
@@ -440,3 +446,14 @@ avant chaque mise en ligne.
   les fiches » propose d'abord la priorité élevée, puis la moyenne, puis la faible ; à priorité égale, les
   disponibilités puis les heures déjà affectées départagent. Les anciennes valeurs 1-2 deviennent « élevée »,
   3 « moyenne », 4-5 « faible ».
+
+## Version 2.0 : données sur cet ordinateur (RGPD)
+
+- Le logiciel de bureau n'utilise plus l'espace en ligne : il fait tourner l'application et sa base sur l'ordinateur,
+  et n'écoute que ce poste (127.0.0.1). Base : `voeux-local.db` dans le dossier utilisateur du système.
+- **Passer la main** (Réglages) : envoyer / recevoir la base par fichier, avec contrôle des modifications non envoyées,
+  du fichier plus ancien que le dernier reçu, et copie de sécurité avant chaque réception. Indicateur en haut de l'écran.
+- Sans lien personnel : messages avec la fiche Excel pré-remplie en pièce jointe ; boutons « Copier le lien » masqués.
+- Sauvegardes locales par défaut (dossier « sauvegardes »), à l'ouverture, toutes les 2 heures, à la fermeture.
+- L'espace en ligne Cloudflare reste en service jusqu'à ce que les données aient été récupérées et vérifiées sur les
+  ordinateurs de l'équipe ; il sera ensuite arrêté et ses données supprimées.

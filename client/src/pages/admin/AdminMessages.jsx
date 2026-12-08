@@ -3,6 +3,7 @@
  * complets (destinataires, objet, texte personnalisé, lien) que l'équipe copie et envoie depuis sa messagerie.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useOutletContext } from 'react-router-dom';
 import { api, formatDate } from '../../api.js';
 import { Alert, Button, Card, Chip, Field, Segmented, inputClass } from '../../components/ui.jsx';
 import { Badge, Feedback, Loading, PageTitle, copyText, useAction, useLoad } from './common.jsx';
@@ -20,6 +21,7 @@ function mailtoOf(m, body) {
 }
 
 export default function AdminMessages() {
+  const { localOnly } = useOutletContext() || {};
   const [data, setData, { error }] = useLoad('/api/admin/messages');
   const [action, run, clear] = useAction();
   const [kind, setKind] = useState(() => (KIND_ORDER.includes(params().get('kind')) ? params().get('kind') : 'invitation'));
@@ -154,7 +156,7 @@ export default function AdminMessages() {
             )}
           </div>
           {messages.map((m, i) => (
-            <MessageCard key={m.key} m={m} run={run}
+            <MessageCard key={m.key} m={m} run={run} attachExcel={localOnly && !m.grouped && ['invitation', 'relance', 'recu'].includes(kind)}
               onChange={(patch) => setMessages((list) => list.map((x, j) => (j === i ? { ...x, ...patch } : x)))} />
           ))}
         </section>
@@ -272,7 +274,7 @@ function CopyButton({ text, label, what, run, variant = 'secondary' }) {
   );
 }
 
-function MessageCard({ m, onChange, run }) {
+function MessageCard({ m, onChange, run, attachExcel }) {
   const addresses = (m.to.length ? m.to : m.bcc).join('; ');
   const full = `${m.to.length ? `À : ${m.to.join('; ')}` : `Cci : ${m.bcc.join('; ')}`}\nObjet : ${m.subject}\n\n${m.body}`;
   const mailto = mailtoOf(m, m.body);
@@ -293,6 +295,12 @@ function MessageCard({ m, onChange, run }) {
         <dt className="font-medium text-slate-500">Objet</dt>
         <dd className="min-w-0 break-words">{m.subject}</dd>
         <dd><CopyButton text={m.subject} label="Copier l’objet" what="Objet" run={run} /></dd>
+        {attachExcel && m.teacherIds?.length === 1 && <>
+          <dt className="font-medium text-slate-500">Pièce jointe</dt>
+          <dd className="min-w-0 text-slate-700">Fiche de vœux Excel pré-remplie, à joindre à l’e-mail</dd>
+          <dd><a href={`/api/admin/excel/fiche.xlsx?teacherId=${m.teacherIds[0]}`}
+            className="inline-flex h-8 items-center rounded-full bg-blue-900/10 px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/15">Télécharger la fiche</a></dd>
+        </>}
         {m.link && <>
           <dt className="font-medium text-slate-500">Lien</dt>
           <dd className="min-w-0 truncate text-blue-900">{m.link}</dd>

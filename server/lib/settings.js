@@ -14,6 +14,14 @@ const ENV = {
 };
 
 export const isDesktop = () => process.env.APP_MODE === 'desktop';
+/**
+ * Logiciel installé, données sur cet ordinateur uniquement (RGPD) : le serveur n'écoute que ce poste (127.0.0.1),
+ * les enseignants remplissent la fiche Excel (pas de lien), l'équipe se passe la base par fichier.
+ * VOEUX_RESEAU=1 rouvre l'accès depuis le réseau local (ancien fonctionnement).
+ */
+export const localOnly = () => isDesktop() && process.env.VOEUX_RESEAU !== '1';
+/** Nom de ce poste (« Ordinateur de … ») : signe les fichiers « passer la main ». */
+export const posteName = () => getSetting('posteName') || os.userInfo().username || 'cet ordinateur';
 
 export function getSetting(key) {
   const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);

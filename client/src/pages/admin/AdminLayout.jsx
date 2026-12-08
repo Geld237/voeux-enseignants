@@ -73,12 +73,14 @@ export default function AdminLayout() {
   // se rechargent tout seuls (sauf formulaire en cours de saisie ici : bandeau). Rien à « enregistrer » :
   // chaque modification est écrite sur le serveur immédiatement.
   const [remote, setRemote] = useState(false);
+  const [unsent, setUnsent] = useState(null); // logiciel installé : modifications pas encore envoyées à l'autre poste
   useEffect(() => {
     if (!auth?.admin) return undefined;
     const tick = async () => {
       if (document.hidden) return;
       const before = getSeenVersion();
       const r = await api('GET', '/api/admin/changes').catch(() => null);
+      if (r && typeof r.unsent === 'number') setUnsent(r.unsent);
       if (!r || !before || r.version === before) return;
       if (dirty) setRemote(true);
       else {
@@ -86,6 +88,7 @@ export default function AdminLayout() {
         loadCampaign();
       }
     };
+    tick();
     const id = setInterval(tick, 4_000);
     const onVisible = () => { if (!document.hidden) tick(); };
     document.addEventListener('visibilitychange', onVisible);
@@ -121,7 +124,7 @@ export default function AdminLayout() {
               <p className="max-w-52 truncate text-[11px] text-slate-500">{campaign?.label || 'Équipe programme'}</p>
             </div>
           </Link>
-          <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto" aria-label="Sections">
+          <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Sections">
             {GROUPS.filter((g) => !g.menuOnly).map((g) => {
               const active = group?.key === g.key;
               return (
@@ -135,6 +138,15 @@ export default function AdminLayout() {
               );
             })}
           </nav>
+          {auth.localOnly && (
+            <Link to="/admin/reglages#passer-la-main" onClick={guard}
+              title="Les données sont sur cet ordinateur. Pour que votre collègue ait vos modifications : Réglages › Passer la main."
+              className={`flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-semibold ${unsent ? 'bg-amber-100 text-amber-900 hover:bg-amber-200' : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'}`}>
+              <Icon name="export" className="size-3.5" />
+              <span className="hidden 2xl:inline">{unsent ? `${unsent} modif. à envoyer` : 'Sur cet ordinateur'}</span>
+              <span className="2xl:hidden">{unsent ? unsent : '✓'}</span>
+            </Link>
+          )}
           <UserMenu auth={auth} onLogout={logout} />
         </div>
       </header>
@@ -167,7 +179,7 @@ export default function AdminLayout() {
               <div className="mt-2"><Button size="sm" variant="secondary" onClick={() => { setRemote(false); window.dispatchEvent(new Event(REMOTE_CHANGE)); loadCampaign(); }}>Actualiser</Button></div>
             </Alert>
           )}
-          <Outlet context={{ campaign, reloadCampaign: loadCampaign, setDirty, confirmLeave }} />
+          <Outlet context={{ campaign, reloadCampaign: loadCampaign, setDirty, confirmLeave, localOnly: Boolean(auth.localOnly) }} />
         </main>
       </div>
 
