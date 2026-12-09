@@ -6,6 +6,8 @@ import * as R from '../../lib/responses.js';
 import { buildFicheWorkbook, parseFicheWorkbook, norm as normText } from '../../lib/excelFiche.js';
 import { campaignOf } from './common.js';
 import { teacherRows } from './teachers.js';
+import { buildDepartmentFiche, ficheSemesters } from '../../lib/ficheDepartement.js';
+import { getSetting, setSetting } from '../../lib/settings.js';
 
 const router = Router();
 
@@ -33,11 +35,42 @@ router.get('/excel/fiche.xlsx', async (req, res) => {
     teacher = { id: t.id, lastName: t.last_name, firstName: t.first_name, email: t.email, contactEmail: t.contact_email, phone: t.phone };
     draft = R.getResponse(t.id, c.id).draft;
   }
-  const buf = await buildFicheWorkbook({ campaign: c, courses, teacher, draft });
-  const name = teacher ? `Fiche de voeux - ${teacher.lastName} ${teacher.firstName}` : 'Fiche de voeux';
+  // Par défaut : fiche du département (un onglet). ?format=app : modèle détaillé de l'application (plusieurs onglets).
+  let buf;
+  let label = '';
+  if (req.query.format === 'app') buf = await buildFicheWorkbook({ campaign: c, courses, teacher, draft });
+  else {
+    const o = ficheOptions(c);
+    ({ buffer: buf } = await buildDepartmentFiche({ campaign: c, courses, teacher, draft, contact: o.contact, semesters: o.semesters }));
+    label = ` ${ficheSemesters(c.config, o.semesters).keep.map((s) => s.key).join('-')}`;
+  }
+  const name = teacher ? `Fiche de voeux${label} - ${teacher.lastName} ${teacher.firstName}` : `Fiche de voeux${label}`;
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename="${name.normalize('NFD').replace(/[^\w .-]/g, '')}.xlsx"`);
   res.send(Buffer.from(buf));
+});
+
+/* ---------- réglages de la fiche du département : semestres demandés, destinataires ---------- */
+
+function ficheOptions(c) {
+  let semesters = [];
+  try { semesters = JSON.parse(getSetting('fiche:semesters') || '[]'); } catch { /* réglage illisible : tous */ }
+  const active = ficheSemesters(c.config, []).active.map((s) => s.key);
+  semesters = Array.isArray(semesters) ? semesters.filter((k) => active.includes(k)) : [];
+  return { contact: getSetting('fiche:contact') || '', semesters: semesters.length ? semesters : active, active, closesAt: c.closesAt };
+}
+
+router.get('/excel/options', (req, res) => res.json(ficheOptions(campaignOf())));
+
+router.put('/excel/options', (req, res) => {
+  const c = campaignOf();
+  const active = ficheSemesters(c.config, []).active.map((s) => s.key);
+  const sem = Array.isArray(req.body?.semesters) ? req.body.semesters.filter((k) => active.includes(k)) : [];
+  if (!sem.length) return res.status(422).json({ error: 'invalid', message: 'Choisissez au moins un semestre.' });
+  const contact = String(req.body?.contact ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  setSetting('fiche:semesters', sem.length === active.length ? '' : JSON.stringify(sem));
+  setSetting('fiche:contact', contact);
+  res.json(ficheOptions(c));
 });
 
 /** Import : { file: base64, filename, teacherId?, confirm? }. Sans confirm → aperçu seulement. */

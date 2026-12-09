@@ -1,0 +1,104 @@
+/** Fiche du département générée par le logiciel (un onglet) : vierge, pré-remplie, puis relue par l'import. */
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import ExcelJS from 'exceljs';
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voeux-modele-'));
+process.env.DB_PATH = path.join(tmp, 'test.db');
+process.env.ADMIN_PASSWORD = 'secret-test';
+
+const { db } = await import('../db/connection.js');
+const { seed, applyDataMigrations } = await import('../db/seed.js');
+const { createApp } = await import('../index.js');
+const R = await import('../lib/responses.js');
+const { parseFicheWorkbook } = await import('../lib/excelFiche.js');
+
+let server, base, cookie;
+before(async () => {
+  seed({ withTeachers: false });
+  applyDataMigrations();
+  server = createApp().listen(0);
+  await new Promise((r) => server.once('listening', r));
+  base = `http://127.0.0.1:${server.address().port}`;
+  const r = await fetch(base + '/api/auth/admin-login', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ password: 'secret-test' }) });
+  cookie = r.headers.get('set-cookie').split(';')[0];
+});
+after(() => { server.close(); db.close(); fs.rmSync(tmp, { recursive: true, force: true }); });
+const api = async (method, url, body) => {
+  const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: base }, body: body && JSON.stringify(body) });
+  return { status: r.status, body: r.headers.get('content-type')?.includes('json') ? await r.json() : Buffer.from(await r.arrayBuffer()), headers: r.headers };
+};
+
+test('fiche vierge : un onglet, semestres choisis, liste des ressources, date limite et destinataires', async () => {
+  const o = await api('PUT', '/api/admin/excel/options', { semesters: ['S1', 'S3'], contact: 'equipe@exemple.fr' });
+  assert.equal(o.status, 200);
+  assert.deepEqual(o.body.semesters, ['S1', 'S3']);
+  const r = await api('GET', '/api/admin/excel/fiche.xlsx');
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('content-disposition'), /S1-S3/);
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(r.body);
+  assert.equal(wb.worksheets.length, 1);
+  const ws = wb.worksheets[0];
+  assert.match(ws.getCell('A1').value, /Semestres 1 et 3/);
+  assert.match(ws.getCell('A2').value, /equipe@exemple\.fr.*AU PLUS TARD LE/);
+  assert.match(ws.getCell('A8').value, /S5 a déjà été demandé/);
+  const listed = [];
+  for (let r2 = 2; ws.getCell(r2, 27).value; r2 += 1) listed.push(ws.getCell(r2, 27).value);
+  assert.ok(listed.some((x) => x.startsWith('R1.01 — ')));
+  assert.ok(!listed.some((x) => /^R5\./.test(x)));
+  assert.ok(ws.getColumn(27).hidden);
+  assert.equal(ws.getCell('I23').value, '8h30 - 10h');
+  assert.equal(ws.getCell('B3').value, null);
+  // retour à « tous les semestres »
+  await api('PUT', '/api/admin/excel/options', { semesters: ['S1', 'S3', 'S5'], contact: '' });
+});
+
+test('fiche pré-remplie : relue à l’identique par l’import', async () => {
+  const c = R.getCurrentCampaign();
+  const courses = R.getCourses(c.id, { activeOnly: true });
+  const r101 = courses.find((x) => x.code === 'R1.01');
+  const id = Number(db.prepare("INSERT INTO teachers (last_name, first_name, email, phone) VALUES ('ESSAI', 'Paul', 'paul.essai@exemple.fr', '0600000000')").run().lastInsertRowid);
+  const [s0, s1] = c.config.slots;
+  const draft = {
+    wishes: [{
+      courseId: r101.id,
+      interventions: [
+        { type: 'CM', groups: [], anyGroups: null, hoursPerGroup: 9, sessionLength: 1.5, rhythm: 'weekly', weeks: [], anyWeeks: true },
+        { type: 'TD', groups: [], anyGroups: 2, hoursPerGroup: 12, sessionLength: 2, rhythm: 'weekly', weeks: [38, 39, 40], anyWeeks: false },
+      ],
+      evaluation: { kind: 'common', duration: 2, weeks: [50] },
+    }],
+    availability: { [`MON|${s0}`]: 'unavailable', [`TUE|${s1}`]: 'possible', [`WED|${s0}`]: 'avoid' },
+    comment: 'Salle avec vidéoprojecteur',
+  };
+  R.saveDraft(id, c.id, draft, c.config);
+  const r = await api('GET', `/api/admin/excel/fiche.xlsx?teacherId=${id}`);
+  assert.equal(r.status, 200);
+  const p = await parseFicheWorkbook(r.body, { campaign: c, courses, allCourses: R.getCourses(c.id) });
+  assert.equal(p.format, 'departement');
+  assert.equal(p.teacher.lastName, 'ESSAI');
+  assert.equal(p.teacher.email, 'paul.essai@exemple.fr');
+  const w = p.draft.wishes.find((x) => x.courseId === r101.id);
+  assert.ok(w, JSON.stringify(p.issues));
+  const cm = w.interventions.find((x) => x.type === 'CM');
+  const td = w.interventions.find((x) => x.type === 'TD');
+  assert.equal(cm.hoursPerGroup, 9);
+  assert.equal(td.hoursPerGroup, 12);
+  assert.equal(td.anyGroups, 2);
+  assert.deepEqual(td.weeks, [38, 39, 40]);
+  assert.equal(w.evaluation.kind, 'common');
+  assert.deepEqual(w.evaluation.weeks, [50]);
+  assert.equal(p.draft.availability[`MON|${s0}`], 'unavailable');
+  assert.equal(p.draft.availability[`TUE|${s1}`], 'possible');
+  assert.equal(p.draft.availability[`WED|${s0}`], 'avoid');
+  assert.match(p.draft.comment, /vidéoprojecteur/);
+  // le modèle détaillé reste disponible
+  const app = await api('GET', `/api/admin/excel/fiche.xlsx?teacherId=${id}&format=app`);
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(app.body);
+  assert.ok(wb.worksheets.length > 1);
+});

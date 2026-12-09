@@ -449,6 +449,19 @@ avant chaque mise en ligne.
   universitaire 2026-2027 des semestres pairs (S6 dès le 7/12, S2 et S4 dès le 11/01, vacances d'hiver S6-S7 et de
   printemps S14-S15, soutenances de juin), à vérifier avant d'enregistrer.
 
+## Version 2.2 : la fiche Excel du logiciel est celle du département
+
+- « Télécharger la fiche vierge » et le bouton « Excel » de chaque enseignant (Suivi des réponses, Messages) donnent
+  maintenant la **fiche du département sur un seul onglet** (« FICHE VOEUX »), et non plus le modèle à plusieurs onglets.
+- Réglages dans Suivi des réponses › Importer des fiches Excel : **semestres demandés** (par exemple S2 et S4 quand le S6
+  a déjà été demandé : la fiche le précise) et **adresses « À renvoyer à »**. La date limite écrite sur la fiche est la
+  « Date limite de réponse » de la campagne (Organisation › Calendrier).
+- Liste déroulante « code — intitulé » limitée aux semestres demandés, intitulé et promotion remplis automatiquement,
+  grille aux créneaux de la campagne.
+- Fiche pré-remplie : nom, prénom, e-mail, téléphone, vœux (CM, TD, TP, semaines, évaluation), disponibilités coloriées
+  (rouge impossible, orange à éviter, vert possible) et remarques ; relue à l'identique par l'import.
+- L'ancien modèle reste disponible (« Modèle détaillé (plusieurs onglets) »).
+
 ## Version 2.1.1 : fiche de vœux du département, import plus sûr
 
 - Fiche du département sur **un seul onglet** : la liste déroulante « code — intitulé » de la colonne « Code ressource »

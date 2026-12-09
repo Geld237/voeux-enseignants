@@ -265,6 +265,47 @@ const readB64 = (file) => new Promise((ok, ko) => {
 });
 
 /** Fiches de vœux au format Excel : modèle à envoyer, import des fiches reçues (aperçu puis enregistrement). */
+/** Réglages de la fiche du département : semestres demandés (ex. S2 et S4 quand le S6 a déjà été demandé) et destinataires. */
+function FicheOptions() {
+  const [o, setO] = useLoad('/api/admin/excel/options');
+  const [msg, setMsg] = useState(null);
+  if (!o) return null;
+  const save = async (next) => {
+    setMsg(null);
+    try {
+      setO(await api('PUT', '/api/admin/excel/options', { semesters: next.semesters, contact: next.contact }));
+      setMsg({ tone: 'success', text: 'Enregistré.' });
+    } catch (e) {
+      setMsg({ tone: 'error', text: e.message });
+    }
+  };
+  const toggle = (k) => {
+    const semesters = o.semesters.includes(k) ? o.semesters.filter((x) => x !== k) : [...o.semesters, k].sort((a, b) => a.localeCompare(b, 'fr', { numeric: true }));
+    save({ ...o, semesters });
+  };
+  return (
+    <div className="space-y-2 rounded-xl bg-slate-50 p-3 text-sm">
+      <div className="flex flex-wrap items-center gap-3">
+        <span className="font-medium">Semestres demandés dans la fiche :</span>
+        {o.active.map((k) => (
+          <label key={k} className="inline-flex items-center gap-1.5">
+            <input type="checkbox" checked={o.semesters.includes(k)} onChange={() => toggle(k)} /> {k}
+          </label>
+        ))}
+      </div>
+      <label className="flex flex-wrap items-center gap-2">
+        <span className="font-medium">À renvoyer à :</span>
+        <input className={`${inputClass(false)} min-w-[16rem] flex-1`} defaultValue={o.contact} placeholder="adresses de l’équipe programme"
+          onBlur={(e) => e.target.value.trim() !== o.contact && save({ ...o, contact: e.target.value })} />
+      </label>
+      <p className="text-slate-600">
+        Date limite écrite sur la fiche : {o.closesAt ? formatDate(o.closesAt) : '—'} (« Date limite de réponse », réglable dans Organisation › Calendrier).
+      </p>
+      {msg && <Alert tone={msg.tone}>{msg.text}</Alert>}
+    </div>
+  );
+}
+
 function ExcelFiches({ teachers, onDone }) {
   const [items, setItems] = useState([]); // { file, b64, result, teacherId, error, busy }
   const set = (i, patch) => setItems((xs) => xs.map((x, k) => (k === i ? { ...x, ...patch } : x)));
@@ -321,11 +362,13 @@ function ExcelFiches({ teachers, onDone }) {
           Importez les fiches reçues par e-mail : le modèle de l&apos;application <strong>ou la fiche Excel du département</strong>
           (« FICHE DE VŒUX », grille des disponibilités coloriée en rouge / vert). Si l&apos;enseignant n&apos;est pas encore dans la liste,
           il est créé avec le nom et l&apos;e-mail de sa fiche, en même temps. Elle remplit automatiquement sa fiche dans le logiciel, que vous pouvez ensuite relire et corriger.
-          Depuis la liste, « Excel » télécharge une fiche déjà pré-remplie au nom de l&apos;enseignant.
+          La fiche téléchargée est celle du département, sur un seul onglet ; depuis la liste, « Excel » la télécharge déjà pré-remplie au nom de l&apos;enseignant.
         </p>
       </div>
+      <FicheOptions />
       <div className="flex flex-wrap gap-2">
         <a href="/api/admin/excel/fiche.xlsx" className="inline-flex items-center rounded-lg bg-blue-900 px-3 py-1.5 text-sm font-medium text-white hover:opacity-90">Télécharger la fiche vierge</a>
+        <a href="/api/admin/excel/fiche.xlsx?format=app" className="inline-flex items-center rounded-lg px-3 py-1.5 text-sm font-medium text-blue-900 hover:bg-blue-900/8" title="Ancien modèle de l’application, sur plusieurs onglets">Modèle détaillé (plusieurs onglets)</a>
         <label className="inline-flex cursor-pointer items-center rounded-lg px-3 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">
           Importer des fiches remplies…
           <input type="file" multiple accept=".xlsx" className="sr-only" onChange={(e) => { pick([...e.target.files]); e.target.value = ''; }} />

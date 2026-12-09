@@ -33,7 +33,7 @@ const post = (url, body) => fetch(base + url, { method: 'POST', headers: { 'Cont
 
 test('fiche Excel vierge remplie puis importée', async () => {
   const t = db.prepare('SELECT * FROM teachers LIMIT 1').get();
-  const res = await fetch(`${base}/api/admin/excel/fiche.xlsx`, { headers: { Cookie: cookie } });
+  const res = await fetch(`${base}/api/admin/excel/fiche.xlsx?format=app`, { headers: { Cookie: cookie } });
   assert.equal(res.status, 200);
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(Buffer.from(await res.arrayBuffer()));
@@ -69,7 +69,7 @@ test('fiche Excel vierge remplie puis importée', async () => {
   assert.equal(db.prepare('SELECT phone FROM teachers WHERE id = ?').get(t.id).phone, '06 12 34 56 78');
 
   // La fiche pré-remplie se relit à l'identique
-  const pre = await fetch(`${base}/api/admin/excel/fiche.xlsx?teacherId=${t.id}`, { headers: { Cookie: cookie } });
+  const pre = await fetch(`${base}/api/admin/excel/fiche.xlsx?format=app&teacherId=${t.id}`, { headers: { Cookie: cookie } });
   const again = await post('/api/admin/excel/import', { file: Buffer.from(await pre.arrayBuffer()).toString('base64') });
   assert.equal(again.teacher.id, t.id);
   assert.equal(again.interventions, 1);
@@ -84,7 +84,7 @@ test('fichier illisible refusé proprement', async () => {
 
 test('Excel : remarque non dupliquée, heure Excel, valeurs hors limites signalées sans rejet', async () => {
   const t = db.prepare('SELECT * FROM teachers ORDER BY id LIMIT 1 OFFSET 1').get();
-  const res = await fetch(`${base}/api/admin/excel/fiche.xlsx?teacherId=${t.id}`, { headers: { Cookie: cookie } });
+  const res = await fetch(`${base}/api/admin/excel/fiche.xlsx?format=app&teacherId=${t.id}`, { headers: { Cookie: cookie } });
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(Buffer.from(await res.arrayBuffer()));
   const label = wb.getWorksheet('Listes').getCell('A2').value;
@@ -102,7 +102,7 @@ test('Excel : remarque non dupliquée, heure Excel, valeurs hors limites signal�
   assert.equal(td.sessionLength, 1.5);
   assert.deepEqual(td.weeks, [37, 38, 39]);
   // Aller-retour : la remarque reste unique
-  const again = await fetch(`${base}/api/admin/excel/fiche.xlsx?teacherId=${t.id}`, { headers: { Cookie: cookie } });
+  const again = await fetch(`${base}/api/admin/excel/fiche.xlsx?format=app&teacherId=${t.id}`, { headers: { Cookie: cookie } });
   await post('/api/admin/excel/import', { file: Buffer.from(await again.arrayBuffer()).toString('base64'), teacherId: t.id, confirm: true });
   const d2 = JSON.parse(db.prepare('SELECT data FROM responses WHERE teacher_id = ?').get(t.id).data);
   assert.equal(d2.wishes[0].note, 'Une remarque');

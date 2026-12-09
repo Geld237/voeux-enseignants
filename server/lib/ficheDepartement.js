@@ -1,0 +1,161 @@
+/**
+ * Fiche de vœux au format du département (un seul onglet « FICHE VOEUX »), vierge ou pré-remplie.
+ *
+ * Part du modèle server/assets/fiche-departement.xlsx (mise en page du département, sans données) et le complète :
+ * titre et semestres demandés, destinataires et date limite, liste déroulante « code — intitulé » des ressources
+ * (colonnes masquées AA:AC du même onglet), grille horaire de la campagne, et — pour un enseignant — ses
+ * coordonnées, ses vœux, ses disponibilités coloriées et ses remarques. Relue par parseFicheWorkbook.
+ */
+import { readFileSync } from 'node:fs';
+import ExcelJS from 'exceljs';
+import { activeSemesters } from '../../shared/levels.js';
+import { slotKey } from '../../shared/schemas.js';
+import { weeksToText } from './excelFiche.js';
+
+const TEMPLATE = new URL('../assets/fiche-departement.xlsx', import.meta.url);
+const FIRST_ROW = 12;
+const ROWS = 8; // lignes 12 à 19
+const GRID_ROW = 23; // premier créneau ; 7 lignes (23 à 29)
+const GRID_ROWS = 7;
+const DAY_COLS = [['I', 'L'], ['M', 'O'], ['P', 'S'], ['T', 'V'], ['W', 'W']];
+const LIST_COL = 27; // AA
+const COLORS = { unavailable: 'FFFF0000', avoid: 'FFFFC000', possible: 'FF92D050', preferred: 'FF00B050' };
+
+const fmtH = (h) => (Number.isInteger(h) ? `${h}h` : `${Math.floor(h)}h${String(Math.round((h % 1) * 60)).padStart(2, '0')}`);
+const slotLabel = (s) => s.split('-').map((t) => t.replace(/^0/, '').replace(':00', 'h').replace(':', 'h')).join(' - ');
+const weeksText = (weeks) => weeksToText(weeks).replace(/(\d+)/g, 'S$1');
+const num = (n) => Math.round(n * 100) / 100;
+const colNum = (letter) => letter.charCodeAt(0) - 64;
+const semNum = (k) => k.replace(/^S/, '');
+const joinFr = (xs) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} et ${xs.at(-1)}`);
+
+/** Semestres proposés dans la fiche : réglage « fiche:semesters » s'il est renseigné, sinon tous ceux de la campagne. */
+export function ficheSemesters(config, chosen) {
+  const active = activeSemesters(config);
+  const keep = Array.isArray(chosen) && chosen.length ? active.filter((s) => chosen.includes(s.key)) : active;
+  return { active, keep: keep.length ? keep : active };
+}
+
+function setFill(ws, row, [from, to], argb) {
+  for (let c = colNum(from); c <= colNum(to); c += 1) {
+    const cell = ws.getCell(row, c);
+    // nouvel objet style : ExcelJS partage les styles entre cellules issues du modèle
+    cell.style = { ...cell.style, fill: argb ? { type: 'pattern', pattern: 'solid', fgColor: { argb } } : { type: 'pattern', pattern: 'none' } };
+  }
+}
+
+export async function buildDepartmentFiche({ campaign, courses, teacher = null, draft = null, contact = '', semesters = null }) {
+  const cfg = campaign.config;
+  const { active, keep } = ficheSemesters(cfg, semesters);
+  const keys = new Set(keep.map((s) => s.key));
+  const list = courses.filter((c) => keys.has(c.semester));
+  const promo = (c) => {
+    const s = active.find((x) => x.key === c.semester);
+    return [s?.level || c.semester, c.parcours].filter(Boolean).join(' ');
+  };
+
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(readFileSync(TEMPLATE));
+  const ws = wb.worksheets[0];
+  ws.name = `FICHE VOEUX ${keep.map((s) => s.key).join('-')}`.slice(0, 31);
+  wb.creator = 'Vœux enseignants';
+  wb.calcProperties = { ...(wb.calcProperties || {}), fullCalcOnLoad: true };
+
+  /* En-tête */
+  const even = cfg.parity === 'even';
+  const ym = String(campaign.label || '').match(/(20\d\d)\s*[-/–]\s*(?:20)?(\d\d)\b/);
+  const year = ym ? `${ym[1]}/${ym[2]} ` : '';
+  ws.getCell('A1').value = `FICHE DE VŒUX ${year}- Semestre${keep.length > 1 ? 's' : ''} ${joinFr(keep.map((s) => semNum(s.key)))} (${even ? 'Pairs' : 'Impairs'})`.replace(/\s+/g, ' ');
+  const deadline = campaign.closesAt ? new Date(campaign.closesAt).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Europe/Paris' }).toUpperCase() : '';
+  ws.getCell('A2').value = [contact ? `A renvoyer à : ${contact}` : 'A renvoyer à l’équipe programme', deadline && `AU PLUS TARD LE ${deadline}`].filter(Boolean).join('  ');
+  const others = active.filter((s) => !keys.has(s.key)).map((s) => s.key);
+  ws.getCell('A8').value = `ATTENTION !!! N'INDIQUEZ QUE VOS VŒUX POUR LE BUT GEA FORMATION INITIALE — ${joinFr(keep.map((s) => `${s.key} (${s.level})`))}.`
+    + (others.length ? ` Le${others.length > 1 ? 's' : ''} ${joinFr(others)} ${others.length > 1 ? 'ont' : 'a'} déjà été demandé${others.length > 1 ? 's' : ''}.` : '');
+
+  /* Liste des ressources (colonnes masquées du même onglet) et liste déroulante */
+  ws.getCell(1, LIST_COL).value = 'Ressource (liste)';
+  ws.getCell(1, LIST_COL + 1).value = 'Intitulé';
+  ws.getCell(1, LIST_COL + 2).value = 'Promotion';
+  list.forEach((c, i) => {
+    ws.getCell(i + 2, LIST_COL).value = `${c.code} — ${c.title}`;
+    ws.getCell(i + 2, LIST_COL + 1).value = c.title;
+    ws.getCell(i + 2, LIST_COL + 2).value = promo(c);
+  });
+  for (let k = 0; k < 3; k += 1) ws.getColumn(LIST_COL + k).hidden = true;
+  const last = Math.max(2, list.length + 1);
+  const rng = `$AA$2:$AC$${last}`;
+
+  /* Vœux de l'enseignant : une ligne par ressource */
+  const rows = [];
+  for (const w of draft?.wishes || []) {
+    const c = list.find((x) => x.id === w.courseId);
+    if (c) rows.push({ c, w });
+  }
+  for (let i = 0; i < ROWS; i += 1) {
+    const r = FIRST_ROW + i;
+    ws.getCell(`A${r}`).dataValidation = {
+      type: 'list', allowBlank: true, showErrorMessage: false, showInputMessage: true,
+      promptTitle: 'Ressource', prompt: 'Choisissez la ressource dans la liste, ou tapez son code.', formulae: [`$AA$2:$AA$${last}`],
+    };
+    ws.getRow(r).height = 62;
+    for (const col of ['A', 'B', 'W']) ws.getCell(`${col}${r}`).alignment = { wrapText: true, vertical: 'middle', horizontal: 'left' };
+    const e = rows[i];
+    ws.getCell(`B${r}`).value = { formula: `IFERROR(VLOOKUP(A${r},${rng},2,FALSE),"")`, result: e ? e.c.title : '' };
+    ws.getCell(`C${r}`).value = { formula: `IFERROR(VLOOKUP(A${r},${rng},3,FALSE),"")`, result: e ? promo(e.c) : '' };
+    if (!e) continue;
+    const { c, w } = e;
+    ws.getCell(`A${r}`).value = `${c.code} — ${c.title}`;
+    const put = (type, cols) => {
+      const iv = w.interventions.find((x) => x.type === type);
+      if (!iv) return;
+      const per = iv.sessionLength;
+      const n = per ? iv.hoursPerGroup / per : 0;
+      ws.getCell(`${cols.volume}${r}`).value = num(iv.hoursPerGroup);
+      ws.getCell(`${cols.per}${r}`).value = num(per);
+      if (n && Number.isInteger(num(n))) ws.getCell(`${cols.weeksN}${r}`).value = num(n);
+      ws.getCell(`${cols.weeks}${r}`).value = iv.anyWeeks || !iv.weeks.length ? 'indifférent' : weeksText(iv.weeks);
+      if (cols.names) {
+        ws.getCell(`${cols.names}${r}`).value = iv.groups.length ? iv.groups.join(', ') : 'indifférent';
+        ws.getCell(`${cols.groups}${r}`).value = iv.groups.length || iv.anyGroups || 1;
+      }
+    };
+    put('CM', { volume: 'D', weeksN: 'E', per: 'F', weeks: 'H' });
+    put('TD', { names: 'I', volume: 'J', groups: 'K', per: 'L', weeksN: 'M', weeks: 'O' });
+    put('TP', { names: 'P', volume: 'Q', groups: 'R', per: 'S', weeksN: 'T', weeks: 'V' });
+    const ev = w.evaluation || {};
+    if (ev.kind && ev.kind !== 'none') {
+      const parts = [ev.kind === 'common' ? 'Contrôle commun' : ev.kind === 'oral' ? 'Oral' : '', ev.duration ? fmtH(ev.duration) : '', ev.weeks?.length ? weeksText(ev.weeks) : ''];
+      const t = parts.filter(Boolean).join(' ');
+      if (t) ws.getCell(`W${r}`).value = t;
+    }
+  }
+
+  /* Grille des disponibilités : créneaux de la campagne, cases coloriées */
+  const days = cfg.days.slice(0, DAY_COLS.length);
+  for (let j = 0; j < GRID_ROWS; j += 1) {
+    const slot = cfg.slots[j];
+    days.forEach((d, i) => {
+      const [from, to] = DAY_COLS[i];
+      ws.getCell(`${from}${GRID_ROW + j}`).value = slot ? slotLabel(slot) : null;
+      const lvl = slot && draft?.availability?.[slotKey(d.key, slot)];
+      setFill(ws, GRID_ROW + j, [from, to], lvl ? COLORS[lvl] : null);
+    });
+  }
+
+  /* Remarques */
+  const notes = [draft?.comment, draft?.availabilityNote].filter(Boolean).join('\n');
+  if (notes) {
+    ws.getCell('A31').value = notes;
+    ws.getCell('A31').alignment = { wrapText: true, vertical: 'top' };
+  }
+
+  /* Coordonnées */
+  if (teacher) {
+    ws.getCell('B3').value = teacher.lastName || '';
+    ws.getCell('B5').value = teacher.firstName || '';
+    ws.getCell('G3').value = teacher.contactEmail || teacher.email || '';
+    ws.getCell('G5').value = teacher.phone || '';
+  }
+
+  return { buffer: await wb.xlsx.writeBuffer(), dropped: Math.max(0, rows.length - ROWS), slotsDropped: Math.max(0, cfg.slots.length - GRID_ROWS) };
+}
