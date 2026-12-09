@@ -31,7 +31,7 @@ const api = async (method, url, body) => {
 };
 
 /** Fiche fictive au format du département (mêmes positions, titres fusionnés, grille coloriée). */
-async function departmentFiche() {
+async function departmentFiche(tweak) {
   const wb = new ExcelJS.Workbook();
   const ws = wb.addWorksheet('FICHE VOEUX S1-S3-S5');
   ws.getCell('A1').value = 'FICHE DE VŒUX 2026/27 - Semestres 1, 3 et 5 (Impairs)';
@@ -71,6 +71,7 @@ async function departmentFiche() {
   });
   ws.getCell('A30').value = 'Autres précisions  (salle spécialisée ou avec vidéoprojecteur…)';
   ws.getCell('A31').value = 'Salle avec vidéoprojecteur svp, pas de cours le lundi après les vacances.';
+  if (tweak) tweak(ws);
   return Buffer.from(await wb.xlsx.writeBuffer()).toString('base64');
 }
 
@@ -113,4 +114,22 @@ test('fiche du département : enseignant créé et fiche importée en une fois',
   assert.equal(again.body.teacher.id, t.id);
   assert.equal((await api('POST', '/api/admin/excel/import', { file, confirm: true, createTeacher: true, email: 'autre@exemple.fr' })).status, 200);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM teachers WHERE last_name = 'DUPONT-ESSAI'").get().n, 1);
+});
+
+test('fiche du département : liste déroulante « code — intitulé », colonnes masquées, nom non rempli', async () => {
+  const file = await departmentFiche((ws) => {
+    ws.getCell('B3').value = null; // NOM laissé vide : ne pas lire « Mail : » à la place
+    ws.getCell('A12').value = 'R1.09 — Outils numériques de gestion'; // valeur choisie dans la liste déroulante
+    // liste des ressources dans des colonnes masquées de la même feuille : jamais lue comme une remarque
+    ws.getColumn(27).hidden = true;
+    ws.getCell('AA40').value = 'R1.01 — Environnement économique';
+  });
+  const { parseFicheWorkbook } = await import('../lib/excelFiche.js');
+  const R = await import('../lib/responses.js');
+  const c = R.getCurrentCampaign();
+  const r = await parseFicheWorkbook(Buffer.from(file, 'base64'), { campaign: c, courses: R.getCourses(c.id, { activeOnly: true }), allCourses: R.getCourses(c.id) });
+  assert.equal(r.teacher.lastName, '', JSON.stringify(r.teacher));
+  assert.ok(r.draft.wishes.some((w) => w.interventions.some((i) => i.type === 'TD')), 'R1.09 reconnue depuis « code — intitulé »');
+  assert.doesNotMatch(r.draft.comment, /Environnement économique/);
+  assert.match(r.draft.comment, /vidéoprojecteur/);
 });

@@ -7,6 +7,7 @@
  *   (même format que le formulaire en ligne), avec la liste des points à vérifier.
  */
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 import { EVALUATION_KINDS, RHYTHMS, ROOM_NEEDS, courseGroups, emptyDraft, normalizeDraft, remapAvailability, slotKey, validateSubmission, wishSchema } from '../../shared/schemas.js';
 
 const FORMAT_VERSION = '1';
@@ -317,11 +318,18 @@ const hhmm = (s) => {
  */
 export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses = null }) {
   const cfg = campaign.config;
-  const wb = new ExcelJS.Workbook();
+  let wb = new ExcelJS.Workbook();
   try {
     await wb.xlsx.load(buffer);
   } catch {
-    throw new Error('Ce fichier n’est pas un classeur Excel (.xlsx) lisible.');
+    // Certains logiciels (Google Sheets, LibreOffice, scripts) écrivent les commentaires de cellule d'une façon
+    // que la lecture n'accepte pas : on réessaie sans les commentaires (ils ne servent pas à l'import).
+    try {
+      wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(await withoutComments(buffer));
+    } catch {
+      throw new Error('Ce fichier n’est pas un classeur Excel (.xlsx) lisible.');
+    }
   }
   const sheet = (name) => wb.worksheets.find((w) => norm(w.name) === norm(name));
   // Fiche du département (« FICHE DE VŒUX 2026/27 », NOM / Prénom / Mail, tableau CM-TD-TP, grille coloriée)
@@ -556,12 +564,32 @@ function slotOfLabel(t) {
 
 const capitalize = (s) => s.toLowerCase().replace(/(^|[\s-])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
 
+/** Copie du classeur sans commentaires de cellule (ni leurs dessins). */
+async function withoutComments(buffer) {
+  const zip = await JSZip.loadAsync(buffer);
+  for (const name of Object.keys(zip.files)) {
+    if (/^xl\/(comments[^/]*\.xml|comments\/|drawings\/(vmlDrawing|commentsDrawing)[^/]*\.vml)/.test(name)) zip.remove(name);
+    else if (/^xl\/worksheets\/_rels\/.*\.rels$/.test(name)) {
+      const xml = await zip.file(name).async('string');
+      zip.file(name, xml.replace(/<Relationship\b[^>]*\/(comments|vmlDrawing)"[^>]*\/>/g, ''));
+    } else if (/^xl\/worksheets\/sheet\d+\.xml$/.test(name)) {
+      const xml = await zip.file(name).async('string');
+      zip.file(name, xml.replace(/<legacyDrawing\b[^>]*\/>/g, ''));
+    }
+  }
+  return zip.generateAsync({ type: 'nodebuffer' });
+}
+
 function findCourseIn(list, ...cells) {
   const key = (v) => norm(v).replace(/\s/g, '');
   for (const v of cells) {
-    const k = key(v);
-    const hit = list.find((c) => key(c.code) === k || (c.apogee && key(c.apogee) === k));
-    if (hit) return hit;
+    // « R2.01 — Environnement économique » (liste déroulante de la fiche) : le code avant le tiret
+    for (const part of [v, String(v ?? '').split(/\s+[—–-]\s+/)[0]]) {
+      const k = key(part);
+      if (!k) continue;
+      const hit = list.find((c) => key(c.code) === k || (c.apogee && key(c.apogee) === k));
+      if (hit) return hit;
+    }
   }
   return null;
 }
@@ -570,20 +598,25 @@ function parseDepartmentSheet(ws, { campaign, courses, allCourses }) {
   const cfg = campaign.config;
   const issues = [];
   const draft = emptyDraft();
+  // Valeur écrite à droite d'une étiquette (« NOM : » | DUPONT), ou dans la même case (« NOM : DUPONT »).
+  // Une case vide suivie d'une autre étiquette (« Mail : ») : rien de saisi.
+  const isLabel = (v) => /:\s*$/.test(v) || /^(nom|prenom|(e-?)?mail|tel(ephone)?)\b/.test(norm(v));
   const valueRightOf = (pos) => {
     if (!pos) return '';
+    const own = text(ws.getCell(pos.r, pos.c)).split(':').slice(1).join(':').trim();
+    if (own) return own;
     for (let c = pos.c + 1; c <= pos.c + 6; c += 1) {
       const v = text(ws.getCell(pos.r, c));
-      if (v) return v;
+      if (v) return isLabel(v) ? '' : v;
     }
     return '';
   };
   const label = (re) => findCell(ws, (t) => re.test(t), 12);
   const teacher = {
-    lastName: valueRightOf(label(/^nom\s*:?$/)).toUpperCase(),
-    firstName: capitalize(valueRightOf(label(/^prenom\s*:?$/))),
-    email: valueRightOf(label(/^(e-?)?mail\s*:?$/)).toLowerCase().replace(/^mailto:/, ''),
-    phone: valueRightOf(label(/^tel(ephone)?\s*:?$/)).slice(0, 30),
+    lastName: valueRightOf(label(/^nom\s*(:|$)/)).toUpperCase(),
+    firstName: capitalize(valueRightOf(label(/^prenom\s*(:|$)/))),
+    email: valueRightOf(label(/^(e-?)?mail\s*(:|$)/)).toLowerCase().replace(/^mailto:/, ''),
+    phone: valueRightOf(label(/^tel(ephone)?\s*(:|$)/)).slice(0, 30),
   };
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(teacher.email)) teacher.email = '';
 
@@ -740,7 +773,8 @@ function parseDepartmentSheet(ws, { campaign, courses, allCourses }) {
   /* Remarques et précisions : texte libre sous les titres « Autres précisions », « Remarques », « Précisions… » */
   const notes = [];
   for (let r = tableEnd; r <= Math.min(ws.rowCount || 120, head.r + 80); r += 1) {
-    for (let c = 1; c <= 30; c += 1) {
+    for (let c = 1; c <= 26; c += 1) {
+      if (ws.getColumn(c).hidden) continue; // colonnes masquées : listes de la fiche (ressources…), pas des remarques
       const nc = ws.getCell(r, c);
       if (nc.isMerged && nc.master.address !== nc.address) continue;
       const v = text(nc);

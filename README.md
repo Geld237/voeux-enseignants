@@ -448,3 +448,11 @@ avant chaque mise en ligne.
 - **Passage en semestres pairs** (Organisation › Calendrier) : les semaines sont remplacées par celles du calendrier
   universitaire 2026-2027 des semestres pairs (S6 dès le 7/12, S2 et S4 dès le 11/01, vacances d'hiver S6-S7 et de
   printemps S14-S15, soutenances de juin), à vérifier avant d'enregistrer.
+
+## Version 2.0.1 : fiche de vœux du département, import plus sûr
+
+- Fiche du département sur **un seul onglet** : la liste déroulante « code — intitulé » de la colonne « Code ressource »
+  est reconnue ; les colonnes masquées (listes) ne sont jamais lues comme des remarques ; un NOM / Prénom / Mail laissé
+  vide n'est plus remplacé par l'étiquette voisine.
+- Fiches enregistrées par Google Sheets, LibreOffice… avec des commentaires de cellule : lues quand même.
+- Grille de la fiche en créneaux de 1h30 (8h30-10h … 17h30-19h) ; l'ancienne grille (10h15-12h…) reste acceptée.

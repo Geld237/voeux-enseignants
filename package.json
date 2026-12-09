@@ -31,6 +31,7 @@
     "electron-updater": "^6.8.11",
     "exceljs": "^4.4.0",
     "express": "^5.2.1",
+    "jszip": "^3.10.2",
     "zod": "^4.6.5"
   },
   "devDependencies": {
