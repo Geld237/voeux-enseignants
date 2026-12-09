@@ -463,6 +463,7 @@ avant chaque mise en ligne.
 - L'ancien modèle reste disponible (« Modèle détaillé (plusieurs onglets) »).
 - Plus de 8 ressources ou plus de 7 créneaux : la fiche pré-remplie ajoute les lignes nécessaires (mise en forme,
   formules et total compris), rien n'est perdu (2.2.2).
+- La fiche téléchargée s'ouvre dans Excel sans message « problème dans le contenu » (2.2.3).
 
 ## Version 2.1.1 : fiche de vœux du département, import plus sûr
 

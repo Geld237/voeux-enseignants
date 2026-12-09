@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'voeux-modele-'));
 process.env.DB_PATH = path.join(tmp, 'test.db');
@@ -53,6 +54,10 @@ test('fiche vierge : un onglet, semestres choisis, liste des ressources, date li
   assert.ok(ws.getColumn(27).hidden);
   assert.equal(ws.getCell('I23').value, '8h30 - 10h');
   assert.equal(ws.getCell('B3').value, null);
+  // ordre des éléments exigé par Excel : <outlinePr> avant <pageSetUpPr> (sinon « problème dans le contenu »)
+  const xml = await (await JSZip.loadAsync(r.body)).file('xl/worksheets/sheet1.xml').async('string');
+  const sheetPr = xml.match(/<sheetPr>(.*?)<\/sheetPr>/)?.[1] || '';
+  assert.ok(!/<pageSetUpPr[^>]*\/>\s*<outlinePr/.test(sheetPr), sheetPr);
   // retour à « tous les semestres »
   await api('PUT', '/api/admin/excel/options', { semesters: ['S1', 'S3', 'S5'], contact: '' });
 });

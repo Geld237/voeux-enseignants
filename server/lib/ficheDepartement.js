@@ -209,5 +209,8 @@ export async function buildDepartmentFiche({ campaign, courses, teacher = null, 
     ws.getCell('G5').value = teacher.phone || '';
   }
 
+  // ExcelJS écrit <pageSetUpPr> avant <outlinePr> dans <sheetPr> : ordre refusé par Excel (« problème dans le contenu »).
+  // Le modèle n'a pas de plan (groupes de lignes) : on retire outlinePr.
+  for (const sheet of wb.worksheets) delete sheet.properties.outlineProperties;
   return { buffer: await wb.xlsx.writeBuffer() };
 }
