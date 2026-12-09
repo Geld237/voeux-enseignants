@@ -204,3 +204,14 @@ test('données sur cet ordinateur : messages sans lien, fiche Excel jointe', asy
   const status = await api('GET', '/api/auth/admin');
   assert.equal(status.body.localOnly, true);
 });
+
+test('mot de passe unique oublié : nouveau mot de passe depuis cet ordinateur, sans e-mail', async () => {
+  await api('POST', '/api/auth/logout');
+  cookie = null;
+  assert.equal((await api('POST', '/api/auth/admin-recover', { password: 'court' })).status, 422);
+  const r = await api('POST', '/api/auth/admin-recover', { password: 'retrouve-1234' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal((await api('GET', '/api/auth/admin')).body.admin, true);
+  cookie = null;
+  assert.equal((await api('POST', '/api/auth/admin-login', { password: 'retrouve-1234' })).status, 200);
+});

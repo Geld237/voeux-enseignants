@@ -264,12 +264,14 @@ function AdminLogin({ auth, onLogged }) {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [recover, setRecover] = useState(false); // mot de passe oublié
-  const byMail = recover && auth.mailReset && !auth.cloud; // code reçu par e-mail
+  const [here, setHere] = useState(false); // réinitialisation depuis cet ordinateur, sans e-mail
+  const byMail = recover && auth.mailReset && !auth.cloud && !here; // code reçu par e-mail
+  const localSingle = recover && !byMail && auth.desktop && !auth.cloud && !auth.accounts; // mot de passe unique, depuis ce poste
   const [codeSent, setCodeSent] = useState(false);
   const [resetCode, setResetCode] = useState('');
   const setup = auth.needsSetup || recover;
   const cloudSetup = (auth.needsSetup && auth.cloud) || (recover && auth.cloud); // code d'installation / de secours
-  const withEmail = auth.accounts || cloudSetup || recover;
+  const withEmail = auth.accounts || cloudSetup || (recover && !localSingle);
 
   async function submit(e) {
     e.preventDefault();
@@ -290,6 +292,7 @@ function AdminLogin({ auth, onLogged }) {
     setBusy(true);
     try {
       if (byMail) await api('POST', '/api/auth/password-reset/confirm', { email, code: resetCode, password });
+      else if (localSingle) await api('POST', '/api/auth/admin-recover', { password });
       else if (recover) await api('POST', '/api/auth/account-recover', { code, name, email, password });
       else if (cloudSetup) await api('POST', '/api/auth/account-setup', { code, name, email, password });
       else await api('POST', setup ? '/api/auth/admin-setup' : '/api/auth/admin-login', withEmail ? { email, password } : { password });
@@ -361,8 +364,13 @@ function AdminLogin({ auth, onLogged }) {
             <Button type="submit" size="lg" disabled={busy || (withEmail && !email) || (byMail ? codeSent && (resetCode.length !== 6 || !password) : !password || (cloudSetup && !code))} className="w-full">
               {busy ? 'Un instant…' : byMail && !codeSent ? 'Recevoir un code par e-mail' : recover ? 'Changer le mot de passe' : setup ? 'Créer et continuer' : 'Se connecter'}
             </Button>
-            {(auth.accounts || auth.mailReset) && (
-              <button type="button" className="w-full text-center text-[14px] text-blue-900 hover:underline" onClick={() => { setRecover(!recover); setCodeSent(false); setResetCode(''); setError(null); }}>
+            {byMail && auth.desktop && (
+              <button type="button" className="w-full text-center text-[14px] text-blue-900 hover:underline" onClick={() => { setHere(true); setError(null); }}>
+                Pas d’accès à l’e-mail ? Choisir un nouveau mot de passe depuis cet ordinateur
+              </button>
+            )}
+            {(auth.accounts || auth.mailReset || (auth.desktop && !auth.cloud)) && (
+              <button type="button" className="w-full text-center text-[14px] text-blue-900 hover:underline" onClick={() => { setRecover(!recover); setHere(false); setCodeSent(false); setResetCode(''); setError(null); }}>
                 {recover ? 'Retour à la connexion' : 'Mot de passe oublié ?'}
               </button>
             )}

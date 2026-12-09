@@ -121,6 +121,21 @@ router.post('/account-recover', rateLimit({ windowMs: 15 * 60_000, max: 10 }), (
 });
 
 /**
+ * Mot de passe unique oublié, logiciel installé : nouveau mot de passe choisi depuis l'ordinateur lui-même
+ * (comme pour les comptes ; les données sont de toute façon sur ce disque). Ferme les autres sessions.
+ */
+router.post('/admin-recover', rateLimit({ windowMs: 15 * 60_000, max: 10 }), (req, res) => {
+  if (isCloud || !isDesktop() || !isLocal(req)) return res.status(403).json({ error: 'local_only', message: 'À faire depuis l’ordinateur où le logiciel est installé.' });
+  if (passwordSource() !== 'hash') return res.status(409).json({ error: 'not_single', message: 'Utilisez « Mot de passe oublié » avec votre adresse e-mail.' });
+  const password = String(req.body?.password ?? '');
+  if (password.length < 8) return res.status(422).json({ error: 'validation', message: 'Le mot de passe doit contenir au moins 8 caractères.' });
+  setSetting('passwordHash', hashPassword(password));
+  db.prepare("DELETE FROM sessions WHERE role = 'admin'").run();
+  openAdminSession(req, res);
+  res.json({ ok: true });
+});
+
+/**
  * Mot de passe oublié, par e-mail : un code à 6 chiffres (15 minutes, 5 essais, usage unique) est envoyé à
  * l'adresse du compte — ou, avec le mot de passe unique, à l'adresse de récupération (Réglages). Le mot de passe
  * lui-même n'est jamais envoyé : le logiciel n'en garde qu'une empreinte. Codes gardés en mémoire seulement.

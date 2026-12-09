@@ -457,6 +457,8 @@ avant chaque mise en ligne.
 - Réglages › **E-mail de récupération du mot de passe** : serveur d'envoi (SMTP) de l'université ou de la messagerie,
   port, sécurité (STARTTLS / SSL), identifiant, mot de passe, adresse d'expédition, bouton « Tester ». Ces réglages
   restent sur l'ordinateur (ils ne partent pas avec « Passer la main »). Aucun autre e-mail n'est envoyé par le logiciel.
+- Mot de passe unique oublié, sans e-mail configuré : « Mot de passe oublié ? » permet d'en choisir un nouveau depuis
+  l'ordinateur où le logiciel est installé, comme pour les comptes (2.3.1).
 
 ## Version 2.2.1 : la fiche Excel du logiciel est celle du département
 
