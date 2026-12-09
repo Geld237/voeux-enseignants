@@ -7,12 +7,14 @@
  * coordonnées, ses vœux, ses disponibilités coloriées et ses remarques. Relue par parseFicheWorkbook.
  */
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import ExcelJS from 'exceljs';
 import { activeSemesters } from '../../shared/levels.js';
 import { slotKey } from '../../shared/schemas.js';
 import { weeksToText } from './excelFiche.js';
 
-const TEMPLATE = new URL('../assets/fiche-departement.xlsx', import.meta.url);
+// chemin texte (et non URL) : lisible aussi dans l'archive asar de la version bureau
+const TEMPLATE = fileURLToPath(new URL('../assets/fiche-departement.xlsx', import.meta.url));
 const FIRST_ROW = 12;
 const ROWS = 8; // lignes 12 à 19
 const GRID_ROW = 23; // premier créneau ; 7 lignes (23 à 29)
