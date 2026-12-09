@@ -16,9 +16,9 @@ import { weeksToText } from './excelFiche.js';
 // chemin texte (et non URL) : lisible aussi dans l'archive asar de la version bureau
 const TEMPLATE = fileURLToPath(new URL('../assets/fiche-departement.xlsx', import.meta.url));
 const FIRST_ROW = 12;
-const ROWS = 8; // lignes 12 à 19
+const ROWS = 8; // lignes 12 à 19 du modèle (plus si l'enseignant a plus de vœux)
 const GRID_ROW = 23; // premier créneau ; 7 lignes (23 à 29)
-const GRID_ROWS = 7;
+const GRID_ROWS = 7; // créneaux du modèle (plus si la campagne en a plus)
 const DAY_COLS = [['I', 'L'], ['M', 'O'], ['P', 'S'], ['T', 'V'], ['W', 'W']];
 const LIST_COL = 27; // AA
 const COLORS = { unavailable: 'FFFF0000', avoid: 'FFFFC000', possible: 'FF92D050', preferred: 'FF00B050' };
@@ -36,6 +36,44 @@ export function ficheSemesters(config, chosen) {
   const active = activeSemesters(config);
   const keep = Array.isArray(chosen) && chosen.length ? active.filter((s) => chosen.includes(s.key)) : active;
   return { active, keep: keep.length ? keep : active };
+}
+
+/* ---------- insertion de lignes dans le modèle (styles, cases fusionnées et formules suivent) ---------- */
+
+const shiftRef = (ref, after, n) => ref.replace(/(\$?[A-Z]{1,3}\$?)(\d+)/g, (m, col, row) => (Number(row) > after ? `${col}${Number(row) + n}` : m));
+const setRow = (ref, row) => ref.replace(/(\$?[A-Z]{1,3}\$?)\d+/g, `$1${row}`);
+
+/** Insère `n` lignes après la ligne `after`, copies de la ligne `after` (style, hauteur, fusions horizontales, formules). */
+function insertRowsAfter(ws, after, n) {
+  if (n <= 0) return;
+  const m = ws.model;
+  const shiftCell = (c, row) => {
+    const out = { ...c, address: row ? setRow(c.address, row) : shiftRef(c.address, after, n) };
+    if (out.master) out.master = row ? setRow(out.master, row) : shiftRef(out.master, after, n);
+    if (out.formula) out.formula = row ? out.formula.replace(new RegExp(`(\\$?[A-Z]{1,3}\\$?)${after}\\b`, 'g'), `$1${row}`) : shiftRef(out.formula, after, n);
+    if (out.sharedFormula) delete out.sharedFormula;
+    return out;
+  };
+  const model = m.rows.find((r) => r.number === after);
+  const rows = m.rows.map((r) => (r.number > after ? { ...r, number: r.number + n, cells: r.cells.map((c) => shiftCell(c)) } : r));
+  for (let k = 1; k <= n; k += 1) {
+    if (model) rows.push({ ...model, number: after + k, cells: model.cells.map((c) => ({ ...shiftCell(c, after + k), value: c.formula ? undefined : null })) });
+  }
+  rows.sort((a, b) => a.number - b.number);
+  const merges = [];
+  for (const range of m.merges) {
+    const [a, b] = range.split(':');
+    const top = Number(a.match(/\d+/)[0]);
+    const bottom = Number(b.match(/\d+/)[0]);
+    if (top > after) merges.push(shiftRef(range, after, n));
+    else if (bottom > after) merges.push(`${a}:${shiftRef(b, after, n)}`); // fusion qui traverse : agrandie
+    else {
+      merges.push(range);
+      if (top === after && bottom === after) for (let k = 1; k <= n; k += 1) merges.push(setRow(range, after + k));
+    }
+  }
+  ws._merges = {}; // le setter d'ExcelJS ajoute les fusions sans retirer les anciennes
+  ws.model = { ...m, rows, mergeCells: merges };
 }
 
 function setFill(ws, row, [from, to], argb) {
@@ -59,6 +97,23 @@ export async function buildDepartmentFiche({ campaign, courses, teacher = null, 
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(readFileSync(TEMPLATE));
   const ws = wb.worksheets[0];
+
+  // Vœux de l'enseignant (une ligne par ressource) et créneaux : lignes ajoutées si le modèle n'en a pas assez
+  const rows = [];
+  for (const w of draft?.wishes || []) {
+    const c = list.find((x) => x.id === w.courseId);
+    if (c) rows.push({ c, w });
+  }
+  const extraSlots = Math.max(0, cfg.slots.length - GRID_ROWS);
+  const extraWishes = Math.max(0, rows.length - ROWS);
+  insertRowsAfter(ws, GRID_ROW + GRID_ROWS - 1, extraSlots); // d'abord la grille (plus bas), puis le tableau
+  insertRowsAfter(ws, FIRST_ROW + ROWS - 1, extraWishes);
+  const wishRows = ROWS + extraWishes;
+  const gridRow = GRID_ROW + extraWishes;
+  const gridRows = GRID_ROWS + extraSlots;
+  const notesRow = 31 + extraWishes + extraSlots;
+  const totalRow = FIRST_ROW + wishRows;
+  ws.getCell(`X${totalRow}`).value = { formula: `SUM(X${FIRST_ROW}:X${totalRow - 1})` };
   ws.name = `FICHE VOEUX ${keep.map((s) => s.key).join('-')}`.slice(0, 31);
   wb.creator = 'Vœux enseignants';
   wb.calcProperties = { ...(wb.calcProperties || {}), fullCalcOnLoad: true };
@@ -88,12 +143,7 @@ export async function buildDepartmentFiche({ campaign, courses, teacher = null, 
   const rng = `$AA$2:$AC$${last}`;
 
   /* Vœux de l'enseignant : une ligne par ressource */
-  const rows = [];
-  for (const w of draft?.wishes || []) {
-    const c = list.find((x) => x.id === w.courseId);
-    if (c) rows.push({ c, w });
-  }
-  for (let i = 0; i < ROWS; i += 1) {
+  for (let i = 0; i < wishRows; i += 1) {
     const r = FIRST_ROW + i;
     ws.getCell(`A${r}`).dataValidation = {
       type: 'list', allowBlank: true, showErrorMessage: false, showInputMessage: true,
@@ -134,21 +184,21 @@ export async function buildDepartmentFiche({ campaign, courses, teacher = null, 
 
   /* Grille des disponibilités : créneaux de la campagne, cases coloriées */
   const days = cfg.days.slice(0, DAY_COLS.length);
-  for (let j = 0; j < GRID_ROWS; j += 1) {
+  for (let j = 0; j < gridRows; j += 1) {
     const slot = cfg.slots[j];
     days.forEach((d, i) => {
       const [from, to] = DAY_COLS[i];
-      ws.getCell(`${from}${GRID_ROW + j}`).value = slot ? slotLabel(slot) : null;
+      ws.getCell(`${from}${gridRow + j}`).value = slot ? slotLabel(slot) : null;
       const lvl = slot && draft?.availability?.[slotKey(d.key, slot)];
-      setFill(ws, GRID_ROW + j, [from, to], lvl ? COLORS[lvl] : null);
+      setFill(ws, gridRow + j, [from, to], lvl ? COLORS[lvl] : null);
     });
   }
 
   /* Remarques */
   const notes = [draft?.comment, draft?.availabilityNote].filter(Boolean).join('\n');
   if (notes) {
-    ws.getCell('A31').value = notes;
-    ws.getCell('A31').alignment = { wrapText: true, vertical: 'top' };
+    ws.getCell(`A${notesRow}`).value = notes;
+    ws.getCell(`A${notesRow}`).alignment = { wrapText: true, vertical: 'top' };
   }
 
   /* Coordonnées */
@@ -159,5 +209,5 @@ export async function buildDepartmentFiche({ campaign, courses, teacher = null, 
     ws.getCell('G5').value = teacher.phone || '';
   }
 
-  return { buffer: await wb.xlsx.writeBuffer(), dropped: Math.max(0, rows.length - ROWS), slotsDropped: Math.max(0, cfg.slots.length - GRID_ROWS) };
+  return { buffer: await wb.xlsx.writeBuffer() };
 }

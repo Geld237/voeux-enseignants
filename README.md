@@ -461,6 +461,8 @@ avant chaque mise en ligne.
 - Fiche pré-remplie : nom, prénom, e-mail, téléphone, vœux (CM, TD, TP, semaines, évaluation), disponibilités coloriées
   (rouge impossible, orange à éviter, vert possible) et remarques ; relue à l'identique par l'import.
 - L'ancien modèle reste disponible (« Modèle détaillé (plusieurs onglets) »).
+- Plus de 8 ressources ou plus de 7 créneaux : la fiche pré-remplie ajoute les lignes nécessaires (mise en forme,
+  formules et total compris), rien n'est perdu (2.2.2).
 
 ## Version 2.1.1 : fiche de vœux du département, import plus sûr
 

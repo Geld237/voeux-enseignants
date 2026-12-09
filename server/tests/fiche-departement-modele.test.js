@@ -102,3 +102,29 @@ test('fiche pré-remplie : relue à l’identique par l’import', async () => {
   await wb.xlsx.load(app.body);
   assert.ok(wb.worksheets.length > 1);
 });
+
+test('plus de 8 ressources et plus de 7 créneaux : lignes ajoutées, rien de perdu', async () => {
+  const { buildDepartmentFiche } = await import('../lib/ficheDepartement.js');
+  const c = structuredClone(R.getCurrentCampaign());
+  c.config.slots = ['08:00-09:00', '09:00-10:30', '10:30-12:00', '12:00-13:00', '13:00-14:30', '14:30-16:00', '16:00-17:30', '17:30-19:00', '19:00-20:00'];
+  const courses = R.getCourses(c.id, { activeOnly: true }).slice(0, 11);
+  const draft = {
+    wishes: courses.map((x, i) => ({ courseId: x.id, interventions: [{ type: 'TD', groups: [], anyGroups: 1, hoursPerGroup: 3 + i, sessionLength: 1.5, weeks: [], anyWeeks: true }], evaluation: { kind: 'none' } })),
+    availability: { 'MON|19:00-20:00': 'unavailable', 'FRI|08:00-09:00': 'avoid' },
+    comment: 'Note de fin',
+  };
+  const { buffer } = await buildDepartmentFiche({ campaign: c, courses, teacher: { lastName: 'ESSAI', firstName: 'Paul', email: 'p@exemple.fr' }, draft });
+  const p = await parseFicheWorkbook(Buffer.from(buffer), { campaign: c, courses, allCourses: courses });
+  assert.equal(p.draft.wishes.length, 11);
+  assert.deepEqual(p.draft.wishes.map((w) => w.interventions[0].hoursPerGroup), courses.map((_, i) => 3 + i));
+  assert.equal(p.draft.availability['MON|19:00-20:00'], 'unavailable');
+  assert.equal(p.draft.availability['FRI|08:00-09:00'], 'avoid');
+  assert.equal(p.draft.comment, 'Note de fin');
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.from(buffer));
+  const ws = wb.worksheets[0];
+  assert.equal(ws.getCell('X23').value.formula, 'SUM(X12:X22)');
+  assert.equal(ws.getCell('N22').value.formula, 'K22*L22*M22');
+  assert.equal(ws.getCell('I34').value, '19h - 20h');
+  assert.ok(ws.getCell('L34').isMerged);
+});
