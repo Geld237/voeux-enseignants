@@ -449,7 +449,7 @@ avant chaque mise en ligne.
   universitaire 2026-2027 des semestres pairs (S6 dès le 7/12, S2 et S4 dès le 11/01, vacances d'hiver S6-S7 et de
   printemps S14-S15, soutenances de juin), à vérifier avant d'enregistrer.
 
-## Version 2.0.1 : fiche de vœux du département, import plus sûr
+## Version 2.1.1 : fiche de vœux du département, import plus sûr
 
 - Fiche du département sur **un seul onglet** : la liste déroulante « code — intitulé » de la colonne « Code ressource »
   est reconnue ; les colonnes masquées (listes) ne sont jamais lues comme des remarques ; un NOM / Prénom / Mail laissé
