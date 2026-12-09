@@ -9,6 +9,7 @@ import { useOutletContext } from 'react-router-dom';
 import { api } from '../../api.js';
 import { WEEK_KINDS, buildWeeks } from '@shared/calendar.js';
 import { DEFAULT_SLOTS } from '@shared/schemas.js';
+import { geaWeeks, weeksLookLike } from '@shared/calendarGea.js';
 import { Alert, Button, Card, Field, Segmented, Select, inputClass } from '../../components/ui.jsx';
 import { Feedback, Loading, PageTitle, useAction } from './common.jsx';
 
@@ -28,6 +29,7 @@ export default function AdminCalendar() {
   const [range, setRange] = useState({ start: '', end: '' });
   const [dirty, setDirtyLocal] = useState(false);
   const [rangeError, setRangeError] = useState(null);
+  const [swapped, setSwapped] = useState(null); // semaines remplacées au changement de parité
   const setDirty = (v) => {
     setDirtyLocal(v);
     setLayoutDirty(v);
@@ -108,8 +110,20 @@ export default function AdminCalendar() {
           <h2 className="font-semibold">Niveaux et semestres</h2>
           <p className="text-sm text-slate-500">Choisissez les semestres concernés par cette campagne, puis les dates de chaque niveau. Les enseignants ne voient que les ressources des semestres actifs.</p>
         </div>
-        <Segmented value={form.parity} name="Parité" onChange={(v) => set({ parity: v })}
+        <Segmented value={form.parity} name="Parité" onChange={(v) => {
+          // Semaines du calendrier 2026-2027 de l'autre parité : remplacées par celles du semestre choisi
+          if (v !== form.parity && weeksLookLike(form.weeks, form.parity)) {
+            set({ parity: v, weeks: geaWeeks(v) });
+            setSwapped(v);
+          } else set({ parity: v });
+        }}
           options={[{ value: 'odd', label: 'Impairs (S1 · S3 · S5)' }, { value: 'even', label: 'Pairs (S2 · S4 · S6)' }]} />
+        {swapped && (
+          <Alert tone="info">
+            Semaines remplacées par celles des semestres {swapped === 'even' ? 'pairs (S6 dès le 7/12, S2 et S4 dès le 11/01, jusqu’aux soutenances de juin)' : 'impairs (rentrée de septembre → évaluations de janvier)'}
+            {' '}d’après le calendrier universitaire 2026-2027 : vérifiez-les plus bas, puis enregistrez.
+          </Alert>
+        )}
         <div className="grid gap-3 lg:grid-cols-3">
           {form.levels.map((l, i) => {
             const P = form.parity === 'odd' ? 'Odd' : 'Even';

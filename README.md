@@ -439,3 +439,12 @@ avant chaque mise en ligne.
 - Sauvegardes locales par défaut (dossier « sauvegardes »), à l'ouverture, toutes les 2 heures, à la fermeture.
 - L'espace en ligne Cloudflare a été arrêté et ses données supprimées le 8 décembre 2026, après récupération et
   vérification des données sur les ordinateurs de l'équipe.
+
+## Version 2.1 : fiche du département pour les semestres pairs
+
+- **Fiche Excel du département** (un seul onglet) : semaines écrites « S3 à S7 », « S3-S10 », « S3, S5 et S8 »
+  comprises ; évaluation « Durée + n° de semaine » (« 1h30 S14 ») lue en durée et semaine, avec un signalement si la
+  semaine tombe en vacances ; grille sur l'ancienne ou la nouvelle grille horaire.
+- **Passage en semestres pairs** (Organisation › Calendrier) : les semaines sont remplacées par celles du calendrier
+  universitaire 2026-2027 des semestres pairs (S6 dès le 7/12, S2 et S4 dès le 11/01, vacances d'hiver S6-S7 et de
+  printemps S14-S15, soutenances de juin), à vérifier avant d'enregistrer.

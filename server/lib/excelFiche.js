@@ -269,9 +269,11 @@ export function weeksToText(weeks = []) {
   return parts.join(', ');
 }
 function parseWeeks(s, config) {
-  const t = norm(s).replace(/[\u2010-\u2015]/g, '-').replace(/\s*(?:-|\ba\b)\s*/g, '-');
+  // « S3 à S7 », « S3-S10 », « S3, S5 et S8 », « semaines 3 au 7 », « indifférent »…
+  const t = norm(s).replace(/[\u2010-\u2015]/g, '-').replace(/\b(semaines?|sem\.?)\s*/g, 's').replace(/\s*(?:-|\ba\b|\bau\b)\s*/g, '-')
+    .replace(/\bet\b/g, ',').replace(/\.$/, '').trim();
   if (!t) return { weeks: [], any: false };
-  if (t.startsWith('indiff') || t === 'au choix') return { weeks: [], any: true };
+  if (t.startsWith('indiff') || t === 'au choix' || /^tou(te|s)/.test(t)) return { weeks: [], any: true };
   const known = config.weeks.map((w) => w.week);
   const out = new Set();
   for (const part of t.replace(/s/g, '').split(/[,;/ ]+/).filter(Boolean)) {
@@ -681,7 +683,20 @@ function parseDepartmentSheet(ws, { campaign, courses, allCourses }) {
     const ev = cell(r, evalCol);
     if (ev) {
       const t = norm(ev);
-      w.evaluation = { ...w.evaluation, kind: /commun/.test(t) ? 'common' : /oral|soutenance/.test(t) ? 'oral' : 'in_class', note: ev.slice(0, 300) };
+      // « Durée + n° de semaine » : « 1h30 S14 », « 2 h - semaine 12 », « oral 20 min S10 »…
+      const dm = t.match(/(\d+(?:[.,]\d+)?)\s*h\s*(\d{1,2})?/);
+      const mm = !dm && t.match(/(\d{2,3})\s*min/);
+      const dur = dm ? Number(dm[1].replace(',', '.')) + (dm[2] ? Number(dm[2]) / 60 : 0) : mm ? Number(mm[1]) / 60 : null;
+      const wm = t.match(/\bs(?:em(?:aines?)?\.?)?\s*\d{1,2}(?:\s*(?:-|a|au|,|et)\s*s?\s*\d{1,2})*/);
+      const ew = wm ? parseWeeks(wm[0], cfg) : { weeks: [] };
+      if (wm && !(ew.weeks || []).length) issues.push(`${where} : ${course.code}, évaluation « ${ev} » : semaine hors période de cours (vacances ?) — à préciser.`);
+      w.evaluation = {
+        ...w.evaluation,
+        kind: /commun/.test(t) ? 'common' : /oral|soutenance/.test(t) ? 'oral' : 'in_class',
+        duration: dur && dur >= 0.25 && dur <= 8 ? Math.round(dur * 100) / 100 : w.evaluation.duration ?? null,
+        weeks: (ew.weeks || []).slice(0, 10),
+        note: ev.slice(0, 300),
+      };
     }
     if (!w.interventions.length) {
       issues.push(`${where} : ${course.code} sans heures de CM, TD ou TP lisibles — ligne ignorée.`);

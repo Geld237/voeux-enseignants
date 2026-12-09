@@ -10,6 +10,7 @@ import { db, previousVersion } from './connection.js';
 import { catalogue } from './catalogue-gea.js';
 import { fileURLToPath } from 'node:url';
 import { isoWeekMonday } from '../../shared/calendar.js';
+import { geaWeeks } from '../../shared/calendarGea.js';
 import { DEFAULT_SLOTS, remapAvailability } from '../../shared/schemas.js';
 
 /* ---------- Calendrier ---------- */
@@ -20,29 +21,8 @@ import { DEFAULT_SLOTS, remapAvailability } from '../../shared/schemas.js';
  * À ajuster selon le calendrier universitaire officiel.
  */
 function buildWeeks() {
-  // Calendrier universitaire 2026-2027 du département (semestres impairs) ; libellés : événements de la semaine.
-  const spec = [
-    [2026, 36, 'intro', 'Rentrée : BUT1 me 2/09, BUT2-BUT3 je 3/09 ; intégration BUT1'],
-    [2026, 37, 'teaching', 'Début des cours des trois années'],
-    [2026, 38, 'teaching', 'Période 1'],
-    [2026, 39, 'teaching', 'Période 1'],
-    [2026, 40, 'teaching', 'Réunion pédagogique 2 (lu 28/09)'],
-    [2026, 41, 'teaching', 'Période 1'],
-    [2026, 42, 'teaching', 'Élections / conseil de département (je 15/10)'],
-    [2026, 43, 'teaching', 'Période 1'],
-    [2026, 44, 'holiday', 'Vacances de la Toussaint'],
-    [2026, 45, 'teaching', 'Quelques contrôles communs S1, S3, S5 + cours'],
-    [2026, 46, 'teaching', 'Me 11/11 férié'],
-    [2026, 47, 'teaching', 'Conseil de département 1 (ma 17/11)'],
-    [2026, 48, 'teaching', 'Période 2'],
-    [2026, 49, 'teaching', 'Dernière semaine de cours du S5'],
-    [2026, 50, 'teaching', 'Début du S6 ; posters BUT1-BUT2 (ve 11/12)'],
-    [2026, 51, 'teaching', 'Contrôles S1, S3, derniers S5 + cours'],
-    [2026, 52, 'holiday', 'Vacances de Noël'],
-    [2026, 53, 'holiday', 'Vacances de Noël'],
-    [2027, 1, 'exam', 'SAÉ 1.02/1.03, contrôles S3, soutenance SAÉ 1.01'],
-  ];
-  return spec.map(([year, week, kind, label]) => ({ year, week, kind, label, monday: isoWeekMonday(year, week) }));
+  // Calendrier universitaire 2026-2027 du département (semestres impairs) : voir shared/calendarGea.js
+  return geaWeeks('odd');
 }
 
 /**
