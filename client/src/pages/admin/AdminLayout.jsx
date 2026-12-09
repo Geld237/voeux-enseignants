@@ -264,6 +264,9 @@ function AdminLogin({ auth, onLogged }) {
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [recover, setRecover] = useState(false); // mot de passe oublié
+  const byMail = recover && auth.mailReset && !auth.cloud; // code reçu par e-mail
+  const [codeSent, setCodeSent] = useState(false);
+  const [resetCode, setResetCode] = useState('');
   const setup = auth.needsSetup || recover;
   const cloudSetup = (auth.needsSetup && auth.cloud) || (recover && auth.cloud); // code d'installation / de secours
   const withEmail = auth.accounts || cloudSetup || recover;
@@ -271,10 +274,23 @@ function AdminLogin({ auth, onLogged }) {
   async function submit(e) {
     e.preventDefault();
     setError(null);
+    if (byMail && !codeSent) {
+      setBusy(true);
+      try {
+        await api('POST', '/api/auth/password-reset/request', { email });
+        setCodeSent(true);
+      } catch (err) {
+        setError(errorMessage(err));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
     if (setup && password !== confirm) return setError('Les deux mots de passe ne correspondent pas.');
     setBusy(true);
     try {
-      if (recover) await api('POST', '/api/auth/account-recover', { code, name, email, password });
+      if (byMail) await api('POST', '/api/auth/password-reset/confirm', { email, code: resetCode, password });
+      else if (recover) await api('POST', '/api/auth/account-recover', { code, name, email, password });
       else if (cloudSetup) await api('POST', '/api/auth/account-setup', { code, name, email, password });
       else await api('POST', setup ? '/api/auth/admin-setup' : '/api/auth/admin-login', withEmail ? { email, password } : { password });
       onLogged();
@@ -294,7 +310,8 @@ function AdminLogin({ auth, onLogged }) {
         <img src="/apple-touch-icon.png" alt="" className="mx-auto mb-4 size-20 rounded-[18px] shadow-md" />
         <h1 className="text-[28px] font-bold tracking-tight">{recover ? 'Mot de passe oublié' : setup ? 'Bienvenue' : 'Équipe programme'}</h1>
         <p className="mt-1 text-[15px] text-slate-500">
-          {recover ? (auth.cloud ? 'Avec le code de secours, choisissez un nouveau mot de passe.' : 'Depuis cet ordinateur, choisissez un nouveau mot de passe.')
+          {byMail ? (codeSent ? `Si cette adresse correspond à ${auth.accounts ? 'un compte' : 'l’adresse de récupération'}, un code à 6 chiffres vient d’y être envoyé (valable 15 minutes).` : `Indiquez ${auth.accounts ? 'l’adresse e-mail de votre compte' : 'l’adresse de récupération'} : vous recevrez un code pour choisir un nouveau mot de passe.`)
+            : recover ? (auth.cloud ? 'Avec le code de secours, choisissez un nouveau mot de passe.' : 'Depuis cet ordinateur, choisissez un nouveau mot de passe.')
             : cloudSetup ? 'Créez le premier compte de l’équipe. Vous inviterez ensuite vos collègues depuis Réglages.'
             : setup ? 'Créez le mot de passe qui protégera l’espace de gestion.' : 'Répartition, calendrier, groupes, salles et suivi des fiches.'}
         </p>
@@ -323,7 +340,13 @@ function AdminLogin({ auth, onLogged }) {
                 <input type="email" autoComplete="username" className={inputClass(!!error)} value={email} onChange={(e) => setEmail(e.target.value)} autoFocus={!cloudSetup} />
               </Field>
             )}
-            <Field label={setup ? `Nouveau mot de passe (${cloudSetup || recover ? 10 : 8} caractères minimum)` : 'Mot de passe'}>
+            {byMail && codeSent && (
+              <Field label="Code reçu par e-mail" hint={<button type="button" className="text-blue-900 hover:underline" onClick={() => { setCodeSent(false); setResetCode(''); setError(null); }}>Pas reçu ? Renvoyer un code</button>}>
+                <input inputMode="numeric" maxLength={6} className={`${inputClass(!!error)} font-mono tracking-[0.3em]`} value={resetCode} onChange={(e) => setResetCode(e.target.value.replace(/\D/g, ''))} autoComplete="one-time-code" autoFocus />
+              </Field>
+            )}
+            {!(byMail && !codeSent) && <>
+            <Field label={setup ? `Nouveau mot de passe (${(cloudSetup || recover) && auth.accounts ? 10 : 8} caractères minimum)` : 'Mot de passe'}>
               <input type="password" autoComplete={setup ? 'new-password' : 'current-password'} className={inputClass(!!error)} value={password}
                 onChange={(e) => setPassword(e.target.value)} autoFocus={!withEmail} />
             </Field>
@@ -332,13 +355,14 @@ function AdminLogin({ auth, onLogged }) {
                 <input type="password" autoComplete="new-password" className={inputClass(!!error)} value={confirm} onChange={(e) => setConfirm(e.target.value)} />
               </Field>
             )}
+            </>}
             {error && <Alert tone="error">{error}</Alert>}
             {auth.demoPassword && <Alert tone="warning">Mode démonstration : le mot de passe est <strong>demo</strong>.</Alert>}
-            <Button type="submit" size="lg" disabled={busy || !password || (withEmail && !email) || (cloudSetup && !code)} className="w-full">
-              {busy ? 'Un instant…' : recover ? 'Changer le mot de passe' : setup ? 'Créer et continuer' : 'Se connecter'}
+            <Button type="submit" size="lg" disabled={busy || (withEmail && !email) || (byMail ? codeSent && (resetCode.length !== 6 || !password) : !password || (cloudSetup && !code))} className="w-full">
+              {busy ? 'Un instant…' : byMail && !codeSent ? 'Recevoir un code par e-mail' : recover ? 'Changer le mot de passe' : setup ? 'Créer et continuer' : 'Se connecter'}
             </Button>
-            {auth.accounts && (
-              <button type="button" className="w-full text-center text-[14px] text-blue-900 hover:underline" onClick={() => { setRecover(!recover); setError(null); }}>
+            {(auth.accounts || auth.mailReset) && (
+              <button type="button" className="w-full text-center text-[14px] text-blue-900 hover:underline" onClick={() => { setRecover(!recover); setCodeSent(false); setResetCode(''); setError(null); }}>
                 {recover ? 'Retour à la connexion' : 'Mot de passe oublié ?'}
               </button>
             )}

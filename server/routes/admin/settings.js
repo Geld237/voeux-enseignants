@@ -12,6 +12,8 @@ import * as B from '../../lib/backup.js';
 import { handoffStatus, lastChange } from '../../lib/changes.js';
 import { appUrl, getSetting, setSetting, lanAddresses, isDesktop, localOnly, passwordSource, checkPassword, hashPassword, demoMode } from '../../lib/settings.js';
 import { conflict, parse, str } from './common.js';
+import { mailView, sendMail } from '../../lib/mail.js';
+import * as U from '../../lib/users.js';
 
 const router = Router();
 
@@ -43,6 +45,7 @@ function settingsView() {
     backupDir: B.backupDir(),
     backupLast: B.lastBackup(),
     backups: isDesktop() ? B.listBackups().slice(0, 10) : [],
+    mail: isCloud ? null : mailView(),
   };
 }
 
@@ -92,6 +95,44 @@ router.post('/settings/backup/restore', (req, res) => {
   if (!B.listBackups().some((b) => b.name === name)) return res.status(404).json({ error: 'not_found', message: 'Sauvegarde introuvable.' });
   fs.writeFileSync(`${dbPath}.restaurer`, path.join(B.backupDir(), name));
   res.json({ ok: true });
+});
+
+/* ---------- e-mail de récupération du mot de passe (serveur d'envoi de l'université) ---------- */
+
+const email = z.string().trim().max(254).refine((v) => !v || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v), 'Adresse e-mail invalide');
+const mailSchema = z.object({
+  smtpHost: z.string().trim().max(200).refine((v) => !v || /^[a-z0-9.-]+$/i.test(v), 'Adresse du serveur invalide (ex. smtp.univ.fr)'),
+  smtpPort: z.string().trim().refine((v) => !v || (/^\d{1,5}$/.test(v) && Number(v) > 0 && Number(v) < 65536), 'Port invalide (souvent 587 ou 465)'),
+  smtpSecurity: z.enum(['starttls', 'ssl', 'none']),
+  smtpUser: z.string().trim().max(254),
+  smtpPass: z.string().max(500).optional(),
+  mailFrom: z.string().trim().max(254),
+  recoveryEmail: email.optional(),
+});
+
+router.put('/settings/mail', (req, res) => {
+  if (isCloud) return res.status(404).json({ error: 'not_found' });
+  const d = parse(mailSchema, req.body, res);
+  if (!d) return;
+  if (d.smtpHost && !d.mailFrom && !d.smtpUser) return res.status(422).json({ error: 'validation', message: 'Indiquez l’adresse d’expédition.' });
+  for (const k of ['smtpHost', 'smtpPort', 'smtpSecurity', 'smtpUser', 'mailFrom']) setSetting(k, d[k]);
+  if (d.smtpPass !== undefined && d.smtpPass !== '') setSetting('smtpPass', d.smtpPass);
+  if (!d.smtpHost) setSetting('smtpPass', ''); // envoi désactivé : le mot de passe du serveur est effacé
+  if (d.recoveryEmail !== undefined) setSetting('recoveryEmail', d.recoveryEmail.toLowerCase());
+  res.json(settingsView());
+});
+
+router.post('/settings/mail/test', async (req, res) => {
+  if (isCloud) return res.status(404).json({ error: 'not_found' });
+  const me = U.userOfSession(req.cookies?.sid);
+  const to = String(req.body?.to || me?.email || getSetting('recoveryEmail') || '').trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) return res.status(422).json({ error: 'validation', message: 'Indiquez l’adresse à laquelle envoyer le message de test.' });
+  try {
+    await sendMail({ to, subject: 'Vœux enseignants — message de test', text: 'Ce message confirme que le logiciel « Vœux enseignants » peut envoyer le code « Mot de passe oublié ».' });
+  } catch (e) {
+    return res.status(502).json({ error: 'mail_failed', message: e.message });
+  }
+  res.json({ ok: true, to });
 });
 
 router.put('/password', (req, res) => {

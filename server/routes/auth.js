@@ -11,10 +11,11 @@ import { Router } from 'express';
 import { verifyToken } from '../lib/tokens.js';
 import { createSession, destroySession, getSession, cookieOptions, SESSION_COOKIE } from '../lib/sessions.js';
 import { rateLimit } from '../lib/rateLimit.js';
-import { checkPassword, hashPassword, isDesktop, localOnly, passwordSource, setSetting } from '../lib/settings.js';
-import { isCloud } from '../db/connection.js';
+import { checkPassword, getSetting, hashPassword, isDesktop, localOnly, passwordSource, setSetting } from '../lib/settings.js';
+import { db, isCloud } from '../db/connection.js';
 import * as U from '../lib/users.js';
 import { isLocal } from '../lib/local.js';
+import { mailConfigured, resetEmail, sendMail } from '../lib/mail.js';
 
 const router = Router();
 
@@ -72,6 +73,7 @@ router.get('/admin', (req, res) => {
   res.json({
     admin: s?.role === 'admin', demoPassword: source === 'demo', needsSetup: !source, canSetup: !source && canSetupHere(req),
     desktop: isDesktop(), localOnly: localOnly(), cloud: isCloud, accounts: source === 'accounts',
+    mailReset: !isCloud && Boolean(source) && source !== 'demo' && source !== 'env' && mailConfigured(),
     user: s?.role === 'admin' ? U.userOfSession(req.cookies?.[SESSION_COOKIE]) : null,
   });
 });
@@ -116,6 +118,81 @@ router.post('/account-recover', rateLimit({ windowMs: 15 * 60_000, max: 10 }), (
   } catch (e) {
     res.status(422).json({ error: 'validation', message: e.message });
   }
+});
+
+/**
+ * Mot de passe oublié, par e-mail : un code à 6 chiffres (15 minutes, 5 essais, usage unique) est envoyé à
+ * l'adresse du compte — ou, avec le mot de passe unique, à l'adresse de récupération (Réglages). Le mot de passe
+ * lui-même n'est jamais envoyé : le logiciel n'en garde qu'une empreinte. Codes gardés en mémoire seulement.
+ */
+const resetCodes = new Map(); // e-mail → { hash, expires, tries }
+const RESET_TTL = 15 * 60_000;
+const normMail = (e) => String(e || '').trim().toLowerCase();
+const codeHash = (c) => crypto.createHash('sha256').update(String(c)).digest();
+function resetTarget(email) {
+  const e = normMail(email);
+  if (!U.validEmail(e)) return null;
+  const src = passwordSource();
+  if (src === 'accounts') {
+    const u = db.prepare('SELECT * FROM users WHERE email = ? AND password_hash IS NOT NULL').get(e);
+    return u ? { kind: 'account', email: e, user: u } : null;
+  }
+  if (src === 'hash') return normMail(getSetting('recoveryEmail')) === e ? { kind: 'single', email: e } : null;
+  return null;
+}
+const resetAllowed = (req) => !isCloud && (!isDesktop() || isLocal(req));
+
+router.post('/password-reset/request', rateLimit({ windowMs: 15 * 60_000, max: 5 }), async (req, res) => {
+  if (!resetAllowed(req)) return res.status(403).json({ error: 'forbidden', message: 'À faire depuis l’ordinateur où le logiciel est installé.' });
+  if (!mailConfigured()) return res.status(409).json({ error: 'mail_not_configured', message: 'L’envoi des e-mails n’est pas configuré sur cet ordinateur.' });
+  const t = resetTarget(req.body?.email);
+  // Même réponse que l'adresse soit connue ou non (on ne révèle pas qui a un compte).
+  if (t) {
+    const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+    resetCodes.set(t.email, { hash: codeHash(code), expires: Date.now() + RESET_TTL, tries: 0 });
+    try {
+      await sendMail({ to: t.email, ...resetEmail(code) });
+    } catch (e) {
+      resetCodes.delete(t.email);
+      return res.status(502).json({ error: 'mail_failed', message: e.message });
+    }
+  }
+  res.json({ ok: true });
+});
+
+router.post('/password-reset/confirm', rateLimit({ windowMs: 15 * 60_000, max: 20 }), (req, res) => {
+  if (!resetAllowed(req)) return res.status(403).json({ error: 'forbidden', message: 'À faire depuis l’ordinateur où le logiciel est installé.' });
+  const email = normMail(req.body?.email);
+  const entry = resetCodes.get(email);
+  const given = String(req.body?.code || '').replace(/\s/g, '');
+  const bad = (message) => res.status(422).json({ error: 'bad_code', message });
+  if (!entry || entry.expires < Date.now()) {
+    resetCodes.delete(email);
+    return bad('Code expiré ou inconnu : demandez un nouveau code.');
+  }
+  if (!/^\d{6}$/.test(given) || !crypto.timingSafeEqual(codeHash(given), entry.hash)) {
+    entry.tries += 1;
+    if (entry.tries >= 5) resetCodes.delete(email);
+    return bad(entry.tries >= 5 ? 'Trop d’essais : demandez un nouveau code.' : 'Code incorrect.');
+  }
+  const t = resetTarget(email);
+  if (!t) {
+    resetCodes.delete(email);
+    return bad('Ce compte n’existe plus : demandez un nouveau code.');
+  }
+  const password = String(req.body?.password ?? '');
+  const problem = t.kind === 'account' ? U.passwordProblem(password) : password.length < 8 ? 'Le mot de passe doit contenir au moins 8 caractères.' : null;
+  if (problem) return res.status(422).json({ error: 'validation', message: problem });
+  resetCodes.delete(email);
+  if (t.kind === 'account') {
+    const user = U.recoverAccount({ email, password });
+    openAdminSession(req, res, user);
+    return res.json({ ok: true, user });
+  }
+  setSetting('passwordHash', hashPassword(password));
+  db.prepare("DELETE FROM sessions WHERE role = 'admin'").run();
+  openAdminSession(req, res);
+  res.json({ ok: true });
 });
 
 /** Invitation d'un collègue : il choisit son mot de passe. */

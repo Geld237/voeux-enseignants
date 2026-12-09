@@ -449,6 +449,15 @@ avant chaque mise en ligne.
   universitaire 2026-2027 des semestres pairs (S6 dès le 7/12, S2 et S4 dès le 11/01, vacances d'hiver S6-S7 et de
   printemps S14-S15, soutenances de juin), à vérifier avant d'enregistrer.
 
+## Version 2.3 : mot de passe oublié, code par e-mail
+
+- « Mot de passe oublié ? » envoie un **code à 6 chiffres** par e-mail (valable 15 minutes, usage unique, 5 essais) pour
+  choisir un nouveau mot de passe. Le mot de passe lui-même n'est jamais envoyé : le logiciel n'en garde qu'une empreinte.
+- Destinataire : l'adresse du compte (comptes de l'équipe) ou l'« adresse de récupération » (mot de passe unique).
+- Réglages › **E-mail de récupération du mot de passe** : serveur d'envoi (SMTP) de l'université ou de la messagerie,
+  port, sécurité (STARTTLS / SSL), identifiant, mot de passe, adresse d'expédition, bouton « Tester ». Ces réglages
+  restent sur l'ordinateur (ils ne partent pas avec « Passer la main »). Aucun autre e-mail n'est envoyé par le logiciel.
+
 ## Version 2.2.1 : la fiche Excel du logiciel est celle du département
 
 - « Télécharger la fiche vierge » et le bouton « Excel » de chaque enseignant (Suivi des réponses, Messages) donnent

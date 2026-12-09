@@ -3,7 +3,7 @@
  */
 import { useEffect, useState } from 'react';
 import { api, errorMessage, formatDate } from '../../api.js';
-import { Alert, Button, Card, Field, SectionHeader, inputClass } from '../../components/ui.jsx';
+import { Alert, Button, Card, Chip, Field, SectionHeader, inputClass } from '../../components/ui.jsx';
 import { Feedback, Loading, PageTitle, useAction, useLoad } from './common.jsx';
 import { Icon } from './icons.jsx';
 
@@ -24,6 +24,7 @@ export default function AdminSettings() {
       {s.desktop && <BackupSection s={s} run={run} onSaved={saved} />}
       {s.cloud && <RestoreSection run={run} />}
       {!s.accounts && !s.cloud && <PasswordSection s={s} run={run} onSaved={saved} />}
+      {s.mail && <MailSection s={s} run={run} onSaved={saved} />}
       <DiagnosticSection run={run} />
       <AboutSection s={s} />
     </>
@@ -386,6 +387,66 @@ function PasswordSection({ s, run, onSaved }) {
         onClick={() => run(() => api('PUT', '/api/admin/password', { current: f.current, next: f.next }), 'Mot de passe modifié.').then((r) => { if (r) { onSaved(r); setF({ current: '', next: '', confirm: '' }); } })}>
         Changer le mot de passe
       </Button>
+    </Section>
+  );
+}
+
+/** E-mail de récupération : serveur d'envoi (SMTP) pour le code « Mot de passe oublié ». */
+function MailSection({ s, run, onSaved }) {
+  const m = s.mail;
+  const init = () => ({ smtpHost: m.smtpHost, smtpPort: m.smtpPort, smtpSecurity: m.smtpSecurity, smtpUser: m.smtpUser, smtpPass: '', mailFrom: m.mailFrom, recoveryEmail: m.recoveryEmail });
+  const [f, setF] = useState(init);
+  const [to, setTo] = useState('');
+  useEffect(() => setF(init()), [m.smtpHost, m.smtpPort, m.smtpSecurity, m.smtpUser, m.mailFrom, m.recoveryEmail]); // eslint-disable-line react-hooks/exhaustive-deps
+  const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
+  const single = !s.accounts;
+  const save = (body = f) => run(() => api('PUT', '/api/admin/settings/mail', body), body.smtpHost ? 'Réglages enregistrés.' : 'Envoi des e-mails désactivé.')
+    .then((r) => { if (r) { onSaved(r); setF((x) => ({ ...x, smtpPass: '' })); } });
+  const ports = { starttls: '587', ssl: '465', none: '25' };
+  return (
+    <Section title="E-mail de récupération du mot de passe"
+      footer={<>Sert uniquement à « Mot de passe oublié ? » : le logiciel envoie un <strong>code à 6 chiffres</strong> (valable 15 minutes) pour choisir un nouveau mot de passe.
+        Le mot de passe lui-même n&apos;est jamais envoyé : le logiciel n&apos;en garde qu&apos;une empreinte et ne le connaît pas. Serveur d&apos;envoi (SMTP) de votre université
+        ou de votre messagerie ; ces réglages restent sur cet ordinateur (ils ne partent pas avec « Passer la main »).</>}>
+      <div className="flex items-center gap-3">
+        <span className={`grid size-9 place-items-center rounded-[9px] text-white ${m.configured ? 'bg-[#34c759]' : 'bg-[#8e8e93]'}`}><Icon name="envelope" className="size-5" /></span>
+        <p className="flex-1 text-[15px]">{m.configured ? 'Récupération par e-mail activée' : 'Récupération par e-mail non configurée'}</p>
+      </div>
+      {single && (
+        <Field label="Adresse de récupération" hint="Le code « Mot de passe oublié » est envoyé à cette adresse.">
+          <input type="email" className={inputClass(false)} value={f.recoveryEmail} onChange={set('recoveryEmail')} placeholder="vous@univ.fr" autoComplete="email" />
+        </Field>
+      )}
+      {!single && <p className="text-[14px] text-slate-600">Le code est envoyé à l&apos;adresse e-mail du compte concerné.</p>}
+      <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
+        <Field label="Serveur d’envoi (SMTP)"><input className={inputClass(false)} value={f.smtpHost} onChange={set('smtpHost')} placeholder="smtp.univ.fr" autoComplete="off" /></Field>
+        <Field label="Port"><input inputMode="numeric" className={inputClass(false)} value={f.smtpPort} onChange={set('smtpPort')} placeholder={ports[f.smtpSecurity]} /></Field>
+      </div>
+      <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="Sécurité de la connexion">
+        <span className="text-[14px] text-slate-600">Sécurité :</span>
+        {[['starttls', 'STARTTLS (587)'], ['ssl', 'SSL/TLS (465)'], ['none', 'Aucune']].map(([k, l]) => (
+          <Chip key={k} active={f.smtpSecurity === k} onClick={() => setF((x) => ({ ...x, smtpSecurity: k }))}>{l}</Chip>
+        ))}
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Identifiant"><input className={inputClass(false)} value={f.smtpUser} onChange={set('smtpUser')} autoComplete="off" placeholder="souvent votre adresse ou votre identifiant université" /></Field>
+        <Field label="Mot de passe du serveur" hint={m.hasSmtpPass ? 'Un mot de passe est enregistré : laissez vide pour le conserver.' : undefined}>
+          <input type="password" className={inputClass(false)} value={f.smtpPass} onChange={set('smtpPass')} autoComplete="new-password" placeholder={m.hasSmtpPass ? '••••••••' : ''} />
+        </Field>
+      </div>
+      <Field label="Adresse d’expédition"><input className={inputClass(false)} value={f.mailFrom} onChange={set('mailFrom')} placeholder="Équipe programme GEA <vous@univ.fr>" /></Field>
+      <div className="flex flex-wrap gap-2">
+        <Button onClick={() => save()}>Enregistrer</Button>
+        {m.configured && <Button variant="ghost" className="text-red-600" onClick={() => save({ ...f, smtpHost: '', smtpPass: '' })}>Désactiver</Button>}
+      </div>
+      {m.configured && (
+        <div className="flex flex-wrap items-end gap-2 border-t border-black/5 pt-4">
+          <div className="min-w-56 flex-1">
+            <Field label="Envoyer un message de test à"><input type="email" className={inputClass(false)} value={to} onChange={(e) => setTo(e.target.value)} placeholder={m.recoveryEmail || 'vous@univ.fr'} /></Field>
+          </div>
+          <Button variant="secondary" onClick={() => run(() => api('POST', '/api/admin/settings/mail/test', { to }), 'Message de test envoyé : vérifiez votre boîte de réception (et les indésirables).')}>Tester</Button>
+        </div>
+      )}
     </Section>
   );
 }
