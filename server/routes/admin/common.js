@@ -26,8 +26,8 @@ export const str = (max) => z.string().trim().max(max);
 export function splitRows(text) {
   return String(text || '')
     .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean)
+    .map((l) => l.replace(/^[ \u00a0]+|[ \u00a0\r]+$/g, '')) // pas les tabulations : une première case vide reste une case
+    .filter((l) => l.trim())
     .map((l) => (l.includes('\t') ? l.split('\t') : l.includes(';') ? l.split(';') : l.split(',')).map((c) => c.trim().replace(/^"|"$/g, '')));
 }
 export const num = (v) => {

@@ -449,6 +449,20 @@ avant chaque mise en ligne.
   universitaire 2026-2027 des semestres pairs (S6 dès le 7/12, S2 et S4 dès le 11/01, vacances d'hiver S6-S7 et de
   printemps S14-S15, soutenances de juin), à vérifier avant d'enregistrer.
 
+## Version 2.4 : téléphone et statut des enseignants
+
+- **Liste des enseignants** (Suivi des réponses › Importer une liste) : texte collé depuis Excel ou fichier .xlsx / .csv,
+  colonnes NOM, Prénom, Mail, Tél., Statut dans n'importe quel ordre. Une case vide est sautée (ce qui est connu est
+  gardé) ; un enseignant déjà connu (même e-mail, ou même nom et prénom) est mis à jour ; téléphones remis au format
+  « 06 12 34 56 78 ». Les lignes sans e-mail (nouvel enseignant) et les statuts non reconnus sont signalés.
+- **Statut** gardé dans la fiche de l'enseignant : affiché dans la liste, repris dans sa fiche de vœux et pour le calcul
+  du service, tant que l'enseignant n'en indique pas un autre. Reconnus : MCF, PR, HDR, ESAS, PRAG, PRCE, ATER,
+  doctorant(e), vacataire, contractuel, CDD, MAST, PAST…
+- **Fiche Excel du département** : ligne « Statut : » (liste déroulante ou texte libre) ; l'import reprend téléphone et
+  statut, et garde ceux déjà connus s'ils sont absents. L'écran d'import affiche ce qui a été lu.
+- Libellés : « Enseignant du second degré (PRAG, PRCE, ESAS) », « Enseignant contractuel (CDD, MAST, PAST…) ».
+- Correction : les réglages d'envoi d'e-mail (« Mot de passe oublié ») étaient effacés à chaque démarrage depuis la 2.3.
+
 ## Version 2.3 : mot de passe oublié, code par e-mail
 
 - « Mot de passe oublié ? » envoie un **code à 6 chiffres** par e-mail (valable 15 minutes, usage unique, 5 essais) pour

@@ -347,9 +347,9 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
   const teacher = {
     lastName: text(E.getCell('B1')), firstName: text(E.getCell('B2')), email: text(E.getCell('B3')).toLowerCase(), phone: text(E.getCell('B4')),
   };
-  const st = cfg.statuses.find((s) => norm(s.label) === norm(text(E.getCell('B5'))));
-  if (text(E.getCell('B5')) && !st) issues.push(`Statut « ${text(E.getCell('B5'))} » non reconnu.`);
-  draft.teacherStatus = st?.value ?? null;
+  const stText = text(E.getCell('B5'));
+  draft.teacherStatus = matchStatus(stText, cfg.statuses);
+  if (stText && !draft.teacherStatus) issues.push(`Statut « ${stText} » non reconnu : statut déjà connu conservé.`);
   draft.mainEmployer = text(E.getCell('B6')).slice(0, 200);
   draft.otherCommitments = text(E.getCell('B7'));
   const meta = sheet('_meta');
@@ -523,6 +523,27 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
 /* ======================= Fiche du département (modèle Excel « FICHE DE VŒUX ») ======================= */
 
 /** Première cellule (ligne ≤ maxRow) dont le texte normalisé vérifie test. */
+/** Statut écrit librement (« MCF », « PRAG », « vacataire »…) → valeur des statuts de la campagne, ou null. */
+const STATUS_WORDS = [
+  // ordre : le premier qui correspond l'emporte (« Doctorant ATER » → ATER, « Doctorante vacataire » → vacataire)
+  ['ater', /\bater\b/],
+  ['vacataire', /\b(vacataire|cev|charge d.?enseignement|intervenant exterieur)\b/],
+  ['ec', /\b(mcf|pu|pr|maitre de conferences?|professeur des universites|enseignant[- ]chercheur)\b/],
+  // ESAS : enseignant du second degré affecté dans le supérieur (PRAG, PRCE)
+  ['second_degre', /\b(esas|prag|prce|second degre|agrege|certifie|psd|plp)\b/],
+  ['doctorant', /\b(doctorant|doctorante|cdu|contrat doctoral)\b/],
+  ['contractuel', /\b(contractuel|contractuelle|cdd|cdi|lru|enseignant associe|associee?|mast|past)\b/],
+];
+export function matchStatus(given, statuses) {
+  const t = norm(given);
+  if (!t) return null;
+  const exact = statuses.find((s) => norm(s.label) === t || norm(s.value) === t);
+  if (exact) return exact.value;
+  for (const [value, re] of STATUS_WORDS) if (re.test(t) && statuses.some((s) => s.value === value)) return value;
+  const partial = statuses.find((s) => norm(s.label).includes(t) && t.length >= 4);
+  return partial?.value ?? null;
+}
+
 function findCell(ws, test, maxRow = 80, maxCol = 30) {
   for (let r = 1; r <= Math.min(maxRow, ws.rowCount || maxRow); r += 1) {
     for (let c = 1; c <= maxCol; c += 1) {
@@ -619,6 +640,12 @@ function parseDepartmentSheet(ws, { campaign, courses, allCourses }) {
     phone: valueRightOf(label(/^tel(ephone)?\s*(:|$)/)).slice(0, 30),
   };
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(teacher.email)) teacher.email = '';
+  // Statut : facultatif (absent du modèle d'origine) ; rien d'écrit → celui déjà connu est gardé.
+  const statusText = valueRightOf(label(/^statut\s*:/));
+  if (statusText) {
+    draft.teacherStatus = matchStatus(statusText, cfg.statuses);
+    if (!draft.teacherStatus) issues.push(`Statut « ${statusText} » non reconnu : statut déjà connu conservé.`);
+  }
 
   /* Tableau des vœux */
   const head = findCell(ws, (t) => t === 'code ressource');

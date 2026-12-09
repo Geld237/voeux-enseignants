@@ -128,13 +128,12 @@ export function sanitizeDraft(draft, campaignId) {
 
 export function getResponse(teacherId, campaignId) {
   const r = db.prepare('SELECT * FROM responses WHERE teacher_id = ? AND campaign_id = ?').get(teacherId, campaignId);
-  if (!r) return { state: 'not_started', submittedAt: null, updatedAt: null, draft: null };
-  return {
-    state: r.state,
-    submittedAt: r.submitted_at,
-    updatedAt: r.updated_at,
-    draft: sanitizeDraft(normalizeDraft(safeJson(r.data, {}, `fiche de l'enseignant ${teacherId}`)), campaignId),
-  };
+  // Statut connu (liste des enseignants importée) : repris tant que la fiche n'en indique pas.
+  const knownStatus = db.prepare('SELECT status FROM teachers WHERE id = ?').get(teacherId)?.status || null;
+  if (!r) return { state: 'not_started', submittedAt: null, updatedAt: null, draft: null, knownStatus };
+  const draft = sanitizeDraft(normalizeDraft(safeJson(r.data, {}, `fiche de l'enseignant ${teacherId}`)), campaignId);
+  if (!draft.teacherStatus && knownStatus) draft.teacherStatus = knownStatus;
+  return { state: r.state, submittedAt: r.submitted_at, updatedAt: r.updated_at, draft, knownStatus };
 }
 
 /** Après suppression d'une ressource : nettoie toutes les fiches de la campagne (JSON et vue à plat). */

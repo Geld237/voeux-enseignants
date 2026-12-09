@@ -242,17 +242,40 @@ function AddTeacher({ run, onDone, onExcel }) {
 
 function ImportTeachers({ run, onDone }) {
   const [text, setText] = useState('');
+  const [report, setReport] = useState(null);
+  const send = (body) => run(() => api('POST', '/api/admin/teachers/import', body), (r) => `${r.added} ajouté(s), ${r.updated} mis à jour.`)
+    .then((r) => { if (r) { onDone(r); setText(''); setReport(r); } });
+  const pickFile = async (file) => { if (file) send({ file: await readB64(file), filename: file.name }); };
   return (
     <Card className="space-y-3 p-4">
-      <Field label="Collez la liste (depuis Excel ou un CSV)" hint="Une ligne par enseignant : Nom, Prénom, E-mail — séparés par des tabulations, des points-virgules ou des virgules. Une ligne d'en-tête est ignorée ; un e-mail déjà connu met à jour le nom.">
+      <Field label="Collez la liste (depuis Excel ou un CSV)"
+        hint="Une ligne par enseignant, avec la ligne d’en-tête : NOM, Prénom, Mail, Tél., Statut (dans n’importe quel ordre ; Tél. et Statut facultatifs). Une case vide est sautée : ce qui est déjà connu est gardé. Un enseignant déjà connu (même e-mail, ou même nom et prénom) est mis à jour. Statuts reconnus : MCF, PR, PRAG, PRCE, ESAS, ATER, doctorant, vacataire, contractuel, CDD, MAST…">
         <textarea rows={6} className={`${inputClass(false)} font-mono`} value={text} onChange={(e) => setText(e.target.value)}
-          placeholder={'Nom\tPrénom\tE-mail\nDupont\tMarie\tmarie.dupont@univ.fr'} />
+          placeholder={'NOM\tPrénom\tMail\tTél.\tStatut\nDUPONT\tMarie\tmarie.dupont@univ.fr\t06 12 34 56 78\tMCF'} />
       </Field>
-      <Button disabled={!text.trim()}
-        onClick={() => run(() => api('POST', '/api/admin/teachers/import', { text }),
-          (r) => `${r.added} ajouté(s), ${r.updated} mis à jour.${r.errors.length ? ` Ignorées : ${r.errors.join(' ')}` : ''}`).then((r) => { if (r) { onDone(r); setText(''); } })}>
-        Importer
-      </Button>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button disabled={!text.trim()} onClick={() => send({ text })}>Importer</Button>
+        <label className="inline-flex cursor-pointer items-center rounded-lg px-3 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">
+          ou choisir le fichier (.xlsx, .csv)…
+          <input type="file" accept=".xlsx,.csv,.txt" className="sr-only" onChange={(e) => { pickFile(e.target.files[0]); e.target.value = ''; }} />
+        </label>
+      </div>
+      {report && (report.errors.length > 0 || report.warnings.length > 0) && (
+        <div className="space-y-2 rounded-xl bg-slate-50 p-3 text-sm">
+          {report.errors.length > 0 && (
+            <div>
+              <div className="font-medium text-red-800">Non importés ({report.errors.length})</div>
+              <ul className="list-disc space-y-0.5 pl-5 text-red-700">{report.errors.map((m, k) => <li key={k}>{m}</li>)}</ul>
+            </div>
+          )}
+          {report.warnings.length > 0 && (
+            <div>
+              <div className="font-medium text-amber-900">Importés, à vérifier ({report.warnings.length})</div>
+              <ul className="list-disc space-y-0.5 pl-5 text-amber-800">{report.warnings.map((m, k) => <li key={k}>{m}</li>)}</ul>
+            </div>
+          )}
+        </div>
+      )}
     </Card>
   );
 }
@@ -335,7 +358,7 @@ function ExcelFiches({ teachers, onDone }) {
     set(i, { busy: true, error: null });
     try {
       const r = await api('POST', '/api/admin/excel/import', {
-        file: it.b64, filename: it.file.name, confirm: true, createTeacher: true, lastName: f.lastName, firstName: f.firstName, email: f.email,
+        file: it.b64, filename: it.file.name, confirm: true, createTeacher: true, lastName: f.lastName, firstName: f.firstName, email: f.email, phone: f.phone,
       });
       set(i, { result: r, busy: false });
       onDone(r);
@@ -391,6 +414,10 @@ function ExcelFiches({ teachers, onDone }) {
               <div className="text-slate-600">
                 {it.result.wishes} ressource(s), {it.result.interventions} intervention(s), {it.result.slots} créneau(x) de disponibilité renseigné(s).
               </div>
+              <div className="text-slate-600">
+                Téléphone : {it.result.found.phone || <em>absent de la fiche — celui déjà connu est gardé</em>}
+                {' · '}Statut : {it.result.found.status || <em>absent de la fiche — celui déjà connu est gardé</em>}
+              </div>
               {!it.result.teacher && !it.result.saved && (() => {
                 const f = { ...it.result.found, ...(it.edit || {}) };
                 const field = (k, label, type = 'text') => (
@@ -401,7 +428,7 @@ function ExcelFiches({ teachers, onDone }) {
                 return (
                   <div className="space-y-2 rounded-lg bg-white p-3 ring-1 ring-blue-200">
                     <p className="font-medium">Nouvel enseignant ? Vérifiez ce qui a été lu dans la fiche :</p>
-                    <div className="grid gap-2 sm:grid-cols-3">{field('lastName', 'Nom')}{field('firstName', 'Prénom')}{field('email', 'E-mail', 'email')}</div>
+                    <div className="grid gap-2 sm:grid-cols-3">{field('lastName', 'Nom')}{field('firstName', 'Prénom')}{field('email', 'E-mail', 'email')}{field('phone', 'Téléphone (facultatif)', 'tel')}</div>
                     <Button size="sm" disabled={it.busy || !f.lastName || !/@/.test(f.email || '')} onClick={() => createAndImport(i)}>
                       Créer l’enseignant et importer sa fiche
                     </Button>

@@ -201,6 +201,23 @@ export async function buildDepartmentFiche({ campaign, courses, teacher = null, 
     ws.getCell(`A${notesRow}`).alignment = { wrapText: true, vertical: 'top' };
   }
 
+  /* Statut (ligne 7, liste déroulante ; facultatif : laissé vide, le statut déjà connu est gardé à l'import) */
+  const STATUS_COL = LIST_COL + 3; // AD, masquée
+  ws.getCell('A7').value = 'Statut :';
+  ws.getCell('A7').style = { ...ws.getCell('A5').style };
+  ws.mergeCells('B7:I7');
+  for (let c = 2; c <= 9; c += 1) ws.getCell(7, c).style = { ...ws.getCell(5, Math.min(c, 4)).style };
+  cfg.statuses.forEach((st, i) => { ws.getCell(i + 2, STATUS_COL).value = st.label; });
+  ws.getCell(1, STATUS_COL).value = 'Statuts';
+  ws.getColumn(STATUS_COL).hidden = true;
+  ws.getCell('B7').dataValidation = {
+    type: 'list', allowBlank: true, showErrorMessage: false, showInputMessage: true,
+    promptTitle: 'Statut', prompt: 'Choisissez votre statut dans la liste (ou écrivez-le : MCF, PRAG, vacataire…).',
+    formulae: [`$AD$2:$AD$${cfg.statuses.length + 1}`],
+  };
+  const status = cfg.statuses.find((x) => x.value === draft?.teacherStatus);
+  if (status) ws.getCell('B7').value = status.label;
+
   /* Coordonnées */
   if (teacher) {
     ws.getCell('B3').value = teacher.lastName || '';

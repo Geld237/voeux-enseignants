@@ -55,7 +55,7 @@ export default function TeacherWizard() {
     api('GET', `${base}/me`)
       .then((data) => {
         setCtx(data);
-        setDraft(normalizeDraft(data.response.draft || {}));
+        setDraft(normalizeDraft(data.response.draft || (data.response.knownStatus ? { teacherStatus: data.response.knownStatus } : {})));
         setSave({ state: 'idle', at: data.response.updatedAt });
         baseRef.current = data.response.updatedAt;
         if (data.response.state === 'submitted') setStep('review');

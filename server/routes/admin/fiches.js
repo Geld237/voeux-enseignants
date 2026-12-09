@@ -109,7 +109,8 @@ router.post('/excel/import', async (req, res) => {
     if (!lastName) return res.status(422).json({ error: 'invalid', message: 'Nom de l’enseignant absent de la fiche : saisissez-le.' });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(422).json({ error: 'invalid', message: 'Adresse e-mail absente ou invalide : saisissez-la.' });
     if (all.some((x) => x.email?.toLowerCase() === email)) return res.status(409).json({ error: 'conflict', message: `Un enseignant a déjà l’adresse ${email} : choisissez-le dans la liste.` });
-    const id = Number(db.prepare('INSERT INTO teachers (last_name, first_name, email, phone) VALUES (?, ?, ?, ?)').run(lastName, firstName, email, tx.phone || null).lastInsertRowid);
+    const phone = String(req.body.phone ?? tx.phone ?? '').trim().slice(0, 30) || null;
+    const id = Number(db.prepare('INSERT INTO teachers (last_name, first_name, email, phone) VALUES (?, ?, ?, ?)').run(lastName, firstName, email, phone).lastInsertRowid);
     t = db.prepare('SELECT * FROM teachers WHERE id = ?').get(id);
     all.push(t);
   }
@@ -117,7 +118,7 @@ router.post('/excel/import', async (req, res) => {
   const summary = {
     filename: String(req.body?.filename || ''),
     teacher: t ? { id: t.id, name: `${t.last_name} ${t.first_name}`, state: current.state } : null,
-    found: tx,
+    found: { ...tx, status: c.config.statuses.find((x) => x.value === draft.teacherStatus)?.label || '' },
     wishes: draft.wishes.length,
     interventions: draft.wishes.reduce((n, w) => n + w.interventions.length, 0),
     slots: Object.keys(draft.availability).length,
@@ -130,6 +131,11 @@ router.post('/excel/import', async (req, res) => {
   // E-mail de contact : seulement s'il est valide et n'appartient pas à un autre enseignant.
   const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(tx.email) && !all.some((x) => x.id !== t.id && (x.email?.toLowerCase() === tx.email || x.contact_email?.toLowerCase() === tx.email));
   db.prepare('UPDATE teachers SET contact_email = COALESCE(?, contact_email), phone = COALESCE(NULLIF(?, \'\'), phone), updated_at = ? WHERE id = ?').run(emailOk ? tx.email : null, tx.phone.slice(0, 30), nowIso(), t.id);
+  // Statut, employeur, autres engagements : absents ou vides dans la fiche → ceux déjà connus sont gardés.
+  const prev = current?.draft || {};
+  if (!draft.teacherStatus) draft.teacherStatus = prev.teacherStatus ?? null;
+  if (!draft.mainEmployer) draft.mainEmployer = prev.mainEmployer || '';
+  if (!draft.otherCommitments) draft.otherCommitments = prev.otherCommitments || '';
   // Champs absents du modèle Excel : repris de la fiche existante.
   const before = current?.draft?.wishes || [];
   for (const w of draft.wishes) {

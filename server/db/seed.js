@@ -244,6 +244,19 @@ export function applyDataMigrations() {
     })();
     mark('migration:creneaux-1h30');
   }
+
+  // Libellés des statuts : l'ESAS (PRAG, PRCE affectés dans le supérieur) est du second degré, pas un contractuel ;
+  // MAST / PAST (associés) rangés avec les contractuels.
+  if (!done('migration:libelles-statuts')) {
+    const LABELS = { second_degre: 'Enseignant du second degré (PRAG, PRCE, ESAS)', contractuel: 'Enseignant contractuel (CDD, MAST, PAST…)' };
+    for (const row of db.prepare('SELECT id, config FROM campaigns').all()) {
+      const cfg = safeParse(row.config);
+      if (!Array.isArray(cfg.statuses)) continue;
+      cfg.statuses = cfg.statuses.map((x) => (LABELS[x.value] ? { ...x, label: LABELS[x.value] } : x));
+      db.prepare('UPDATE campaigns SET config = ? WHERE id = ?').run(JSON.stringify(cfg), row.id);
+    }
+    mark('migration:libelles-statuts');
+  }
 }
 /** Grilles de disponibilités déjà remplies ramenées sur de nouveaux créneaux (fiches et table à plat). */
 export function remapResponsesTo(campaignId, slots) {
@@ -287,8 +300,8 @@ export const defaultCampaignConfig = {
   coefficients: { cm: 1.5, td: 1, tp: 1 },
   statuses: [
     { value: 'ec', label: 'Enseignant-chercheur titulaire (MCF, PR)', serviceHours: 192 },
-    { value: 'second_degre', label: 'Enseignant du second degré (PRAG, PRCE)', serviceHours: 384 },
-    { value: 'contractuel', label: 'Enseignant contractuel (CDD, ESAS…)' },
+    { value: 'second_degre', label: 'Enseignant du second degré (PRAG, PRCE, ESAS)', serviceHours: 384 },
+    { value: 'contractuel', label: 'Enseignant contractuel (CDD, MAST, PAST…)' },
     { value: 'ater', label: 'ATER', serviceHours: 192 },
     { value: 'doctorant', label: 'Doctorant contractuel avec mission d’enseignement', serviceHours: 64, maxHours: 64 },
     {

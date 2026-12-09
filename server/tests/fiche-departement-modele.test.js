@@ -133,3 +133,50 @@ test('plus de 8 ressources et plus de 7 créneaux : lignes ajoutées, rien de pe
   assert.equal(ws.getCell('I34').value, '19h - 20h');
   assert.ok(ws.getCell('L34').isMerged);
 });
+
+test('statut et téléphone : lus s’ils sont écrits, sinon ceux déjà connus sont gardés', async () => {
+  const { matchStatus } = await import('../lib/excelFiche.js');
+  const { buildDepartmentFiche } = await import('../lib/ficheDepartement.js');
+  const c = R.getCurrentCampaign();
+  const S = c.config.statuses;
+  assert.equal(matchStatus('MCF', S), 'ec');
+  assert.equal(matchStatus('Prag', S), 'second_degre');
+  assert.equal(matchStatus('vacataire', S), 'vacataire');
+  assert.equal(matchStatus('ATER', S), 'ater');
+  assert.equal(matchStatus(S[1].label, S), S[1].value);
+  assert.equal(matchStatus('astronaute', S), null);
+
+  const courses = R.getCourses(c.id, { activeOnly: true });
+  const id = Number(db.prepare("INSERT INTO teachers (last_name, first_name, email, phone) VALUES ('DURAND', 'Léa', 'lea.durand@exemple.fr', '0611111111')").run().lastInsertRowid);
+  R.saveDraft(id, c.id, { ...(await import('../../shared/schemas.js')).emptyDraft(), teacherStatus: 'ater' }, c.config);
+  const imp = async (buf) => (await api('POST', '/api/admin/excel/import', { file: Buffer.from(buf).toString('base64'), filename: 'f.xlsx', teacherId: id, confirm: true })).body;
+  const statusOf = () => R.getResponse(id, c.id).draft.teacherStatus;
+  const phoneOf = () => db.prepare('SELECT phone FROM teachers WHERE id = ?').get(id).phone;
+
+  // fiche vierge (ni téléphone ni statut) : rien n'est effacé
+  const blank = await buildDepartmentFiche({ campaign: c, courses, teacher: { lastName: 'DURAND', firstName: 'Léa', email: 'lea.durand@exemple.fr' } });
+  const r1 = await imp(blank.buffer);
+  assert.equal(r1.saved, true, JSON.stringify(r1));
+  assert.equal(r1.found.status, '');
+  assert.equal(statusOf(), 'ater');
+  assert.equal(phoneOf(), '0611111111');
+
+  // statut écrit à la main et téléphone renseignés : mis à jour
+  const wb = new ExcelJS.Workbook();
+  await wb.xlsx.load(Buffer.from(blank.buffer));
+  const ws = wb.worksheets[0];
+  assert.equal(ws.getCell('A7').value, 'Statut :');
+  ws.getCell('B7').value = 'PRAG';
+  ws.getCell('G5').value = '07 22 33 44 55';
+  const r2 = await imp(await wb.xlsx.writeBuffer());
+  assert.ok(r2.saved, JSON.stringify(r2.found) + JSON.stringify(r2.issues));
+  assert.equal(r2.found.status, S.find((s) => s.value === 'second_degre').label);
+  assert.equal(statusOf(), 'second_degre');
+  assert.equal(phoneOf(), '07 22 33 44 55');
+
+  // fiche pré-remplie : le statut est écrit dans la fiche
+  const pre = await buildDepartmentFiche({ campaign: c, courses, teacher: { lastName: 'DURAND', firstName: 'Léa' }, draft: R.getResponse(id, c.id).draft });
+  const wb2 = new ExcelJS.Workbook();
+  await wb2.xlsx.load(Buffer.from(pre.buffer));
+  assert.equal(wb2.worksheets[0].getCell('B7').value, S.find((s) => s.value === 'second_degre').label);
+});

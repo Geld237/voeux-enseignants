@@ -323,7 +323,7 @@ function serviceVars(t, c, ctx) {
     .map(({ a, d }) => `- ${d.code} ${d.title} — ${TYPE_TEXT[a.type]} ${a.type === 'CM' ? d.group : `groupe ${d.group}`} : ${fmtH(a.hours)}`);
   const eqTD = mine.reduce((h, a) => h + a.hours * coef(a.type), 0);
   const raw = mine.reduce((h, a) => h + a.hours, 0);
-  const st = c.config.statuses.find((x) => x.value === ctx.drafts.get(t.id)?.teacherStatus);
+  const st = c.config.statuses.find((x) => x.value === ctx.drafts.get(t.id)?.teacherStatus || ctx.teachers.get(t.id)?.status);
   let ecart = '';
   if (st?.serviceHours) {
     ecart = `Service de référence (${st.label}) : ${st.serviceHours} h éq. TD`

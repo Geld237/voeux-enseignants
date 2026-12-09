@@ -41,7 +41,7 @@ export function loadContext(campaignId) {
   const campaign = R.getCampaign(campaignId);
   const cfg = campaign.config;
   const courses = new Map(R.getCourses(campaignId).map((c) => [c.id, c]));
-  const teachers = new Map(db.prepare('SELECT id, last_name, first_name, email FROM teachers').all().map((t) => [t.id, t]));
+  const teachers = new Map(db.prepare('SELECT id, last_name, first_name, email, status FROM teachers').all().map((t) => [t.id, t]));
   const assignments = db.prepare('SELECT id, course_id AS courseId, type, group_name AS groupName, teacher_id AS teacherId, hours, per_week AS perWeek, sync_group AS syncGroup FROM assignments WHERE campaign_id = ?').all(campaignId);
   const drafts = new Map();
   for (const r of db.prepare('SELECT teacher_id, data FROM responses WHERE campaign_id = ?').all(campaignId)) {

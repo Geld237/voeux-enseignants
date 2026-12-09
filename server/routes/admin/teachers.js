@@ -1,5 +1,7 @@
 /** Enseignants et liens personnels (onglet Suivi des réponses). */
 import { Router } from 'express';
+import ExcelJS from 'exceljs';
+import { importTeacherList } from '../../lib/teacherList.js';
 import { z } from 'zod';
 import { db, nowIso } from '../../db/connection.js';
 import { equivalentTD, normalizeDraft } from '../../../shared/schemas.js';
@@ -14,7 +16,7 @@ const router = Router();
 export function teacherRows(c) {
   const rows = db
     .prepare(
-      `SELECT t.id, t.last_name AS lastName, t.first_name AS firstName, t.email, t.contact_email AS contactEmail, t.phone, t.priority,
+      `SELECT t.id, t.last_name AS lastName, t.first_name AS firstName, t.email, t.contact_email AS contactEmail, t.phone, t.priority, t.status AS knownStatus,
               COALESCE(r.state, 'not_started') AS state, r.submitted_at AS submittedAt, r.updated_at AS updatedAt, r.data,
               (SELECT MAX(sent_at) FROM email_log e WHERE e.teacher_id = t.id AND e.kind = 'invitation' AND e.status IN ('sent', 'queued')) AS invitedAt
          FROM teachers t LEFT JOIN responses r ON r.teacher_id = t.id AND r.campaign_id = ?
@@ -26,14 +28,15 @@ export function teacherRows(c) {
     const k = c.config.coefficients[String(a.type || '').toLowerCase()] ?? 1;
     assigned.set(a.teacher_id, (assigned.get(a.teacher_id) || 0) + a.hours * k);
   }
-  return rows.map(({ data, ...t }) => {
+  return rows.map(({ data, knownStatus, ...t }) => {
     const d = data ? normalizeDraft(safeJson(data, {}, `fiche de l'enseignant ${t.id}`)) : null;
-    const st = c.config.statuses.find((x) => x.value === d?.teacherStatus);
+    const status = d?.teacherStatus || knownStatus || null;
+    const st = c.config.statuses.find((x) => x.value === status);
     return {
       ...t,
       serviceHours: st?.serviceHours ?? null,
       maxHours: st?.maxHours ?? null,
-      teacherStatus: d?.teacherStatus ?? null,
+      teacherStatus: status,
       requestedEqTD: d ? equivalentTD(d.wishes || [], c.config.coefficients) : 0,
       assignedEqTD: Math.round((assigned.get(t.id) || 0) * 100) / 100,
     };
@@ -63,37 +66,36 @@ router.post('/teachers', (req, res) => {
   res.json({ teachers: teacherRows(campaignOf()) });
 });
 
-router.post('/teachers/import', (req, res) => {
-  const rows = splitRows(req.body?.text);
-  let added = 0;
-  let updated = 0;
-  const errors = [];
-  const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  db.transaction(() => {
-    rows.forEach((cols, i) => {
-      const email = cols.find((c) => emailRe.test(c));
-      if (!email) {
-        if (i === 0) return; // ligne d'en-tête
-        errors.push(`Ligne ${i + 1} : pas d'adresse e-mail.`);
-        return;
+/**
+ * Liste des enseignants : texte collé (Excel, CSV) ou fichier (.xlsx, .csv). Colonnes NOM, Prénom, Mail, Tél., Statut ;
+ * case vide sautée (ce qui est connu est gardé). Voir lib/teacherList.js.
+ */
+router.post('/teachers/import', async (req, res) => {
+  let rows;
+  if (req.body?.file) {
+    const buf = Buffer.from(String(req.body.file), 'base64');
+    if (/\.xlsx$/i.test(String(req.body.filename || ''))) {
+      try {
+        const wb = new ExcelJS.Workbook();
+        await wb.xlsx.load(buf);
+        const ws = wb.worksheets.find((w) => w.state !== 'hidden' && w.actualRowCount > 0) || wb.worksheets[0];
+        rows = [];
+        ws.eachRow({ includeEmpty: false }, (row) => {
+          const cols = [];
+          for (let c = 1; c <= Math.min(ws.columnCount, 30); c += 1) {
+            const v = row.getCell(c).value;
+            cols.push(v == null ? '' : typeof v === 'object' ? String(v.text ?? v.result ?? v.richText?.map((x) => x.text).join('') ?? '') : String(v));
+          }
+          rows.push(cols.map((x) => x.trim()));
+        });
+      } catch {
+        return res.status(422).json({ error: 'invalid', message: 'Fichier Excel illisible.' });
       }
-      const names = cols.filter((c) => c !== email && c);
-      const [lastName = '', firstName = ''] = names;
-      if (!lastName) {
-        errors.push(`Ligne ${i + 1} : nom manquant.`);
-        return;
-      }
-      const existing = db.prepare('SELECT id FROM teachers WHERE email = ?').get(email.toLowerCase());
-      if (existing) {
-        db.prepare('UPDATE teachers SET last_name = ?, first_name = ?, updated_at = ? WHERE id = ?').run(lastName, firstName, nowIso(), existing.id);
-        updated += 1;
-      } else {
-        db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run(lastName, firstName, email.toLowerCase());
-        added += 1;
-      }
-    });
-  })();
-  res.json({ added, updated, errors, teachers: teacherRows(campaignOf()) });
+    } else rows = splitRows(buf.toString('utf8').replace(/^\uFEFF/, ''));
+  } else rows = splitRows(req.body?.text);
+  const c = campaignOf();
+  const r = importTeacherList(rows, c.config.statuses);
+  res.json({ ...r, teachers: teacherRows(c) });
 });
 
 router.delete('/teachers/:id', (req, res) => {

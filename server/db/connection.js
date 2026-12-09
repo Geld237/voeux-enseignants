@@ -116,7 +116,9 @@ if (cloud) {
 /** Colonnes ajoutées après coup (bases existantes) : ALTER TABLE si absentes. */
 for (const [table, column, type] of [['assignments', 'per_week', 'INTEGER'], ['teachers', 'priority', 'INTEGER'], ['placements', 'kind', 'TEXT'], ['assignments', 'sync_group', 'INTEGER'],
   // v1.17 : sous-groupes de TP (kind = 'sub') et groupes de langue (kind = 'lang', membres, ressources concernées)
-  ['groups', 'kind', 'TEXT'], ['groups', 'members', 'TEXT'], ['groups', 'courses', 'TEXT']]) {
+  ['groups', 'kind', 'TEXT'], ['groups', 'members', 'TEXT'], ['groups', 'courses', 'TEXT'],
+  // v2.4 : statut connu de l'enseignant (liste importée), repris quand sa fiche n'en indique pas
+  ['teachers', 'status', 'TEXT']]) {
   try {
     db.prepare(`SELECT ${column} FROM ${table} LIMIT 0`).all();
   } catch {
@@ -124,9 +126,10 @@ for (const [table, column, type] of [['assignments', 'per_week', 'INTEGER'], ['t
   }
 }
 
-/** Version 1.7 : plus aucun envoi d'e-mail (messages préparés à copier). Nettoyage de l'ancienne boîte d'envoi et des réglages SMTP / Brevo. */
+/** Version 1.7 : plus de boîte d'envoi. (Les réglages SMTP ne sont plus effacés au démarrage : la version 2.3 s'en sert
+ * pour « Mot de passe oublié ».) Seule l'ancienne clé Brevo, inutilisée, est retirée. */
 db.exec('DROP TABLE IF EXISTS dev_outbox');
-db.exec("DELETE FROM settings WHERE key IN ('smtpHost', 'smtpPort', 'smtpUser', 'smtpPass', 'mailFrom', 'brevoKey')");
+db.exec("DELETE FROM settings WHERE key = 'brevoKey'");
 
 export const nowIso = () => new Date().toISOString();
 
