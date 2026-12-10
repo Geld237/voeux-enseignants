@@ -449,6 +449,12 @@ avant chaque mise en ligne.
   universitaire 2026-2027 des semestres pairs (S6 dès le 7/12, S2 et S4 dès le 11/01, vacances d'hiver S6-S7 et de
   printemps S14-S15, soutenances de juin), à vérifier avant d'enregistrer.
 
+## Version 2.4.2 : retour au modèle Excel du logiciel
+
+- « Télécharger la fiche vierge » et les boutons « Excel » redonnent le **modèle du logiciel** (plusieurs onglets,
+  listes de choix fermées). La fiche du département (un onglet) reste téléchargeable dans le volet « Fiche du
+  département », et l'import lit toujours les deux formats.
+
 ## Version 2.4 : téléphone et statut des enseignants
 
 - **Liste des enseignants** (Suivi des réponses › Importer une liste) : texte collé depuis Excel ou fichier .xlsx / .csv,

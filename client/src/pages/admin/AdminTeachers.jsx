@@ -385,13 +385,20 @@ function ExcelFiches({ teachers, onDone }) {
           Importez les fiches reçues par e-mail : le modèle de l&apos;application <strong>ou la fiche Excel du département</strong>
           (« FICHE DE VŒUX », grille des disponibilités coloriée en rouge / vert). Si l&apos;enseignant n&apos;est pas encore dans la liste,
           il est créé avec le nom et l&apos;e-mail de sa fiche, en même temps. Elle remplit automatiquement sa fiche dans le logiciel, que vous pouvez ensuite relire et corriger.
-          La fiche téléchargée est celle du département, sur un seul onglet ; depuis la liste, « Excel » la télécharge déjà pré-remplie au nom de l&apos;enseignant.
+          La fiche téléchargée est le modèle du logiciel (plusieurs onglets, listes de choix) ; depuis la liste, « Excel » la télécharge déjà pré-remplie au nom de l&apos;enseignant. L&apos;import lit aussi la fiche du département (un onglet).
         </p>
       </div>
-      <FicheOptions />
       <div className="flex flex-wrap gap-2">
         <a href="/api/admin/excel/fiche.xlsx" className="inline-flex items-center rounded-lg bg-blue-900 px-3 py-1.5 text-sm font-medium text-white hover:opacity-90">Télécharger la fiche vierge</a>
-        <a href="/api/admin/excel/fiche.xlsx?format=app" className="inline-flex items-center rounded-lg px-3 py-1.5 text-sm font-medium text-blue-900 hover:bg-blue-900/8" title="Ancien modèle de l’application, sur plusieurs onglets">Modèle détaillé (plusieurs onglets)</a>
+      </div>
+      <details className="rounded-xl bg-slate-50 p-3 text-sm">
+        <summary className="cursor-pointer font-medium text-slate-700">Fiche du département (un seul onglet)</summary>
+        <div className="mt-3 space-y-3">
+          <FicheOptions />
+          <a href="/api/admin/excel/fiche.xlsx?format=departement" className="inline-flex items-center rounded-lg px-3 py-1.5 text-sm font-medium text-blue-900 ring-1 ring-blue-900/30 hover:bg-blue-900/8">Télécharger la fiche du département</a>
+        </div>
+      </details>
+      <div className="flex flex-wrap gap-2">
         <label className="inline-flex cursor-pointer items-center rounded-lg px-3 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">
           Importer des fiches remplies…
           <input type="file" multiple accept=".xlsx" className="sr-only" onChange={(e) => { pick([...e.target.files]); e.target.value = ''; }} />

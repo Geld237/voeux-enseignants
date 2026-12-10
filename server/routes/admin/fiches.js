@@ -35,10 +35,10 @@ router.get('/excel/fiche.xlsx', async (req, res) => {
     teacher = { id: t.id, lastName: t.last_name, firstName: t.first_name, email: t.email, contactEmail: t.contact_email, phone: t.phone };
     draft = R.getResponse(t.id, c.id).draft;
   }
-  // Par défaut : fiche du département (un onglet). ?format=app : modèle détaillé de l'application (plusieurs onglets).
+  // Par défaut : modèle de l'application (plusieurs onglets, listes fermées). ?format=departement : fiche du département (un onglet).
   let buf;
   let label = '';
-  if (req.query.format === 'app') buf = await buildFicheWorkbook({ campaign: c, courses, teacher, draft });
+  if (req.query.format !== 'departement') buf = await buildFicheWorkbook({ campaign: c, courses, teacher, draft });
   else {
     const o = ficheOptions(c);
     ({ buffer: buf } = await buildDepartmentFiche({ campaign: c, courses, teacher, draft, contact: o.contact, semesters: o.semesters }));

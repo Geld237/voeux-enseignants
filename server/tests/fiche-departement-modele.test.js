@@ -37,7 +37,7 @@ test('fiche vierge : un onglet, semestres choisis, liste des ressources, date li
   const o = await api('PUT', '/api/admin/excel/options', { semesters: ['S1', 'S3'], contact: 'equipe@exemple.fr' });
   assert.equal(o.status, 200);
   assert.deepEqual(o.body.semesters, ['S1', 'S3']);
-  const r = await api('GET', '/api/admin/excel/fiche.xlsx');
+  const r = await api('GET', '/api/admin/excel/fiche.xlsx?format=departement');
   assert.equal(r.status, 200);
   assert.match(r.headers.get('content-disposition'), /S1-S3/);
   const wb = new ExcelJS.Workbook();
@@ -81,7 +81,7 @@ test('fiche pré-remplie : relue à l’identique par l’import', async () => {
     comment: 'Salle avec vidéoprojecteur',
   };
   R.saveDraft(id, c.id, draft, c.config);
-  const r = await api('GET', `/api/admin/excel/fiche.xlsx?teacherId=${id}`);
+  const r = await api('GET', `/api/admin/excel/fiche.xlsx?format=departement&teacherId=${id}`);
   assert.equal(r.status, 200);
   const p = await parseFicheWorkbook(r.body, { campaign: c, courses, allCourses: R.getCourses(c.id) });
   assert.equal(p.format, 'departement');
@@ -102,7 +102,7 @@ test('fiche pré-remplie : relue à l’identique par l’import', async () => {
   assert.equal(p.draft.availability[`WED|${s0}`], 'avoid');
   assert.match(p.draft.comment, /vidéoprojecteur/);
   // le modèle détaillé reste disponible
-  const app = await api('GET', `/api/admin/excel/fiche.xlsx?teacherId=${id}&format=app`);
+  const app = await api('GET', `/api/admin/excel/fiche.xlsx?teacherId=${id}`);
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(app.body);
   assert.ok(wb.worksheets.length > 1);
