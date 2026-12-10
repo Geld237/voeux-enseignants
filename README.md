@@ -462,6 +462,10 @@ avant chaque mise en ligne.
   statut, et garde ceux déjà connus s'ils sont absents. L'écran d'import affiche ce qui a été lu.
 - Libellés : « Enseignant du second degré (PRAG, PRCE, ESAS) », « Enseignant contractuel (CDD, MAST, PAST…) ».
 - Correction : les réglages d'envoi d'e-mail (« Mot de passe oublié ») étaient effacés à chaque démarrage depuis la 2.3.
+- 2.4.1 (fiches reçues) : téléphone saisi comme nombre (0 du début perdu) remis en « 06 12 34 56 78 » ; semaines
+  écrites avec « puis » comprises ; remarque commençant par un jour (« Jeudis disponibles… ») reprise ; nom composé ou
+  d'usage (« DUPONT » / « DUPONT-MARTIN », même prénom) rattaché avec une alerte. Nouvelles alertes : semaines en
+  vacances, jour non colorié, volume différent de heures/séance × semaines, heures différentes du programme.
 
 ## Version 2.3 : mot de passe oublié, code par e-mail
 

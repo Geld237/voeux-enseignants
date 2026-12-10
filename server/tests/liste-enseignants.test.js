@@ -52,6 +52,8 @@ const LIST = [
 test('liste collée : téléphone et statut repris, cases vides sautées', async () => {
   assert.equal(formatPhone('06.11.22.33.45'), '06 11 22 33 45');
   assert.equal(formatPhone('0611223346'), '06 11 22 33 46');
+  assert.equal(formatPhone(611223346), '06 11 22 33 46'); // nombre Excel : 0 du début perdu
+  assert.equal(formatPhone('+33 6 11 22 33 46'), '+33 6 11 22 33 46');
   const r = await api('POST', '/api/admin/teachers/import', { text: LIST });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.equal(r.body.added, 11);

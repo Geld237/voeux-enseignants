@@ -6,20 +6,14 @@
  * Une case vide (téléphone, statut…) est sautée : ce qui est déjà connu est gardé.
  */
 import { db, nowIso } from '../db/connection.js';
-import { matchStatus } from './excelFiche.js';
+import { matchStatus, phoneText } from './excelFiche.js';
 
 const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').trim();
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE = /^\+?[\d][\d\s.\-/()]{7,}$/;
 
-/** 06.50.18.66.18 / 0650186618 → « 06 50 18 66 18 » ; +33 6… → « +33 6 50 18 66 18 » ; sinon tel quel. */
-export function formatPhone(v) {
-  const raw = String(v ?? '').trim();
-  const d = raw.replace(/\D/g, '');
-  if (/^0\d{9}$/.test(d)) return d.replace(/(\d{2})(?=\d)/g, '$1 ').trim();
-  if (/^33\d{9}$/.test(d) && raw.startsWith('+')) return `+33 ${d.slice(2, 3)} ${d.slice(3).replace(/(\d{2})(?=\d)/g, '$1 ')}`.trim();
-  return raw.slice(0, 30);
-}
+/** 06.50.18.66.18 / 0650186618 / 650186618 (0 perdu par Excel) → « 06 50 18 66 18 ». */
+export const formatPhone = phoneText;
 
 const HEADERS = {
   lastName: (t) => /^nom\b/.test(t) && !/prenom/.test(t),

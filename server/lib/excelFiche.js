@@ -272,24 +272,26 @@ export function weeksToText(weeks = []) {
 function parseWeeks(s, config) {
   // « S3 à S7 », « S3-S10 », « S3, S5 et S8 », « semaines 3 au 7 », « indifférent »…
   const t = norm(s).replace(/[\u2010-\u2015]/g, '-').replace(/\b(semaines?|sem\.?)\s*/g, 's').replace(/\s*(?:-|\ba\b|\bau\b)\s*/g, '-')
-    .replace(/\bet\b/g, ',').replace(/\.$/, '').trim();
+    .replace(/\b(et|puis|ainsi que|plus)\b/g, ',').replace(/\.$/, '').trim();
   if (!t) return { weeks: [], any: false };
   if (t.startsWith('indiff') || t === 'au choix' || /^tou(te|s)/.test(t)) return { weeks: [], any: true };
   const known = config.weeks.map((w) => w.week);
   const out = new Set();
+  const named = new Set(); // semaines écrites (isolées ou bornes d'une plage) : les vacances au milieu d'une plage sont normales
   for (const part of t.replace(/s/g, '').split(/[,;/ ]+/).filter(Boolean)) {
     const m = part.match(/^(\d{1,2})(?:-|a|à)(\d{1,2})$/);
     if (m) {
       // plage dans l'ordre du calendrier (gère S45-S2 par-dessus le Nouvel An)
       const a = known.indexOf(Number(m[1]));
       const b = known.indexOf(Number(m[2]));
-      if (a >= 0 && b >= a) known.slice(a, b + 1).forEach((w) => out.add(w));
+      if (a >= 0 && b >= a) { known.slice(a, b + 1).forEach((w) => out.add(w)); named.add(Number(m[1])).add(Number(m[2])); }
       else return { error: `semaines « ${s} » non comprises` };
-    } else if (/^\d{1,2}$/.test(part)) out.add(Number(part));
+    } else if (/^\d{1,2}$/.test(part)) { out.add(Number(part)); named.add(Number(part)); }
     else return { error: `semaines « ${s} » non comprises` };
   }
   const selectable = new Set(config.weeks.filter((w) => w.kind !== 'holiday').map((w) => w.week));
-  return { weeks: [...out].filter((w) => selectable.has(w)), any: false };
+  const dropped = [...named].filter((w) => !selectable.has(w));
+  return { weeks: [...out].filter((w) => selectable.has(w)), any: false, dropped };
 }
 const frToIso = (s) => {
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
@@ -523,6 +525,18 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
 /* ======================= Fiche du département (modèle Excel « FICHE DE VŒUX ») ======================= */
 
 /** Première cellule (ligne ≤ maxRow) dont le texte normalisé vérifie test. */
+const fmtNum = (x) => String(Math.round(x * 100) / 100).replace('.', ',');
+
+/** Téléphone : nombre Excel sans le 0 du début (612345678) ou écrit avec points → « 06 12 34 56 78 ». */
+export function phoneText(v) {
+  const raw = String(v ?? '').trim();
+  let d = raw.replace(/\D/g, '');
+  if (/^[1-9]\d{8}$/.test(d) && /^[\d\s.\-]+$/.test(raw)) d = `0${d}`; // le 0 perdu par Excel
+  if (/^0\d{9}$/.test(d) && !raw.startsWith('+')) return d.replace(/(\d{2})(?=\d)/g, '$1 ').trim();
+  if (/^33\d{9}$/.test(d) && raw.startsWith('+')) return `+33 ${d.slice(2, 3)} ${d.slice(3).replace(/(\d{2})(?=\d)/g, '$1 ')}`.trim();
+  return raw.slice(0, 30);
+}
+
 /** Statut écrit librement (« MCF », « PRAG », « vacataire »…) → valeur des statuts de la campagne, ou null. */
 const STATUS_WORDS = [
   // ordre : le premier qui correspond l'emporte (« Doctorant ATER » → ATER, « Doctorante vacataire » → vacataire)
@@ -637,7 +651,7 @@ function parseDepartmentSheet(ws, { campaign, courses, allCourses }) {
     lastName: valueRightOf(label(/^nom\s*(:|$)/)).toUpperCase(),
     firstName: capitalize(valueRightOf(label(/^prenom\s*(:|$)/))),
     email: valueRightOf(label(/^(e-?)?mail\s*(:|$)/)).toLowerCase().replace(/^mailto:/, ''),
-    phone: valueRightOf(label(/^tel(ephone)?\s*(:|$)/)).slice(0, 30),
+    phone: phoneText(valueRightOf(label(/^tel(ephone)?\s*(:|$)/))),
   };
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(teacher.email)) teacher.email = '';
   // Statut : facultatif (absent du modèle d'origine) ; rien d'écrit → celui déjà connu est gardé.
@@ -718,8 +732,13 @@ function parseDepartmentSheet(ws, { campaign, courses, allCourses }) {
       const nw = n(r, k.weeksN);
       const vol = n(r, k.volume);
       const ng = n(r, k.groups);
-      const hours = per && nw ? per * nw : vol;
+      // Volume horaire écrit = ce que l'enseignant demande ; sinon heures/séance × nombre de semaines.
+      const calc = per && nw ? per * nw : null;
+      const hours = vol || calc;
       if (!hours && !(type !== 'CM' && ng)) continue;
+      if (vol && calc && Math.abs(vol - calc) > 0.25) issues.push(`Ligne ${r} : ${course.code} ${type}, volume ${fmtNum(vol)} h mais ${fmtNum(per)} h × ${fmtNum(nw)} semaines = ${fmtNum(calc)} h — ${fmtNum(vol)} h retenues, à vérifier.`);
+      const pn = { CM: course.pnCm, TD: course.pnTd, TP: course.pnTp }[type];
+      if (pn && hours && Math.abs(hours - pn) > 0.25) issues.push(`Ligne ${r} : ${course.code} ${type}, ${fmtNum(hours)} h demandées par groupe pour ${fmtNum(pn)} h au programme — à vérifier.`);
       if (w.interventions.some((iv) => iv.type === type)) continue;
       let groups = [];
       let anyGroups = null;
@@ -733,6 +752,8 @@ function parseDepartmentSheet(ws, { campaign, courses, allCourses }) {
       }
       const weeks = parseWeeks(cell(r, k.weeks), cfg);
       if (cell(r, k.weeks) && weeks.error) issues.push(`${where} : ${course.code} ${type}, ${weeks.error} — semaines au choix.`);
+      if (weeks.dropped?.length) issues.push(`${where} : ${course.code} ${type}, semaine${weeks.dropped.length > 1 ? 's' : ''} ${weeks.dropped.map((x) => `S${x}`).join(', ')} hors cours (vacances ou hors calendrier) : ignorée${weeks.dropped.length > 1 ? 's' : ''} — à vérifier avec l’enseignant.`);
+      if (per && (per < 0.5 || per > 9)) issues.push(`${where} : ${course.code} ${type}, « ${per} h » par séance non retenu (séances de ${type === 'CM' ? '2h' : '1h30'}) — à ajuster.`);
       w.interventions.push({
         type, groups, anyGroups,
         hoursPerGroup: Math.round(Math.min(500, Math.max(0, hours || 0)) * 100) / 100,
@@ -793,6 +814,14 @@ function parseDepartmentSheet(ws, { campaign, courses, allCourses }) {
         }
       }
     }
+    if (colored) {
+      const dayKeys = [...new Set(dayCols.map(({ key }) => key))];
+      const blank = dayKeys.filter((key) => !Object.keys(draft.availability).some((k2) => k2.startsWith(`${key}|`)));
+      if (blank.length && blank.length < dayKeys.length) {
+        const names = blank.map((key) => cfg.days.find((d) => d.key === key)?.label.toLowerCase());
+        issues.push(`Grille : ${names.join(', ')} non colorié${blank.length > 1 ? 's' : ''} — disponibilité inconnue ce${blank.length > 1 ? 's jours-là' : ' jour-là'}, à confirmer avec l’enseignant.`);
+      }
+    }
     draft.availability = remapAvailability(draft.availability, cfg.slots);
     if (!colored) issues.push('Grille des disponibilités non coloriée : disponibilités à saisir.');
   } else issues.push('Grille des disponibilités introuvable.');
@@ -806,7 +835,8 @@ function parseDepartmentSheet(ws, { campaign, courses, allCourses }) {
       if (nc.isMerged && nc.master.address !== nc.address) continue;
       const v = text(nc);
       const t = norm(v);
-      if (!v || v.length < 3 || /^(remarques|rappels importants|autres precisions|precisions concernant|precisez vos|lundi|mardi|mercredi|jeudi|vendredi|total|le nombre d.heures)/.test(t)) continue;
+      if (!v || v.length < 3 || /^(remarques|rappels importants|autres precisions|precisions concernant|precisez vos|total|le nombre d.heures)/.test(t)) continue;
+      if (/^(lundi|mardi|mercredi|jeudi|vendredi|samedi)$/.test(t)) continue; // en-têtes de la grille (pas « Jeudis disponibles… »)
       if (/ne doit pas depasser|a renvoyer a/.test(t)) continue; // consignes du modèle
       if (/^\d+-\s/.test(t) || slotOfLabel(v) || /^=/.test(v) || Number.isFinite(Number(v))) continue;
       if (!notes.includes(v)) notes.push(v);

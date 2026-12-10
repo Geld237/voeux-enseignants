@@ -101,6 +101,16 @@ router.post('/excel/import', async (req, res) => {
     if (same.length === 1) [t] = same;
     else if (same.length > 1) issues.push(`Plusieurs enseignants s’appellent ${tx.lastName} : choisissez le bon.`);
   }
+  // Nom composé ou d'usage (« TEBOUL » / « TEBOUL-FARADJI ») avec le même prénom : proposé, à vérifier.
+  if (!t && tx.lastName && tx.firstName) {
+    const parts = (v) => normText(v).split(/[\s\-()]+/).filter((x) => x.length > 1);
+    const mine = parts(tx.lastName);
+    const near = all.filter((x) => normText(x.first_name) === normText(tx.firstName) && parts(x.last_name).some((p) => mine.includes(p)));
+    if (near.length === 1) {
+      [t] = near;
+      issues.push(`Fiche au nom de ${tx.lastName} ${tx.firstName}, rattachée à ${t.last_name} ${t.first_name} (nom proche) : vérifiez.`);
+    }
+  }
   // Enseignant absent de la liste : créé à partir de la fiche (nom, prénom, e-mail), puis sa fiche est importée.
   if (!t && req.body?.confirm && req.body?.createTeacher) {
     const lastName = String(req.body.lastName ?? tx.lastName ?? '').trim().slice(0, 80);
