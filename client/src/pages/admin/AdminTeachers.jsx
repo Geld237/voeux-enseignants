@@ -3,7 +3,7 @@
  * Les e-mails ne partent pas de l'application : « E-mail » ouvre le message préparé dans l'onglet Messages.
  */
 import { useMemo, useState } from 'react';
-import { api, formatDate } from '../../api.js';
+import { api, errorMessage, formatDate } from '../../api.js';
 import { Button, Card, Chip, Field, inputClass } from '../../components/ui.jsx';
 import { Badge, Feedback, Loading, PageTitle, Stat, copyText, fmtHours, useAction, useIsPhone, useLoad } from './common.jsx';
 import { Alert } from '../../components/ui.jsx';
@@ -299,7 +299,7 @@ function FicheOptions() {
       setO(await api('PUT', '/api/admin/excel/options', { semesters: next.semesters, contact: next.contact }));
       setMsg({ tone: 'success', text: 'Enregistré.' });
     } catch (e) {
-      setMsg({ tone: 'error', text: e.message });
+      setMsg({ tone: 'error', text: errorMessage(e) });
     }
   };
   const toggle = (k) => {
@@ -336,7 +336,7 @@ function ExcelFiches({ teachers, onDone }) {
     try {
       return { result: await api('POST', '/api/admin/excel/import', { file: b64, filename: file.name, teacherId }), error: null };
     } catch (e) {
-      return { result: null, error: e.message };
+      return { result: null, error: errorMessage(e) };
     }
   };
   const pick = async (files) => {
@@ -363,7 +363,7 @@ function ExcelFiches({ teachers, onDone }) {
       set(i, { result: r, busy: false });
       onDone(r);
     } catch (e) {
-      set(i, { busy: false, error: e.message });
+      set(i, { busy: false, error: errorMessage(e) });
     }
   };
   const save = async (i) => {
@@ -374,7 +374,7 @@ function ExcelFiches({ teachers, onDone }) {
       set(i, { result: r, busy: false });
       onDone(r);
     } catch (e) {
-      set(i, { error: e.message, busy: false });
+      set(i, { error: errorMessage(e), busy: false });
     }
   };
   return (

@@ -22,7 +22,11 @@ export async function api(method, url, body) {
   const v = Number(res.headers.get('X-Data-Version'));
   if (v) seenVersion = v;
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, data);
+  if (!res.ok) {
+    // Session de l'équipe expirée : l'écran de connexion s'affiche (AdminLayout écoute cet évènement).
+    if (res.status === 401 && url.startsWith('/api/admin')) window.dispatchEvent(new Event(SESSION_EXPIRED));
+    throw new ApiError(res.status, data);
+  }
   return data;
 }
 
@@ -30,6 +34,7 @@ export async function api(method, url, body) {
 let seenVersion = 0;
 export const getSeenVersion = () => seenVersion;
 export const REMOTE_CHANGE = 'voeux:remote-change';
+export const SESSION_EXPIRED = 'voeux:session-expired';
 
 /** Message lisible pour une erreur d'API (validation, conflit, réseau…). */
 export function errorMessage(e) {

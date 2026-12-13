@@ -120,3 +120,19 @@ test('liste en fichier Excel', async () => {
   assert.equal(row('xavier.xi@exemple.fr').status, null);
   assert.equal(row('xavier.xi@exemple.fr').phone, null);
 });
+
+test('session de l’équipe prolongée tant qu’on s’en sert ; message clair une fois expirée', async () => {
+  const { hashToken } = await import('../lib/tokens.js');
+  const sid = cookie.split('=')[1];
+  const soon = new Date(Date.now() + 30 * 60_000).toISOString();
+  db.prepare('UPDATE sessions SET expires_at = ? WHERE id_hash = ?').run(soon, hashToken(sid));
+  const r = await fetch(base + '/api/admin/teachers', { headers: { Cookie: cookie, Origin: base } });
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('set-cookie') || '', /sid=/);
+  const exp = db.prepare('SELECT expires_at FROM sessions WHERE id_hash = ?').get(hashToken(sid)).expires_at;
+  assert.ok(new Date(exp) - Date.now() > 7 * 3600_000, exp);
+  db.prepare('UPDATE sessions SET expires_at = ? WHERE id_hash = ?').run(new Date(Date.now() - 1000).toISOString(), hashToken(sid));
+  const gone = await fetch(base + '/api/admin/teachers', { headers: { Cookie: cookie, Origin: base } });
+  assert.equal(gone.status, 401);
+  assert.match((await gone.json()).message, /reconnectez-vous/);
+});

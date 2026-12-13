@@ -278,7 +278,10 @@ function parseWeeks(s, config) {
   const known = config.weeks.map((w) => w.week);
   const out = new Set();
   const named = new Set(); // semaines écrites (isolées ou bornes d'une plage) : les vacances au milieu d'une plage sont normales
-  for (const part of t.replace(/s/g, '').split(/[,;/ ]+/).filter(Boolean)) {
+  // « 3-4-5-8-9-10 » : liste de semaines séparées par des tirets (plus de deux nombres) → semaines isolées
+  const parts = t.replace(/s/g, '').split(/[,;/ ]+/).filter(Boolean)
+    .flatMap((p) => (/^\d{1,2}(-\d{1,2}){2,}$/.test(p) ? p.split('-') : [p]));
+  for (const part of parts) {
     const m = part.match(/^(\d{1,2})(?:-|a|à)(\d{1,2})$/);
     if (m) {
       // plage dans l'ordre du calendrier (gère S45-S2 par-dessus le Nouvel An)
@@ -336,6 +339,7 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
   const sheet = (name) => wb.worksheets.find((w) => norm(w.name) === norm(name));
   // Fiche du département (« FICHE DE VŒUX 2026/27 », NOM / Prénom / Mail, tableau CM-TD-TP, grille coloriée)
   const dept = !sheet('Enseignant') && wb.worksheets.find((w) => findCell(w, (t) => t === 'code ressource' || t.startsWith('fiche de voeux') || t.startsWith('fiche de vœux')));
+  themeColors = readThemeColors(wb);
   if (dept) return parseDepartmentSheet(dept, { campaign, courses, allCourses });
   const E = sheet('Enseignant');
   const V = sheet('Vœux') || sheet('Voeux');
@@ -569,9 +573,35 @@ function findCell(ws, test, maxRow = 80, maxCol = 30) {
 }
 
 /** Teinte d'un fond de cellule : 'unavailable' (rouge, saumon), 'avoid' (jaune, orange clair), 'possible' (vert), null. */
+/** Couleurs du thème du classeur (index Excel 0-9 : lt1, dk1, lt2, dk2, accent1…6), pour les couleurs « du thème ». */
+let themeColors = null;
+export function readThemeColors(wb) {
+  const xml = wb?._themes && Object.values(wb._themes)[0];
+  if (!xml) return null;
+  const pick = (tag) => xml.match(new RegExp(`<a:${tag}>[\\s\\S]*?(?:srgbClr val="([0-9A-Fa-f]{6})"|lastClr="([0-9A-Fa-f]{6})")`))?.slice(1).find(Boolean);
+  const order = ['lt1', 'dk1', 'lt2', 'dk2', 'accent1', 'accent2', 'accent3', 'accent4', 'accent5', 'accent6'];
+  const out = order.map(pick);
+  return out.some(Boolean) ? out : null;
+}
+// Thème Office par défaut si le classeur n'en donne pas
+const OFFICE_THEME = ['FFFFFF', '000000', 'E7E6E6', '44546A', '4472C4', 'ED7D31', 'A5A5A5', 'FFC000', '5B9BD5', '70AD47'];
+function applyTint(hex, tint) {
+  if (!tint) return hex;
+  return hex.match(/../g).map((h) => {
+    const v = parseInt(h, 16);
+    const t = tint < 0 ? v * (1 + tint) : v + (255 - v) * tint;
+    return Math.round(t).toString(16).padStart(2, '0');
+  }).join('').toUpperCase();
+}
+
 function fillLevel(cell) {
   const f = cell?.fill;
-  const argb = f?.type === 'pattern' && f.pattern === 'solid' ? f.fgColor?.argb : null;
+  const fg = f?.type === 'pattern' && f.pattern === 'solid' ? f.fgColor : null;
+  let argb = fg?.argb;
+  if (!argb && fg && Number.isInteger(fg.theme)) {
+    const base = (themeColors || OFFICE_THEME)[fg.theme] || OFFICE_THEME[fg.theme];
+    if (base) argb = `FF${applyTint(base, fg.tint)}`;
+  }
   if (!argb || argb.length < 6) return null;
   const hex = argb.slice(-6);
   const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);

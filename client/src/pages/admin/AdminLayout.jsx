@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { api, errorMessage, getSeenVersion, REMOTE_CHANGE } from '../../api.js';
+import { api, errorMessage, getSeenVersion, REMOTE_CHANGE, SESSION_EXPIRED } from '../../api.js';
 import { Alert, Button, Card, CenteredPage, Field, Spinner, inputClass } from '../../components/ui.jsx';
 import { Icon } from './icons.jsx';
 
@@ -53,6 +53,12 @@ export default function AdminLayout() {
 
   const loadCampaign = useCallback(() => api('GET', '/api/admin/campaign').then((r) => setCampaign(r.campaign)).catch(() => {}), []);
   const loadAuth = useCallback(() => api('GET', '/api/auth/admin').then(setAuth).catch(() => setAuth({ admin: false })), []);
+  // Session expirée pendant le travail : retour à l'écran de connexion (sans perdre la page en cours).
+  useEffect(() => {
+    const onExpired = () => loadAuth();
+    window.addEventListener(SESSION_EXPIRED, onExpired);
+    return () => window.removeEventListener(SESSION_EXPIRED, onExpired);
+  }, [loadAuth]);
   useEffect(() => {
     loadAuth();
   }, [loadAuth]);

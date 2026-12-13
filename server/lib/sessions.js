@@ -25,6 +25,19 @@ export function getSession(id) {
   return s;
 }
 
+/**
+ * Session de l'équipe prolongée tant qu'on s'en sert (8 h après la dernière action, et non 8 h après la connexion) :
+ * un import lancé en fin de journée ne tombe plus sur « session expirée ». Renouvelée au plus une fois par quart d'heure.
+ */
+export function touchSession(s) {
+  const ttl = TTL_HOURS[s.role] ?? 8;
+  const next = addHours(new Date(), ttl);
+  if (new Date(s.expires_at).getTime() > next.getTime() - 15 * 60_000) return null;
+  const expiresAt = next.toISOString();
+  db.prepare('UPDATE sessions SET expires_at = ? WHERE id_hash = ?').run(expiresAt, s.id_hash);
+  return expiresAt;
+}
+
 export function destroySession(id) {
   if (id) db.prepare('DELETE FROM sessions WHERE id_hash = ?').run(hashToken(id));
 }
