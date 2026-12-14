@@ -449,6 +449,12 @@ avant chaque mise en ligne.
   universitaire 2026-2027 des semestres pairs (S6 dès le 7/12, S2 et S4 dès le 11/01, vacances d'hiver S6-S7 et de
   printemps S14-S15, soutenances de juin), à vérifier avant d'enregistrer.
 
+## Version 2.4.4 : plus de minimum de créneaux disponibles
+
+- La fiche n'exige plus un nombre minimum de créneaux où l'enseignant peut enseigner (auparavant 4) : un vacataire
+  disponible une seule demi-journée peut valider sa fiche. Les autres contrôles restent (grille complète, raison si
+  plus de la moitié des créneaux sont impossibles).
+
 ## Version 2.4.3 : session prolongée, import plus tolérant
 
 - La session de l'équipe dure 8 h **après la dernière action** (et non plus 8 h après la connexion). Si elle expire

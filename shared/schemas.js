@@ -507,9 +507,7 @@ export function validateSubmission(data, { config, courses, profile }) {
   if (stats.unset > 0) {
     err('availability', 'grid', `${stats.unset} créneau(x) non renseigné(s) : complétez la grille (« Compléter les cases vides avec » remplit les cases restantes).`);
   }
-  if (stats.open < config.minAvailableSlots) {
-    err('availability', 'grid', `Laissez au moins ${config.minAvailableSlots} créneaux où vous pouvez enseigner — préférés, possibles ou à éviter (actuellement ${stats.open}).`);
-  }
+  // Pas de nombre minimum de créneaux disponibles : certains enseignants n'ont qu'une demi-journée (v2.4.4).
   if (stats.unavailable / stats.total > config.justifyAboveRatio && !data.availabilityNote?.trim()) {
     err('availability', 'availabilityNote', 'Vous êtes indisponible sur plus de la moitié des créneaux : merci de préciser la raison.');
   }

@@ -311,7 +311,6 @@ export const defaultCampaignConfig = {
       employerHelp: 'Les vacataires doivent justifier d’une activité principale (employeur, statut d’indépendant…).',
     },
   ],
-  minAvailableSlots: 4,
   justifyAboveRatio: 0.5,
 };
 
