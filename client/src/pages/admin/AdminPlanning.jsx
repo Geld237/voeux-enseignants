@@ -73,6 +73,7 @@ export default function AdminPlanning() {
   const [sel, setSel] = useState(null); // plage sélectionnée en glissant sur la grille { day, start, end }
   const [blockDialog, setBlockDialog] = useState(null); // création / modification d'un créneau bloqué
   const [scenarios, setScenarios] = useState(null); // { level, list } : trois propositions à comparer
+  const [order, setOrder] = useState(null); // ordre de placement du niveau affiché
   const [remoteNote, setRemoteNote] = useState(null); // « Mis à jour par … »
   const menuAt = useRef(0);
   const phone = useIsPhone();
@@ -362,6 +363,8 @@ export default function AdminPlanning() {
         <Button variant="secondary" disabled={action.busy || !data.assignments} onClick={() => compare(data.level)}
           title="Calcule trois propositions qui placent le plus d’enseignants possible, et dit ce que chacune ne respecte pas">3 scénarios {data.level}</Button>
         <Button variant="ghost" size="sm" disabled={action.busy} onClick={() => compare('all')}>3 scénarios, tous niveaux</Button>
+        <Button variant="ghost" size="sm" disabled={action.busy} title="Dans quel ordre les enseignants sont placés, et pourquoi"
+          onClick={() => run(() => api('GET', `/api/admin/planning/order?level=${encodeURIComponent(data.level)}`), null).then((r) => r && setOrder({ level: data.level, ...r }))}>Ordre de placement</Button>
         {data.rules && (
           <Link to="../calendrier#regles-edt" className="text-[12px] text-slate-500 hover:underline" title="Modifier les règles (Calendrier › Règles de l’emploi du temps)">
             Règles : pause déjeuner {data.rules.lunchMin ? `≥ ${fmtH(data.rules.lunchMin / 60)}` : 'libre'} · {data.rules.maxDailyHours ? `${data.rules.maxDailyHours} h de cours max par jour` : 'pas de maximum par jour'} — modifier
@@ -603,6 +606,7 @@ export default function AdminPlanning() {
         </div>
       </div>
 
+      {order && <OrderDialog order={order} onClose={() => setOrder(null)} />}
       {scenarios && <ScenarioDialog scenarios={scenarios} busy={action.busy} onApply={applyScenario} onClose={() => setScenarios(null)} />}
 
       {blockDialog && <BlockDialog init={blockDialog} data={data} onClose={() => { setBlockDialog(null); setSel(null); }}
@@ -813,6 +817,40 @@ function WeekStrip({ weeks, current, onGo }) {
             </button>
           );
         })}
+      </div>
+    </div>
+  );
+}
+
+/** Ordre de placement : critères appliqués et classement des enseignants du niveau. */
+function OrderDialog({ order, onClose }) {
+  const STATUS = ['Titulaire', 'Contractuel / ATER', 'Vacataire / doctorant'];
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label="Ordre de placement" className="max-h-[90vh] w-full max-w-4xl space-y-3 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <h2 className="text-[17px] font-semibold">Ordre de placement — {order.level}</h2>
+        <p className="text-[13px] text-slate-500">Le premier de la liste choisit ses créneaux en premier (génération et scénarios). Critères, dans l’ordre :</p>
+        <ol className="list-decimal space-y-0.5 pl-5 text-[13px] text-slate-700">{order.criteria.map((c) => <li key={c}>{c}</li>)}</ol>
+        <table className="w-full text-[13px]">
+          <thead><tr className="border-b text-left text-slate-500">
+            <th className="py-1 pr-2">#</th><th className="pr-2">Enseignant</th><th className="pr-2">Contrainte fixe</th>
+            <th className="pr-2" title="Heures à placer ÷ heures disponibles">Taux de contrainte</th><th className="pr-2">Salle rare</th>
+            <th className="pr-2">Charge</th><th className="pr-2">Continuité</th><th>Statut</th>
+          </tr></thead>
+          <tbody>{order.rows.map((r) => (
+            <tr key={r.rank} className="border-b border-slate-100">
+              <td className="py-1 pr-2 text-slate-400">{r.rank}</td>
+              <td className="pr-2 font-medium">{r.teacher}</td>
+              <td className="pr-2">{r.fixed}</td>
+              <td className={`pr-2 ${r.tension >= 50 ? 'font-semibold text-red-700' : r.tension >= 25 ? 'text-amber-700' : ''}`}>{r.tension} %</td>
+              <td className="pr-2">{r.rare ? 'Oui' : ''}</td>
+              <td className="pr-2">{fmtH(r.charge)}</td>
+              <td className="pr-2">{r.keep ? 'Oui' : ''}</td>
+              <td>{STATUS[r.status]}</td>
+            </tr>
+          ))}</tbody>
+        </table>
+        <div className="flex justify-end"><Button variant="ghost" onClick={onClose}>Fermer</Button></div>
       </div>
     </div>
   );

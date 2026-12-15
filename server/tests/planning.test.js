@@ -545,3 +545,16 @@ test('2.6 : règles réglables — pause déjeuner ≥ 1 h et 8 h de cours max p
   const v = await api('GET', '/api/admin/planning?level=BUT1');
   assert.deepEqual(v.body.rules, { lunchMin: 60, maxDailyHours: 8, teacherLunch: true });
 });
+
+test('2.6.1 : ordre de placement (contraintes fixes, taux de contrainte, salle rare, charge, continuité, statut, date)', async () => {
+  const r = await api('GET', '/api/admin/planning/order?level=BUT1');
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.criteria.length, 7);
+  assert.ok(r.body.rows.length > 0);
+  assert.deepEqual(r.body.rows.map((x) => x.rank), r.body.rows.map((_, i) => i + 1));
+  const cm = r.body.rows.findIndex((x) => x.fixed === 'CM');
+  if (cm >= 0) assert.ok(r.body.rows.slice(0, cm).every((x) => x.fixed === 'CM'), 'les CM en tête');
+  const g = await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  assert.equal(g.status, 200);
+  assert.equal((await api('GET', '/api/admin/planning/order?level=XX')).status, 422);
+});

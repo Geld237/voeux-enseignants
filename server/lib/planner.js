@@ -46,7 +46,9 @@ export function loadContext(campaignId) {
   const assignments = db.prepare('SELECT id, course_id AS courseId, type, group_name AS groupName, teacher_id AS teacherId, hours, per_week AS perWeek, sync_group AS syncGroup FROM assignments WHERE campaign_id = ?').all(campaignId)
     .map((a) => (a.type === 'CM' ? { ...a, part: cmPart(a.groupName), groupName: cmAudience(a.groupName) } : a));
   const drafts = new Map();
-  for (const r of db.prepare('SELECT teacher_id, data FROM responses WHERE campaign_id = ?').all(campaignId)) {
+  const submittedAt = new Map();
+  for (const r of db.prepare('SELECT teacher_id, data, submitted_at FROM responses WHERE campaign_id = ?').all(campaignId)) {
+    if (r.submitted_at) submittedAt.set(r.teacher_id, r.submitted_at);
     try {
       drafts.set(r.teacher_id, r.data ? normalizeDraft(safeJson(r.data, {}, `fiche de l'enseignant ${r.teacher_id}`)) : null);
     } catch { /* fiche illisible : ignorée */ }
@@ -55,7 +57,7 @@ export function loadContext(campaignId) {
   const groups = cfg.groupList;
   const levels = activeSemesters(cfg); // [{ key: 'S1', level: 'BUT1', start }]
   const blocks = loadBlocks(campaignId, groups);
-  return { campaign, cfg, courses, teachers, assignments, drafts, rooms, groups, levels, blocks };
+  return { campaign, cfg, courses, teachers, assignments, drafts, rooms, groups, levels, blocks, submittedAt };
 }
 
 /* ======================= Créneaux bloqués ======================= */
@@ -573,12 +575,8 @@ export function generate(campaignId, levelKey, scenario = null) {
     lead.partners = rest.map((j) => ({ job: j, done: 0 }));
     for (const j of rest) followers.add(j);
   }
-  // Les plus contraints d'abord : CM, puis les enseignants qui ont le moins de disponibilités, puis les gros volumes.
-  const freeness = (a) => {
-    const av = ctx.drafts.get(a.teacherId)?.availability || {};
-    return Object.values(av).filter((v) => v !== 'unavailable').length || 99;
-  };
-  jobs.sort((x, y) => (x.a.type === 'CM' ? 0 : 1) - (y.a.type === 'CM' ? 0 : 1) || freeness(x.a) - freeness(y.a) || y.remaining - x.remaining);
+  const priority = placementPriority(ctx, jobs);
+  jobs.sort((x, y) => priority.compare(x, y));
 
   db.transaction(() => {
     for (const job of jobs) {
@@ -701,6 +699,107 @@ export function generate(campaignId, levelKey, scenario = null) {
   const notRespected = [...broken].map(([code, v]) => ({ code, label: RULE_LABELS[code] || code, count: v.count, items: [...v.items].sort() }))
     .sort((x, y) => y.count - x.count);
   return { placed, placedHours: Math.round(placedH * 100) / 100, unplaced, warnings: [...new Set(warnings)], evals, notRespected };
+}
+
+/* ---------- ordre de placement ---------- */
+
+/** Statuts : titulaires (service statutaire à faire dans le département) avant contractuels, puis vacataires. */
+const STATUS_RANK = { ec: 0, second_degre: 0, ater: 1, contractuel: 1, doctorant: 2, vacataire: 2 };
+const RARE_ROOMS = ['computer', 'hybrid', 'large'];
+export const PRIORITY_CRITERIA = [
+  'Contraintes fixes : les CM d’abord (toute la promotion), puis les enseignements limités à quelques semaines (semaines choisies, absences, « disponible à partir de »)',
+  'Taux de contrainte de l’enseignant : heures à placer ÷ heures disponibles dans la semaine',
+  'Salle rare (informatique, hybride, grande salle) ou peu de salles adaptées',
+  'Charge : volume total de l’enseignant dans la répartition',
+  'Continuité : « garder l’organisation de l’an dernier » coché dans la fiche',
+  'Statut : titulaires, puis contractuels et ATER, puis doctorants et vacataires',
+  'Date de remise de la fiche',
+];
+
+/**
+ * Ordre dans lequel les enseignements sont placés (le premier choisit ses créneaux en premier).
+ * Critères, dans l'ordre : contraintes fixes, taux de contrainte, salle rare, charge, continuité, statut, date de remise.
+ */
+function placementPriority(ctx, jobs) {
+  const slotH = (() => {
+    const sl = ctx.cfg.slots || [];
+    if (!sl.length) return 1.5;
+    const toM = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+    return sl.reduce((h, x) => h + (toM(x.slice(6)) - toM(x.slice(0, 5))), 0) / sl.length / 60;
+  })();
+  const charge = new Map(); // heures de l'enseignant dans toute la répartition
+  for (const a of ctx.assignments) charge.set(a.teacherId, (charge.get(a.teacherId) || 0) + (Number(a.hours) || 0));
+  const toPlace = new Map(); // heures restant à placer pour l'enseignant (ce niveau)
+  const weeksOf = new Map(); // semaines utilisables par l'enseignant
+  for (const j of jobs) {
+    toPlace.set(j.a.teacherId, (toPlace.get(j.a.teacherId) || 0) + j.remaining);
+    if (!weeksOf.has(j.a.teacherId)) weeksOf.set(j.a.teacherId, new Set());
+    for (const w of j.wk) weeksOf.get(j.a.teacherId).add(w);
+  }
+  const allWeeks = Math.max(1, ...jobs.map((j) => j.order.length || 0));
+  const info = new Map();
+  for (const j of jobs) {
+    const t = j.a.teacherId;
+    const draft = ctx.drafts.get(t) || {};
+    const av = Object.values(draft.availability || {});
+    const free = av.length ? av.filter((v) => v === 'possible' || v === 'preferred').length + av.filter((v) => v === 'avoid').length * 0.5 : 99;
+    const nWeeks = Math.max(1, weeksOf.get(t)?.size || 1);
+    const tension = (toPlace.get(t) || 0) / Math.max(0.5, free * slotH * nWeeks);
+    const limitedWeeks = j.wk.length < allWeeks * 0.6 || (draft.exceptions || []).some((e) => e.from) || !!draft.availableFromWeek;
+    const wish = wishFor(draft, j.a).wish;
+    const rare = (wish?.rooms || []).some((r) => RARE_ROOMS.includes(r)) || (j.roomsOk && roomCandidates(ctx, j.a).list.length <= 2);
+    const status = draft.teacherStatus || ctx.teachers.get(t)?.status;
+    info.set(j, {
+      fixed: j.a.type === 'CM' ? 0 : limitedWeeks ? 1 : 2,
+      tension,
+      rare: rare ? 0 : 1,
+      charge: charge.get(t) || 0,
+      keep: draft.organisation?.keepLastYear ? 0 : 1,
+      status: STATUS_RANK[status] ?? 2,
+      date: ctx.submittedAt?.get(t) || '9999',
+    });
+  }
+  const compare = (x, y) => {
+    const a = info.get(x); const b = info.get(y);
+    return a.fixed - b.fixed
+      || (Math.abs(a.tension - b.tension) > 0.02 ? b.tension - a.tension : 0)
+      || a.rare - b.rare
+      || b.charge - a.charge
+      || a.keep - b.keep
+      || a.status - b.status
+      || (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)
+      || b.remaining - a.remaining;
+  };
+  return { compare, info };
+}
+
+/** Ordre de placement d'un niveau, pour l'afficher : un enseignant par ligne avec ses indicateurs. */
+export function placementOrder(campaignId, levelKey) {
+  const ctx = loadContext(campaignId);
+  const level = ctx.levels.find((l) => l.level === levelKey || l.key === levelKey);
+  if (!level) throw new Error(`Niveau inconnu : ${levelKey}`);
+  const weeks = levelWeeks(ctx.cfg, level).map((w) => w.week);
+  const jobs = ctx.assignments.filter((a) => ctx.courses.get(a.courseId)?.semester === level.key).map((a) => {
+    const draft = ctx.drafts.get(a.teacherId) || {};
+    const { iv } = wishFor(draft, a);
+    let wk = weeks;
+    if (iv && !iv.anyWeeks && iv.weeks?.length) { const ch = wk.filter((w) => iv.weeks.includes(w)); if (ch.length) wk = ch; }
+    return { a, wk, order: weeks, remaining: Number(a.hours) || 0, roomsOk: roomCandidates(ctx, a).list.length > 0 };
+  });
+  const pr = placementPriority(ctx, jobs);
+  jobs.sort((x, y) => pr.compare(x, y));
+  const seen = new Set();
+  const rows = [];
+  for (const j of jobs) {
+    const t = j.a.teacherId;
+    if (seen.has(t)) continue;
+    seen.add(t);
+    const i = pr.info.get(j);
+    const tt = ctx.teachers.get(t);
+    rows.push({ rank: rows.length + 1, teacher: tt ? `${tt.last_name} ${tt.first_name}` : '?', first: `${ctx.courses.get(j.a.courseId)?.code} ${j.a.type}`,
+      fixed: ['CM', 'Semaines limitées', ''][i.fixed], tension: Math.round(i.tension * 100), rare: !i.rare, charge: i.charge, keep: !i.keep, status: i.status });
+  }
+  return { criteria: PRIORITY_CRITERIA, rows };
 }
 
 /* ---------- scénarios ---------- */

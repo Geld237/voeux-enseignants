@@ -183,6 +183,16 @@ router.post('/planning/generate', (req, res) => {
   }
 });
 
+/** Ordre de placement d'un niveau (qui choisit ses créneaux en premier, et pourquoi). */
+router.get('/planning/order', (req, res) => {
+  const c = campaignOf();
+  try {
+    res.json(P.placementOrder(c.id, String(req.query.level || '')));
+  } catch (e) {
+    res.status(422).json({ error: 'invalid', message: e.message });
+  }
+});
+
 /** Trois scénarios calculés sans rien enregistrer (voir P.SCENARIOS) ; « Appliquer » rappelle /generate avec scenario. */
 router.post('/planning/scenarios', (req, res) => {
   const c = campaignOf();
