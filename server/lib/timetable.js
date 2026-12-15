@@ -39,21 +39,25 @@ export function timetableData(campaignId, { level = null, group = null, teacherI
     levelsShown = [lvl];
     const inLevel = (a) => ctx.courses.get(a.courseId)?.semester === lvl.key;
     if (group) {
-      const g = ctx.groups.find((x) => x.semester === lvl.key && x.name === group);
-      title = `${lvl.key} · ${group}`;
-      if (!g) {
+      // un groupe, ou plusieurs (onglet parcours / langues : « TD1,TD2 »)
+      const names = group.split(',').map((x) => x.trim()).filter(Boolean);
+      const gs = names.map((n) => ctx.groups.find((x) => x.semester === lvl.key && x.name === n)).filter(Boolean);
+      title = `${lvl.key} · ${names.length > 3 ? `${names.slice(0, 3).join(', ')}…` : names.join(', ')}`;
+      if (!gs.length) {
         // groupe absent de l'onglet Groupes : ses seules séances
-        keep = (a) => inLevel(a) && a.groupName === group;
+        keep = (a) => inLevel(a) && names.includes(a.groupName);
       } else {
-      // le groupe et tout ce qui partage son public (CM de la promotion, TD parent, TP enfants)
-      const mine = new Set(P.audienceAtoms({ type: g.type, groupName: g.name }, { semester: lvl.key, parcours: g.parcours || null }, ctx.groups));
-      keep = (a) => {
-        if (!inLevel(a)) return false;
-        const course = ctx.courses.get(a.courseId);
-        if (course.parcours && g.parcours && course.parcours !== g.parcours) return false;
-        return P.audienceAtoms(a, course, ctx.groups).some((x) => mine.has(x) && !x.endsWith(':*'))
-          || !a.groupName;
-      };
+        // le(s) groupe(s) et tout ce qui partage leur public (CM de la promotion, TD parent, TP enfants)
+        const mine = new Set(gs.flatMap((g) => P.audienceAtoms({ type: g.type, groupName: g.name }, { semester: lvl.key, parcours: g.parcours || null }, ctx.groups)));
+        const par = new Set(gs.map((g) => g.parcours || ''));
+        const onePar = par.size === 1 ? [...par][0] : '';
+        keep = (a) => {
+          if (!inLevel(a)) return false;
+          const course = ctx.courses.get(a.courseId);
+          if (course.parcours && onePar && course.parcours !== onePar) return false;
+          return P.audienceAtoms(a, course, ctx.groups).some((x) => mine.has(x) && !x.endsWith(':*'))
+            || !a.groupName;
+        };
       }
     } else {
       title = `${lvl.level} · ${lvl.key} — toute la promotion`;

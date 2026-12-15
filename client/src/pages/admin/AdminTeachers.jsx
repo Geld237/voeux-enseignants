@@ -15,10 +15,20 @@ const STATE = {
   not_started: ['Pas commencée', 'slate'],
 };
 
-/** Priorité fixée par l'équipe : élevée, moyenne (par défaut) ou faible. */
-const PRIORITY_LABEL = { high: 'élevée', medium: 'moyenne', low: 'faible' };
-const PRIORITY_TONE = { high: 'bg-emerald-50 text-emerald-900', medium: 'bg-white text-slate-800', low: 'bg-amber-50 text-amber-900' };
-const priorityKey = (p) => (p === 1 ? 'high' : p === 5 ? 'low' : 'medium');
+/**
+ * Taux de contrainte : heures à faire ÷ heures disponibles. Couleur « chaleur » : rouge ≥ 50 %, orange ≥ 25 %, vert en dessous.
+ */
+function TensionBadge({ t }) {
+  if (t.tension == null) return <span className="text-xs text-slate-400" title="Grille de disponibilités ou heures non renseignées">—</span>;
+  const v = t.tension;
+  const tone = v >= 50 ? 'bg-red-100 text-red-800' : v >= 25 ? 'bg-amber-100 text-amber-900' : 'bg-emerald-50 text-emerald-800';
+  return (
+    <span className={`inline-flex rounded-full px-2 py-0.5 text-[12px] font-semibold tabular-nums ${tone}`}
+      title={`Calculé sur ${t.tensionBasis === 'répartition' ? 'les heures de la répartition' : 'les heures demandées dans la fiche'}. ${v >= 50 ? 'Très contraint : à placer en premier.' : v >= 25 ? 'Contraint.' : 'Peu contraint.'}`}>
+      {v >= 999 ? 'aucune dispo' : `${v} %`}
+    </span>
+  );
+}
 
 export default function AdminTeachers() {
   const phone = useIsPhone();
@@ -29,6 +39,7 @@ export default function AdminTeachers() {
   const [action, run, clear] = useAction();
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
+  const [sortTension, setSortTension] = useState(null); // 'desc' : les plus contraints d'abord ; 'asc' : l'inverse
   const [panel, setPanel] = useState(() => new URLSearchParams(window.location.search).get('panel')); // 'import' | 'add' | 'excel'
 
   const teachers = data?.teachers || [];
@@ -44,20 +55,11 @@ export default function AdminTeachers() {
   const shown = teachers.filter(
     (t) => (filter === 'all' || t.state === filter) && (!q || `${t.lastName} ${t.firstName} ${t.email}`.toLowerCase().includes(q))
   );
+  if (sortTension) {
+    const v = (t) => (t.tension == null ? -1 : t.tension);
+    shown.sort((x, y) => (sortTension === 'desc' ? v(y) - v(x) : (x.tension == null) - (y.tension == null) || v(x) - v(y)));
+  }
   const update = (r) => r?.teachers && setData((d) => ({ ...d, teachers: r.teachers }));
-  const setPriority = (t, v) => run(() => api('PUT', `/api/admin/teachers/${t.id}/priority`, { priority: v }).then((r) => { update(r); return null; }),
-    `Priorité de ${t.firstName} ${t.lastName} : ${PRIORITY_LABEL[v]}.`);
-  const prioritySelect = (t) => (
-    <select aria-label={`Priorité de ${t.firstName} ${t.lastName}`}
-      title="Priorité fixée par l'équipe : quand plusieurs enseignants demandent le même groupe, la priorité élevée est proposée en premier"
-      className={`h-8 rounded-lg border border-black/10 px-1.5 text-[13px] font-medium ${PRIORITY_TONE[priorityKey(t.priority)]}`}
-      value={priorityKey(t.priority)} disabled={action.busy}
-      onChange={(e) => setPriority(t, e.target.value)}>
-      <option value="high">Élevée</option>
-      <option value="medium">Moyenne</option>
-      <option value="low">Faible</option>
-    </select>
-  );
 
   /** Message préparé pour cet enseignant (invitation s'il n'a jamais été invité, sinon relance ou accusé de réception). */
   const mailTo = (t) => {
@@ -137,6 +139,10 @@ export default function AdminTeachers() {
 
       {/* Téléphone : cartes */}
       {phone && <div className="space-y-2">
+        <div className="flex items-center gap-2 text-[13px] text-slate-600">Trier par taux de contrainte
+          <Button size="sm" variant={sortTension === 'desc' ? 'primary' : 'secondary'} onClick={() => setSortTension(sortTension === 'desc' ? null : 'desc')} aria-label="Du plus contraint au moins contraint">↓</Button>
+          <Button size="sm" variant={sortTension === 'asc' ? 'primary' : 'secondary'} onClick={() => setSortTension(sortTension === 'asc' ? null : 'asc')} aria-label="Du moins contraint au plus contraint">↑</Button>
+        </div>
         {shown.length === 0 && <Card className="p-5 text-center text-slate-500">Aucun enseignant.</Card>}
         {shown.map((t) => {
           const [label, tone] = STATE[t.state];
@@ -154,7 +160,7 @@ export default function AdminTeachers() {
                 Vœux {t.requestedEqTD ? fmtHours(t.requestedEqTD) : '—'} · Affecté <span className={sv.tone ? 'font-semibold text-red-700' : ''}>{sv.text}</span>
                 {' '}· {t.invitedAt ? `invité le ${formatDate(t.invitedAt)}` : 'jamais invité'}
               </p>
-              <label className="flex items-center gap-2 text-[13px] text-slate-600">Priorité (équipe) {prioritySelect(t)}</label>
+              <p className="text-[13px] text-slate-600">Taux de contrainte <TensionBadge t={t} /></p>
               <div className="flex flex-wrap gap-2">
                 <Link to={`/admin/fiche/${t.id}`} className="inline-flex h-10 items-center rounded-full bg-blue-900/10 px-3.5 text-[14px] font-semibold text-blue-900">
                   {t.state === 'not_started' ? 'Saisir la fiche' : 'Modifier la fiche'}
@@ -177,7 +183,14 @@ export default function AdminTeachers() {
               <th className="px-4 py-3 font-medium">Enseignant</th>
               <th className="px-3 py-3 font-medium">Fiche</th>
               <th className="px-3 py-3 font-medium">Statut</th>
-              <th className="px-3 py-3 font-medium" title="Fixée par l'équipe : 1 = servi en premier">Priorité</th>
+              <th className="px-3 py-3 font-medium" title="Heures à faire ÷ heures où l’enseignant est disponible sur les semaines de cours. Plus il est élevé, plus l’enseignant est difficile à placer (il passe en premier dans l’emploi du temps).">
+                <span className="inline-flex items-center gap-1">Taux de contrainte
+                  <button type="button" aria-label="Trier du plus contraint au moins contraint" title="Du plus contraint au moins contraint"
+                    className={`rounded px-1 ${sortTension === 'desc' ? 'bg-blue-900 text-white' : 'hover:bg-slate-200'}`} onClick={() => setSortTension(sortTension === 'desc' ? null : 'desc')}>↓</button>
+                  <button type="button" aria-label="Trier du moins contraint au plus contraint" title="Du moins contraint au plus contraint"
+                    className={`rounded px-1 ${sortTension === 'asc' ? 'bg-blue-900 text-white' : 'hover:bg-slate-200'}`} onClick={() => setSortTension(sortTension === 'asc' ? null : 'asc')}>↑</button>
+                </span>
+              </th>
               <th className="px-3 py-3 text-right font-medium">Vœux</th>
               <th className="px-3 py-3 text-right font-medium">Affecté / service</th>
               <th className="px-3 py-3 font-medium">Invité le</th>
@@ -200,7 +213,7 @@ export default function AdminTeachers() {
                     {t.submittedAt && <p className="text-xs text-slate-500">{formatDate(t.submittedAt)}</p>}
                   </td>
                   <td className="px-3 py-2.5 text-xs text-slate-600">{statusLabel[t.teacherStatus] || '—'}</td>
-                  <td className="px-3 py-2.5">{prioritySelect(t)}</td>
+                  <td className="px-3 py-2.5"><TensionBadge t={t} /></td>
                   <td className="px-3 py-2.5 text-right tabular-nums">{t.requestedEqTD ? fmtHours(t.requestedEqTD) : '—'}</td>
                   <td className="px-3 py-2.5 text-right tabular-nums" title={sv.title}>
                     {sv.tone ? <Badge tone="red">{sv.text}</Badge> : sv.text}

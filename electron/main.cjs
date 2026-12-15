@@ -263,6 +263,8 @@ function createWindow() {
 
   // Liens externes (aide, GitHub…) : navigateur du système. Liens internes : dans la fenêtre.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    // Emploi du temps « toutes les semaines » : un vrai fichier PDF (A4 paysage), ouvert dans le lecteur PDF du système
+    if (isAppUrl(url) && new URL(url).pathname === '/api/admin/planning/print') { savePlanningPdf(url); return { action: 'deny' }; }
     if (isAppUrl(url)) return { action: 'allow' };
     openExternalSafe(url);
     return { action: 'deny' };
@@ -277,6 +279,33 @@ function createWindow() {
   mainWindow.webContents.session.on('will-download', (_e, item) => {
     item.setSaveDialogOptions({ defaultPath: path.join(app.getPath('downloads'), item.getFilename()) });
   });
+}
+
+/**
+ * Rend la page d'impression de l'emploi du temps dans une fenêtre cachée (même session, donc même connexion),
+ * l'enregistre en PDF (A4 paysage, une semaine par page) puis l'ouvre.
+ */
+async function savePlanningPdf(url) {
+  const win = new BrowserWindow({ show: false, webPreferences: { session: mainWindow.webContents.session, contextIsolation: true, sandbox: true, nodeIntegration: false } });
+  try {
+    await win.loadURL(url);
+    const title = (await win.webContents.executeJavaScript('document.title').catch(() => '')) || 'Emploi du temps';
+    const pdf = await win.webContents.printToPDF({ landscape: true, pageSize: 'A4', printBackground: true, preferCSSPageSize: true });
+    const safe = String(title).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w -]+/g, '-').replace(/-+/g, '-').trim().slice(0, 80) || 'Emploi du temps';
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      title: 'Enregistrer l’emploi du temps en PDF',
+      defaultPath: path.join(app.getPath('downloads'), `${safe}.pdf`),
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    });
+    if (canceled || !filePath) return;
+    fs.writeFileSync(filePath, pdf);
+    const err = await shell.openPath(filePath);
+    if (err) dialog.showMessageBox(mainWindow, { type: 'info', message: 'PDF enregistré', detail: filePath });
+  } catch (e) {
+    dialog.showErrorBox('PDF de l’emploi du temps', `Le PDF n’a pas pu être créé : ${e.message}`);
+  } finally {
+    win.destroy();
+  }
 }
 
 /** Ouvre un écran de l'application (menus, raccourcis). */

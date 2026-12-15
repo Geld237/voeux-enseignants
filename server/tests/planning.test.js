@@ -558,3 +558,24 @@ test('2.6.1 : ordre de placement (contraintes fixes, taux de contrainte, salle r
   assert.equal(g.status, 200);
   assert.equal((await api('GET', '/api/admin/planning/order?level=XX')).status, 422);
 });
+
+test('2.6.2 : onglets de groupes (groupes partagés par affectation), impression de plusieurs groupes, taux de contrainte', async () => {
+  const v = await api('GET', '/api/admin/planning?level=BUT1');
+  assert.equal(typeof v.body.assignmentGroups, 'object');
+  assert.ok(v.body.groups.every((g) => 'parent' in g && 'kind' in g));
+  const cm = v.body.tally.assignments.find((a) => a.type === 'CM' && !/,/.test(a.group));
+  const tds = v.body.groups.filter((g) => g.type === 'TD' && !g.kind).map((g) => g.name);
+  if (cm && tds.length) assert.ok(tds.every((n) => v.body.assignmentGroups[cm.assignmentId].includes(n)), 'un CM de promotion concerne tous les TD');
+  const tp = v.body.groups.find((g) => g.type === 'TP' && g.parent);
+  if (tp) {
+    const td = v.body.tally.assignments.find((a) => a.type === 'TD' && a.group === tp.parent);
+    if (td) assert.ok(v.body.assignmentGroups[td.assignmentId].includes(tp.name), 'le TD concerne ses TP');
+  }
+  if (tds.length >= 2) {
+    const pr = await api('GET', `/api/admin/planning/print?level=BUT1&groups=${encodeURIComponent(tds.slice(0, 2).join(','))}`);
+    assert.equal(pr.status, 200);
+  }
+  const t = await api('GET', '/api/admin/teachers');
+  assert.ok(t.body.teachers.every((x) => 'tension' in x));
+  assert.ok(t.body.teachers.some((x) => typeof x.tension === 'number'), 'au moins un taux calculé');
+});

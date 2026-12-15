@@ -186,9 +186,13 @@ export default function AdminPlanning() {
   const bottom = Math.max(last, 19 * 60);
   const rows = (bottom - top) / STEP;
   const items = data.sessions.map((s) => ({ ...s, ...span(s.slot) }));
-  // Filtre « groupe » : ses séances, mais aussi les CM et TD qu'il suit (mêmes étudiants) — et les TP d'un TD.
-  const matches = (s) => !filter || (filter.startsWith('t:') ? String(s.teacherId) === filter.slice(2)
-    : s.group === filter.slice(2) || (data.audience?.[s.id] || []).includes(filter.slice(2)));
+  // Filtre par onglet (promotion › parcours › TD › TP › sous-groupe, langues) : les séances de ce groupe,
+  // et aussi les CM / TD / TP qu'il suit (mêmes étudiants). Filtre « t: » : un enseignant.
+  const tabNames = filterNames(filter, data.groups || []);
+  const inTab = (group, shared) => !tabNames || tabNames.has(group) || (shared || []).some((n) => tabNames.has(n));
+  const matches = (s) => !filter || (filter.startsWith('t:') ? String(s.teacherId) === filter.slice(2) : inTab(s.group, data.audience?.[s.id]));
+  // Infos de l'onglet sélectionné : « À placer » et décompte des heures limités à ce qui le concerne
+  const matchesA = (a) => !filter || (filter.startsWith('t:') ? String(a.teacherId) === filter.slice(2) : inTab(a.group, data.assignmentGroups?.[a.assignmentId]));
   const wIdx = data.weeks.findIndex((w) => w.week === data.week);
   const goWeek = (w) => { setSelected(null); setSuggest(null); load(data.level, w); };
   const teacherOptions = [...new Map(data.tally.teachers.map((t) => [t.teacherId, t.teacher])).entries()];
@@ -197,6 +201,7 @@ export default function AdminPlanning() {
   const allWeeksQuery = new URLSearchParams(data.room ? { room: data.room.name }
     : filter.startsWith('t:') ? { teacher: filter.slice(2) }
       : filter.startsWith('g:') ? { level: data.level, group: filter.slice(2) }
+        : tabNames ? { level: data.level, groups: [...tabNames].join(',') }
         : { level: data.level }).toString();
 
   /* ---------- glisser / redimensionner ---------- */
@@ -414,7 +419,7 @@ export default function AdminPlanning() {
       <div className="grid gap-4 xl:grid-cols-[1fr_300px]">
         {data.weeks.length > 0 && (
           <Card className="print-area space-y-3 p-3 sm:p-4">
-            <div className="hidden print:block text-[16px] font-semibold">{data.room ? `Occupation de la salle ${data.room.name}` : `Emploi du temps ${data.level}`} — semaine {data.week}{filter ? ` — ${filter.startsWith('t:') ? teacherOptions.find(([id]) => `t:${id}` === filter)?.[1] : filter.slice(2)}` : ''}</div>
+            <div className="hidden print:block text-[16px] font-semibold">{data.room ? `Occupation de la salle ${data.room.name}` : `Emploi du temps ${data.level}`} — semaine {data.week}{filter ? ` — ${filterLabel(filter, teacherOptions)}` : ''}</div>
             <div className="flex flex-wrap items-center gap-2 print:hidden">
               <Button size="sm" variant="secondary" disabled={wIdx <= 0} onClick={() => goWeek(data.weeks[wIdx - 1].week)} aria-label="Semaine précédente">‹</Button>
               <Select className="max-w-56" value={String(data.week)} onChange={(v) => goWeek(Number(v))}
@@ -427,9 +432,9 @@ export default function AdminPlanning() {
                   setFilter(v);
                   if (data.room) load(data.level, null, null);
                 }}
-                options={[{ value: '', label: data.room ? `Niveau ${data.level}` : 'Tout afficher' },
+                options={[{ value: filter.startsWith('t:') || data.room ? '' : filter, label: data.room ? `Niveau ${data.level}` : 'Par groupe (onglets)' },
                   ...teacherOptions.map(([id, n]) => ({ value: `t:${id}`, label: `Enseignant : ${n}` })),
-                  ...groupOptions.map((g) => ({ value: `g:${g}`, label: `Groupe : ${g}` })),
+                  ...groupOptions.filter((g) => !(data.groups || []).some((x) => x.name === g)).map((g) => ({ value: `g:${g}`, label: `Groupe : ${g}` })),
                   ...data.rooms.map((n) => ({ value: `r:${n}`, label: `Salle : ${n}` }))]} />
               <span className="flex-1" />
               <span className="text-[12px] text-slate-500" title="Chaque modification est enregistrée sur le serveur dès qu’elle est faite, et apparaît chez vos collègues en quelques secondes.">
@@ -439,7 +444,7 @@ export default function AdminPlanning() {
               <Button size="sm" variant="secondary" onClick={() => window.print()} title="Imprimer la semaine affichée">Imprimer la semaine</Button>
               <a className="inline-flex h-8 items-center rounded-lg px-2.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50"
                 href={`/api/admin/planning/print?${allWeeksQuery}`} target="_blank" rel="noreferrer"
-                title="Toutes les semaines, une par page (A4 paysage) : imprimer ou enregistrer en PDF">Toutes les semaines (impression / PDF)</a>
+                title="Toutes les semaines de ce qui est affiché (onglet, enseignant ou salle), une par page en A4 paysage. Dans l’application de bureau, un fichier PDF est enregistré puis ouvert.">PDF (toutes les semaines)</a>
               <a className="inline-flex h-8 items-center rounded-lg px-2.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50"
                 href={`/api/admin/planning/edt.xlsx?${allWeeksQuery}`} title="Classeur Excel : la liste des séances et une feuille par semaine">Excel (toutes les semaines)</a>
               {filter.startsWith('t:') && (
@@ -453,6 +458,9 @@ export default function AdminPlanning() {
                 </span>
               )}
             </div>
+            {!data.room && !filter.startsWith('t:') && (
+              <GroupTabs groups={data.groups || []} level={data.level} filter={filter} onPick={(v) => { setSelected(null); setSuggest(null); setFilter(v); }} />
+            )}
             {data.room && (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-slate-50 px-3 py-2 text-[13px] print:hidden">
                 <span className="font-semibold">Salle {data.room.name}{data.room.capacity ? ` · ${data.room.capacity} places` : ''}</span>
@@ -566,11 +574,11 @@ export default function AdminPlanning() {
         )}
 
         <div className="space-y-4">
-          {data.missing.length > 0 && (
+          {data.missing.filter(matchesA).length > 0 && (
             <Card className="space-y-2 p-4">
-              <h3 className="font-semibold">À placer ({data.missing.length})</h3>
+              <h3 className="font-semibold">À placer ({data.missing.filter(matchesA).length}){filter ? <span className="font-normal text-slate-500"> · {filterLabel(filter, teacherOptions)}</span> : ''}</h3>
               <ul className="space-y-2 text-[13px]">
-                {data.missing.map((m) => {
+                {data.missing.filter(matchesA).map((m) => {
                   const why = unplaced?.find((u) => u.assignmentId === m.assignmentId)?.reason;
                   const open = suggest?.item.assignmentId === m.assignmentId;
                   return (
@@ -602,7 +610,7 @@ export default function AdminPlanning() {
               </ul>
             </Card>
           )}
-          <Tally tally={data.tally} filter={filter} setFilter={setFilter} />
+          <Tally tally={filterTally(data.tally, matchesA)} filter={filter} setFilter={setFilter} label={filter ? filterLabel(filter, teacherOptions) : ''} />
         </div>
       </div>
 
@@ -997,10 +1005,87 @@ function BlockDialog({ init, data, onClose, onSaved }) {
 }
 
 /** Décompte des heures par enseignant (affectées / placées), mis à jour à chaque modification. */
-function Tally({ tally, filter, setFilter }) {
+/** Décompte limité aux affectations de l'onglet sélectionné. */
+function filterTally(tally, keep) {
+  const rows = tally.assignments.filter(keep);
+  const byT = new Map();
+  for (const r of rows) {
+    const t = byT.get(r.teacherId) || { teacherId: r.teacherId, teacher: r.teacher, planned: 0, placed: 0 };
+    t.planned += r.planned;
+    t.placed += r.placed;
+    byT.set(r.teacherId, t);
+  }
+  return { assignments: rows, teachers: [...byT.values()].sort((x, y) => x.teacher.localeCompare(y.teacher)) };
+}
+
+/** Noms de groupes couverts par un filtre d'onglet (null = tout). */
+function filterNames(filter, groups) {
+  if (!filter || filter.startsWith('t:')) return null;
+  if (filter.startsWith('g:')) return new Set([filter.slice(2)]);
+  if (filter.startsWith('p:')) return new Set(groups.filter((g) => g.parcours === filter.slice(2) && !g.kind).map((g) => g.name));
+  if (filter === 'lang') return new Set(groups.filter((g) => g.kind === 'lang').map((g) => g.name));
+  return null;
+}
+const filterLabel = (filter, teachers) => (filter.startsWith('t:') ? teachers.find(([id]) => `t:${id}` === filter)?.[1] || ''
+  : filter.startsWith('p:') ? `parcours ${filter.slice(2)}` : filter === 'lang' ? 'groupes de langue' : filter.slice(2));
+
+/**
+ * Onglets de groupes : promotion › (parcours) › TD › TP › sous-groupes, et « Langues ».
+ * Chaque niveau d'onglets apparaît quand le niveau au-dessus est sélectionné.
+ */
+function GroupTabs({ groups, level, filter, onPick }) {
+  const base = groups.filter((g) => !g.kind);
+  const byName = new Map(groups.map((g) => [g.name, g]));
+  const tds = base.filter((g) => g.type === 'TD');
+  const orphanTps = base.filter((g) => g.type === 'TP' && !byName.has(g.parent));
+  const parcours = [...new Set(base.map((g) => g.parcours).filter(Boolean))].sort();
+  const langs = groups.filter((g) => g.kind === 'lang');
+  // chemin sélectionné : [parcours?, TD, TP, sous-groupe]
+  const sel = filter.startsWith('g:') ? byName.get(filter.slice(2)) : null;
+  const chain = [];
+  for (let g = sel; g; g = g.kind === 'lang' ? null : byName.get(g.parent)) chain.unshift(g);
+  const selParcours = filter.startsWith('p:') ? filter.slice(2) : chain[0]?.parcours || null;
+  const usePar = parcours.length >= 2;
+  const rows = [];
+  const tab = (value, label, on, title) => ({ value, label, on, title });
+  // 1. promotion (+ parcours ou TD)
+  const tops = usePar ? parcours.map((p) => tab(`p:${p}`, p, selParcours === p, `Parcours ${p}`))
+    : [...tds, ...orphanTps].map((g) => tab(`g:${g.name}`, g.name, chain[0]?.name === g.name));
+  rows.push([tab('', `Toute la promotion ${level}`, !filter), ...tops, ...(langs.length ? [tab('lang', 'Langues', filter === 'lang' || sel?.kind === 'lang')] : [])]);
+  // 2. TD du parcours, ou groupes de langue
+  if (filter === 'lang' || sel?.kind === 'lang') {
+    rows.push([tab('lang', 'Toutes les langues', filter === 'lang'), ...langs.map((g) => tab(`g:${g.name}`, g.name, sel?.name === g.name))]);
+  } else {
+    if (usePar && selParcours) {
+      const list = [...tds, ...orphanTps].filter((g) => g.parcours === selParcours);
+      if (list.length) rows.push([tab(`p:${selParcours}`, `Tout ${selParcours}`, filter === `p:${selParcours}`), ...list.map((g) => tab(`g:${g.name}`, g.name, chain[0]?.name === g.name))]);
+    }
+    // 3. TP du TD sélectionné, 4. sous-groupes du TP sélectionné
+    for (let depth = 0; depth < chain.length; depth += 1) {
+      const g = chain[depth];
+      const kids = groups.filter((x) => x.parent === g.name && (g.type === 'TD' ? x.type === 'TP' && !x.kind : x.kind === 'sub'));
+      if (!kids.length) break;
+      rows.push([tab(`g:${g.name}`, `Tout le ${g.name}`, sel?.name === g.name), ...kids.map((k) => tab(`g:${k.name}`, k.name, chain[depth + 1]?.name === k.name))]);
+    }
+  }
+  return (
+    <div className="space-y-1 print:hidden" role="tablist" aria-label="Groupes">
+      {rows.map((r, i) => (
+        <div key={i} className={`flex flex-wrap gap-1 ${i ? 'border-l-2 border-slate-200 pl-2' : ''}`} style={{ marginLeft: i * 12 }}>
+          {r.map((t) => (
+            <button key={t.value || 'all'} type="button" role="tab" aria-selected={t.on} title={t.title} onClick={() => onPick(t.value)}
+              className={`rounded-full px-3 py-1 text-[13px] font-medium ${t.on ? 'bg-blue-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>{t.label}</button>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Tally({ tally, filter, setFilter, label }) {
   return (
     <Card className="space-y-2 p-4">
-      <h3 className="font-semibold">Décompte des heures</h3>
+      <h3 className="font-semibold">Décompte des heures{label ? <span className="font-normal text-slate-500"> · {label}</span> : ''}</h3>
       <ul className="space-y-1.5 text-[13px]">
         {tally.teachers.map((t) => {
           const pct = t.planned ? Math.min(100, (t.placed / t.planned) * 100) : 0;

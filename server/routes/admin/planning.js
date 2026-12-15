@@ -59,37 +59,34 @@ router.get('/planning', (req, res) => {
     // créneaux bloqués actifs cette semaine (l'écran n'affiche que ceux de la vue : niveau, groupe, enseignant, salle)
     blocks: ctx.blocks.filter((b) => !b.weeks.length || b.weeks.includes(week))
       .map(({ atoms, ...b }) => ({ ...b, scopeLabel: P.blockScopeLabel(ctx, b) })),
-    groups: ctx.groups.filter((g) => g.semester === level.key).map((g) => ({ name: g.name, type: g.type })),
+    groups: ctx.groups.filter((g) => g.semester === level.key).map((g) => ({ name: g.name, type: g.type, kind: g.kind, parent: g.parentName || null, parcours: g.parcours || null })),
     // Vue filtrée sur un groupe : les mêmes étudiants suivent aussi les CM et le TD parent (et les TP d'un TD).
     // Pour chaque séance, les groupes du filtre dont elle concerne des étudiants.
-    audience: audienceOf(ctx, level, sessions),
+    ...(() => { const au = audienceOf(ctx, level, sessions); return { audience: au.bySession, assignmentGroups: au.byAssignment }; })(),
     rules: timetableRules(ctx.cfg),
   });
 });
 
-/** Pour chaque séance affichée : libellés de groupe (du filtre) qui partagent ses étudiants. */
+/**
+ * Groupes du niveau (onglets TD → TP → sous-groupes, groupes de langue) qui partagent des étudiants avec chaque
+ * affectation : un CM de promotion concerne tous les groupes, un TD ses TP, un TP son TD et ses sous-groupes, etc.
+ * Renvoie { bySession: {sessionId: [noms]}, byAssignment: {assignmentId: [noms]} }.
+ */
 function audienceOf(ctx, level, sessions) {
-  const atomsOfA = (a) => {
-    const course = ctx.courses.get(a.courseId);
-    return course ? P.audienceAtoms(a, course, ctx.groups).filter((x) => !x.endsWith(':*')) : [];
-  };
-  // libellé de filtre → étudiants (atomes) de ce groupe
-  const byLabel = new Map();
+  const sem = ctx.groups.filter((g) => g.semester === level.key);
+  const fake = { semester: level.key };
+  const groupAtoms = sem.map((g) => [g.name, new Set(P.audienceAtoms({ type: 'CM', groupName: g.name }, fake, ctx.groups))]);
+  // libellés d'affectation (ex. « TD1, TD2 » pour un CM partiel) : aussi proposés au filtre
+  const byAssignment = {};
   for (const a of ctx.assignments) {
-    if (ctx.courses.get(a.courseId)?.semester !== level.key || a.type === 'CM') continue;
-    const label = P.describe(ctx, a).group;
-    if (!byLabel.has(label)) byLabel.set(label, new Set());
-    for (const x of atomsOfA(a)) byLabel.get(label).add(x);
+    const course = ctx.courses.get(a.courseId);
+    if (course?.semester !== level.key) continue;
+    const mine = new Set(P.audienceAtoms(a, course, ctx.groups));
+    byAssignment[a.id] = groupAtoms.filter(([, set]) => [...set].some((x) => mine.has(x))).map(([n]) => n);
   }
-  const byAssign = new Map(ctx.assignments.map((a) => [a.id, a]));
-  const out = {};
-  for (const s of sessions) {
-    const a = byAssign.get(s.assignmentId);
-    if (!a) continue;
-    const mine = a.type === 'CM' && !a.groupName ? null : new Set(atomsOfA(a)); // CM de toute la promo : tout le monde
-    out[s.id] = [...byLabel].filter(([label, set]) => label !== s.group && (!mine || [...set].some((x) => mine.has(x)))).map(([label]) => label);
-  }
-  return out;
+  const bySession = {};
+  for (const s of sessions) bySession[s.id] = byAssignment[s.assignmentId] || [];
+  return { bySession, byAssignment };
 }
 
 /* ---------- créneaux bloqués ---------- */
@@ -440,7 +437,7 @@ function timetableScope(req, res) {
   const q = req.query;
   const opts = {
     level: typeof q.level === 'string' && q.level ? q.level : null,
-    group: typeof q.group === 'string' && q.group ? q.group : null,
+    group: typeof q.group === 'string' && q.group ? q.group : typeof q.groups === 'string' && q.groups ? q.groups : null,
     teacherId: q.teacher ? Number(q.teacher) : null,
     room: typeof q.room === 'string' && q.room ? q.room : null,
   };

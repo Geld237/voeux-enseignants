@@ -25,10 +25,23 @@ export function teacherRows(c) {
     )
     .all(c.id);
   const assigned = new Map();
+  const assignedRaw = new Map(); // heures réelles (pour le taux de contrainte)
   for (const a of db.prepare('SELECT teacher_id, type, hours FROM assignments WHERE campaign_id = ?').all(c.id)) {
     const k = c.config.coefficients[String(a.type || '').toLowerCase()] ?? 1;
     assigned.set(a.teacher_id, (assigned.get(a.teacher_id) || 0) + a.hours * k);
+    assignedRaw.set(a.teacher_id, (assignedRaw.get(a.teacher_id) || 0) + (Number(a.hours) || 0));
   }
+  // Taux de contrainte : heures à faire ÷ heures où l'enseignant est disponible sur les semaines de cours
+  const toM = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const slotH = (c.config.slots || []).reduce((h, x) => h + (toM(x.slice(6)) - toM(x.slice(0, 5))), 0) / Math.max(1, (c.config.slots || []).length) / 60 || 1.5;
+  const teachingWeeks = Math.max(1, (c.config.weeks || []).filter((w) => w.kind === 'teaching').length);
+  const tensionOf = (d, hours) => {
+    const av = Object.values(d?.availability || {});
+    if (!av.length || !hours) return null;
+    const free = av.filter((v) => v === 'possible' || v === 'preferred').length + av.filter((v) => v === 'avoid').length * 0.5;
+    if (!free) return 999;
+    return Math.round((hours / (free * slotH * teachingWeeks)) * 100);
+  };
   return rows.map(({ data, knownStatus, ...t }) => {
     const d = data ? normalizeDraft(safeJson(data, {}, `fiche de l'enseignant ${t.id}`)) : null;
     const status = d?.teacherStatus || knownStatus || null;
@@ -40,6 +53,10 @@ export function teacherRows(c) {
       teacherStatus: status,
       requestedEqTD: d ? equivalentTD(d.wishes || [], c.config.coefficients) : 0,
       assignedEqTD: Math.round((assigned.get(t.id) || 0) * 100) / 100,
+      // sur la répartition si elle existe, sinon sur les vœux
+      tension: tensionOf(d, assignedRaw.get(t.id) || (d?.wishes || []).reduce((h, w) => h + (w.interventions || [])
+        .reduce((x, iv) => x + (Number(iv.hoursPerGroup) || 0) * (iv.groups?.length || iv.anyGroups || 1), 0), 0)),
+      tensionBasis: assignedRaw.get(t.id) ? 'répartition' : 'vœux',
     };
   });
 }
