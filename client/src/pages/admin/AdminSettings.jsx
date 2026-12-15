@@ -17,10 +17,11 @@ export default function AdminSettings() {
     <>
       <PageTitle title="Réglages" />
       <Feedback state={action} onClose={clear} />
-      {s.localOnly && <HandoffSection run={run} />}
-      {!s.localOnly && <AccountsSection s={s} run={run} />}
-      {!s.localOnly && <AccessSection s={s} run={run} onSaved={saved} />}
-      {!s.localOnly && <TransferSection s={s} run={run} />}
+      {s.desktop && <NetworkSection run={run} />}
+      {s.desktop && <HandoffSection run={run} />}
+      {(s.desktop || !s.localOnly) && <AccountsSection s={s} run={run} />}
+      {!s.desktop && <AccessSection s={s} run={run} onSaved={saved} />}
+      {!s.desktop && <TransferSection s={s} run={run} />}
       {s.desktop && <BackupSection s={s} run={run} onSaved={saved} />}
       {s.cloud && <RestoreSection run={run} />}
       {!s.accounts && !s.cloud && <PasswordSection s={s} run={run} onSaved={saved} />}
@@ -103,7 +104,7 @@ function AccountsSection({ s, run }) {
   return (
     <Section title="Comptes de l’équipe programme"
       footer={s.desktop
-        ? 'Ces comptes ne concernent que le logiciel installé sur cet ordinateur. Pour travailler à plusieurs, utilisez l’espace en ligne : ses comptes (les vôtres et ceux de vos collègues) sont séparés de ceux-ci et ne sont jamais touchés par les mises à jour.'
+        ? 'Comptes de ce logiciel : on se connecte avec son adresse e-mail et son mot de passe. Si cet ordinateur est le serveur, vos collègues s’y connectent avec ces comptes depuis le réseau de l’université (invitez-les ici). Un collègue qui a oublié son mot de passe : « Nouveau mot de passe » à côté de son compte.'
         : first
         ? 'Créez d’abord votre compte (adresse e-mail + mot de passe), puis invitez vos collègues : chacun aura son propre mot de passe et les mêmes droits. Le mot de passe unique actuel ne servira plus.'
         : 'Chaque membre se connecte avec son adresse e-mail et son mot de passe ; tous ont les mêmes droits. Pour inviter un collègue : saisissez son adresse, puis envoyez-lui le lien obtenu (valable 7 jours) ; il y choisira son mot de passe.'}>
@@ -126,6 +127,12 @@ function AccountsSection({ s, run }) {
                 <Button size="sm" variant="secondary" onClick={() => run(() => api('POST', '/api/admin/users', { email: u.email, name: u.name }), 'Nouveau lien d’invitation créé : envoyez-le à votre collègue.')
                   .then((r) => { if (r) { setData((d) => ({ ...d, users: r.users })); setLink(r.link || null); } })}>Nouveau lien</Button>
               )}
+              {data.me && data.me.id !== u.id && u.active && (
+                <Button size="sm" variant="secondary" onClick={() => {
+                  const pwd = window.prompt(`Nouveau mot de passe pour ${u.name || u.email} (10 caractères minimum). Communiquez-le-lui : il pourra le changer ensuite.`);
+                  if (pwd) run(() => api('PUT', `/api/admin/users/${u.id}/password`, { password: pwd }), `Mot de passe de ${u.name || u.email} redéfini.`);
+                }}>Nouveau mot de passe</Button>
+              )}
               {data.me?.id !== u.id && (
                 <Button size="sm" variant="ghost" onClick={() => window.confirm(`Supprimer le compte de ${u.name || u.email} ?`) &&
                   run(() => api('DELETE', `/api/admin/users/${u.id}`), 'Compte supprimé.').then((r) => r && setData((d) => ({ ...d, users: r.users })))}>Supprimer</Button>
@@ -134,7 +141,7 @@ function AccountsSection({ s, run }) {
           ))}
         </ul>
       )}
-      {!(s.desktop && !first) && <>
+      {<>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label={first ? 'Votre adresse e-mail' : 'Adresse e-mail du collègue'}>
           <input type="email" className={inputClass(false)} value={email} onChange={(e) => setEmail(e.target.value)} autoComplete={first ? 'username' : 'off'} />
@@ -171,6 +178,128 @@ function AccountsSection({ s, run }) {
         </details>
       )}
     </Section>
+  );
+}
+
+/**
+ * Travail à deux en réseau (logiciel installé) : cet ordinateur seul, ordinateur-serveur, ou poste relié au serveur.
+ */
+function NetworkSection({ run }) {
+  const [n, setN, { reload }] = useLoad('/api/admin/network');
+  const [role, setRole] = useState(null);
+  const [form, setForm] = useState({ serverUrl: '', token: '' });
+  const [newPoste, setNewPoste] = useState({ userId: '', token: null });
+  if (!n?.available) return null;
+  const chosen = role ?? n.role;
+  const names = { seul: 'Cet ordinateur seul', serveur: 'Cet ordinateur est le serveur', poste: 'Ce poste se relie au serveur' };
+  const restart = () => window.desktop?.relaunch?.();
+  const save = () => run(() => api('PUT', '/api/admin/network/role', { role: chosen, ...form }), 'Réglage enregistré : le logiciel redémarre.')
+    .then((r) => r && setTimeout(restart, 900));
+  const p = n.poste;
+  return (
+    <section id="reseau" className="scroll-mt-20">
+      <SectionHeader>Travail à deux en réseau</SectionHeader>
+      <Card className="space-y-4 p-4">
+        <p className="text-[15px]">
+          Actuellement : <strong>{names[n.role]}</strong>
+          {n.configured !== n.role && <span className="text-amber-800"> — « {names[n.configured]} » sera appliqué au prochain démarrage.</span>}
+        </p>
+
+        {n.role === 'serveur' && (
+          <div className="space-y-3 rounded-xl bg-emerald-50 p-3 text-sm">
+            <p className="font-medium text-emerald-900">Adresse à donner à vos collègues (même réseau de l’université) :</p>
+            {n.addresses.length ? n.addresses.map((a) => (
+              <div key={a} className="flex items-center gap-2"><span className="font-mono">{a}</span>
+                <Button size="sm" variant="secondary" onClick={() => navigator.clipboard?.writeText(a)}>Copier</Button></div>
+            )) : <p>Aucune adresse réseau : cet ordinateur n’est connecté à aucun réseau.</p>}
+            <p className="text-emerald-900">Ils s’y connectent avec leur adresse e-mail (comptes ci-dessous). Tant que cet ordinateur est allumé et le logiciel ouvert, ils travaillent directement ici.</p>
+          </div>
+        )}
+        {n.role === 'serveur' && (
+          <div className="space-y-2">
+            <h3 className="font-semibold">Postes reliés</h3>
+            <p className="text-sm text-slate-600">Un poste relié travaille sur ce serveur quand il est joignable, sinon sur sa copie ; ses changements arrivent ici dès que le serveur répond de nouveau.</p>
+            {n.postes.length > 0 && (
+              <ul className="divide-y divide-slate-100 text-[15px]">
+                {n.postes.map((x) => (
+                  <li key={x.id} className="flex flex-wrap items-center gap-2 py-2">
+                    <span className="flex-1">{x.name} <span className="text-slate-500">· {x.userName || x.email}</span>
+                      <span className="block text-[12px] text-slate-500">{x.lastSeenAt ? `Dernier contact le ${formatDate(x.lastSeenAt, true)}` : 'Jamais connecté'}</span></span>
+                    <Button size="sm" variant="ghost" onClick={() => window.confirm(`Retirer « ${x.name} » ? Il ne pourra plus envoyer ses changements.`)
+                      && run(() => api('DELETE', `/api/admin/network/postes/${x.id}`), 'Poste retiré.').then((r) => r && reload())}>Retirer</Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="flex flex-wrap items-end gap-2">
+              <Field label="Compte de la personne qui utilisera le poste">
+                <select className={inputClass(false)} value={newPoste.userId} onChange={(e) => setNewPoste({ userId: e.target.value, token: null })}>
+                  <option value="">Choisir…</option>
+                  {n.users.map((u) => <option key={u.id} value={u.id}>{u.name || u.email}</option>)}
+                </select>
+              </Field>
+              <Button disabled={!newPoste.userId} onClick={() => run(() => api('POST', '/api/admin/network/postes', { userId: Number(newPoste.userId) }), 'Code de liaison créé.')
+                .then((r) => { if (r) { setNewPoste((x) => ({ ...x, token: r.token })); reload(); } })}>Créer un code de liaison</Button>
+            </div>
+            {newPoste.token && (
+              <div className="rounded-xl bg-amber-50 p-3 text-sm">
+                <p className="font-medium text-amber-900">Code de liaison (affiché une seule fois) : saisissez-le sur le poste, avec l’adresse ci-dessus.</p>
+                <div className="mt-1 flex items-center gap-2"><span className="min-w-0 flex-1 break-all font-mono">{newPoste.token}</span>
+                  <Button size="sm" variant="secondary" onClick={() => navigator.clipboard?.writeText(newPoste.token)}>Copier</Button></div>
+              </div>
+            )}
+          </div>
+        )}
+        {n.role === 'serveur' && n.conflicts.length > 0 && (
+          <div className="space-y-2">
+            <h3 className="font-semibold text-amber-900">Changements reçus à vérifier ({n.conflicts.length})</h3>
+            <p className="text-sm text-slate-600">Faits sur un poste hors ligne alors que la même chose avait changé ici : rien n’a été écrasé. Choisissez.</p>
+            <ul className="divide-y divide-slate-100 text-[15px]">
+              {n.conflicts.map((c) => (
+                <li key={c.id} className="flex flex-wrap items-center gap-2 py-2">
+                  <span className="flex-1">{c.label} <span className="text-slate-500">· {c.poste} · {formatDate(c.at, true)}</span>
+                    <span className="block text-[12px] text-amber-800">{c.message}</span></span>
+                  <Button size="sm" onClick={() => run(() => api('POST', `/api/admin/network/conflicts/${c.id}/apply`), 'Changement du poste appliqué.').then((r) => r && reload())}>Appliquer la version du poste</Button>
+                  <Button size="sm" variant="ghost" onClick={() => run(() => api('POST', `/api/admin/network/conflicts/${c.id}/ignore`), 'Version du serveur gardée.').then((r) => r && reload())}>Garder celle du serveur</Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {n.role === 'poste' && p && (
+          <div className={`space-y-1 rounded-xl p-3 text-sm ${p.online ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-900'}`}>
+            <p className="font-medium">{p.online ? `Relié au serveur ${p.server}` : `Serveur ${p.server} injoignable : vous travaillez sur la copie de ce poste.`}</p>
+            <p>{p.pending ? `${p.pending} modification(s) en attente : envoyées dès que le serveur répond.` : 'Aucune modification en attente.'}
+              {p.last && ` Dernière synchronisation le ${formatDate(p.last.at, true)}${p.last.conflicts ? ` (${p.last.conflicts} à vérifier sur le serveur)` : ''}.`}</p>
+            <Button size="sm" variant="secondary" onClick={() => run(() => api('POST', '/api/admin/network/sync'), 'Synchronisé avec le serveur.').then((r) => r && reload())}>Synchroniser maintenant</Button>
+          </div>
+        )}
+
+        <details className="text-sm" open={n.role === 'seul'}>
+          <summary className="cursor-pointer font-medium text-blue-900">Changer le rôle de cet ordinateur</summary>
+          <div className="mt-3 space-y-3">
+            {['seul', 'serveur', 'poste'].map((r) => (
+              <label key={r} className="flex items-start gap-2">
+                <input type="radio" name="netrole" checked={chosen === r} onChange={() => setRole(r)} className="mt-1" />
+                <span><strong>{names[r]}</strong><span className="block text-slate-600">{{
+                  seul: 'Les données restent ici ; on se passe la base par fichier (« Passer la main »).',
+                  serveur: 'Cet ordinateur garde la base. Vos collègues s’y connectent depuis le réseau de l’université avec leur adresse e-mail, tant qu’il est allumé et le logiciel ouvert. Il faut d’abord créer les comptes (ci-dessous).',
+                  poste: 'Ce poste travaille sur le serveur quand il est joignable. Sinon il travaille sur sa copie (sauvegardée ici) et envoie ses changements au serveur dès son retour.',
+                }[r]}</span></span>
+              </label>
+            ))}
+            {chosen === 'poste' && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Adresse du serveur"><input className={inputClass(false)} placeholder="http://10.x.x.x:4310" value={form.serverUrl} onChange={(e) => setForm((f) => ({ ...f, serverUrl: e.target.value }))} /></Field>
+                <Field label="Code de liaison (donné par le serveur)"><input className={`${inputClass(false)} font-mono`} value={form.token} onChange={(e) => setForm((f) => ({ ...f, token: e.target.value }))} /></Field>
+              </div>
+            )}
+            <Button disabled={chosen === n.configured && chosen !== 'poste'} onClick={save}>Enregistrer et redémarrer</Button>
+          </div>
+        </details>
+      </Card>
+    </section>
   );
 }
 

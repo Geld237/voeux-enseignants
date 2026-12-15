@@ -32,6 +32,20 @@ router.delete('/users/:id', (req, res) => {
   U.removeUser(id);
   res.json({ users: U.listUsers() });
 });
+/** Mot de passe oublié par un collègue : un membre de l'équipe lui en donne un nouveau (à changer ensuite). */
+router.put('/users/:id/password', (req, res, next) => {
+  if (!/^\d+$/.test(req.params.id)) return next(); // « me » : route suivante
+  const me = U.userOfSession(req.cookies?.sid);
+  const id = Number(req.params.id);
+  if (!me) return res.status(409).json({ error: 'validation', message: 'Session sans compte : reconnectez-vous avec votre adresse e-mail.' });
+  if (me.id === id) return res.status(422).json({ error: 'validation', message: 'Pour votre propre compte, utilisez « Changer mon mot de passe ».' });
+  try {
+    U.resetPasswordOf(id, req.body?.password);
+  } catch (e) {
+    return res.status(422).json({ error: 'validation', message: e.message });
+  }
+  res.json({ ok: true, users: U.listUsers() });
+});
 router.put('/users/me/password', (req, res) => {
   const me = U.userOfSession(req.cookies?.sid);
   if (!me) return res.status(409).json({ error: 'validation', message: 'Session sans compte : reconnectez-vous avec votre adresse e-mail.' });

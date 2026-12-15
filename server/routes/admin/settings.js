@@ -10,7 +10,8 @@ import path from 'node:path';
 import { tokenTtlDays } from '../../lib/tokens.js';
 import * as B from '../../lib/backup.js';
 import { handoffStatus, lastChange } from '../../lib/changes.js';
-import { appUrl, getSetting, setSetting, lanAddresses, isDesktop, localOnly, passwordSource, checkPassword, hashPassword, demoMode } from '../../lib/settings.js';
+import { appUrl, getSetting, setSetting, lanAddresses, isDesktop, localOnly, netRole, passwordSource, checkPassword, hashPassword, demoMode } from '../../lib/settings.js';
+import { listConflicts, posteStatus } from '../../lib/sync.js';
 import { conflict, parse, str } from './common.js';
 import { mailView, sendMail } from '../../lib/mail.js';
 import * as U from '../../lib/users.js';
@@ -66,7 +67,15 @@ router.put('/settings', (req, res) => {
 /* ---------- travail à plusieurs ---------- */
 
 // Logiciel installé : nombre de modifications pas encore envoyées (« passer la main »), affiché dans la barre.
-router.get('/changes', (_req, res) => res.json({ ...lastChange(), ...(isDesktop() ? { unsent: handoffStatus().unsent } : {}) }));
+router.get('/changes', (_req, res) => {
+  const role = netRole();
+  res.json({
+    ...lastChange(),
+    ...(isDesktop() ? { unsent: handoffStatus().unsent } : {}),
+    ...(role === 'poste' && { net: { role, ...posteStatus() } }),
+    ...(role === 'serveur' && { net: { role, conflicts: listConflicts().length } }),
+  });
+});
 
 /* ---------- sauvegarde (logiciel de bureau seulement : on écrit sur le disque de ce poste) ---------- */
 

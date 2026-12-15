@@ -128,6 +128,19 @@ for (const [table, column, type] of [['assignments', 'per_week', 'INTEGER'], ['t
 
 /** Version 1.7 : plus de boîte d'envoi. (Les réglages SMTP ne sont plus effacés au démarrage : la version 2.3 s'en sert
  * pour « Mot de passe oublié ».) Seule l'ancienne clé Brevo, inutilisée, est retirée. */
+/** Travail à deux en réseau (v2.5) : postes reliés au serveur, changements en attente (poste), conflits (serveur).
+ * Tables « _ » : propres à chaque ordinateur, jamais transférées. */
+db.exec(`CREATE TABLE IF NOT EXISTS _sync_postes (
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL, last_seen_at TEXT
+);
+CREATE TABLE IF NOT EXISTS _sync_outbox (
+  id INTEGER PRIMARY KEY, at TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, body TEXT, result TEXT
+);
+CREATE TABLE IF NOT EXISTS _sync_conflicts (
+  id INTEGER PRIMARY KEY, poste TEXT, user_id INTEGER, at TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL,
+  body TEXT, status INTEGER, message TEXT, state TEXT NOT NULL DEFAULT 'open'
+);`);
 db.exec('DROP TABLE IF EXISTS dev_outbox');
 db.exec("DELETE FROM settings WHERE key = 'brevoKey'");
 

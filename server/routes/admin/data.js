@@ -13,7 +13,7 @@ const router = Router();
 
 // Ni les sessions, ni les comptes, ni les réglages propres à un poste ne sont transférés.
 const NOT_TRANSFERRED = new Set(['sessions', 'user_sessions', 'users', 'rate_limits']);
-const LOCAL_SETTINGS = new Set(['passwordHash', 'onlineUrl', 'onlineSyncKey', 'onlineLast', 'backupDir', 'backupLast', 'appUrl', 'smtpPass', 'smtpUser', 'smtpHost', 'smtpPort', 'smtpSecurity', 'mailFrom', 'recoveryEmail', 'brevoKey', 'data:version', 'data:last-change', 'handoff:last', 'posteName']);
+const LOCAL_SETTINGS = new Set(['passwordHash', 'onlineUrl', 'onlineSyncKey', 'onlineLast', 'backupDir', 'backupLast', 'appUrl', 'smtpPass', 'smtpUser', 'smtpHost', 'smtpPort', 'smtpSecurity', 'mailFrom', 'recoveryEmail', 'brevoKey', 'data:version', 'data:last-change', 'handoff:last', 'posteName', 'sync:last']);
 const transferTables = () =>
   db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY rowid").all()
     .map((t) => t.name)
@@ -30,13 +30,18 @@ const slug = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').r
  * Export complet. ?handoff=1 : « passer la main » — le fichier porte le nom du poste et la date, et ce poste
  * note que tout ce qu'il a fait jusqu'ici est parti dans ce fichier.
  */
-router.get('/transfer/export.json', (req, res) => {
+export function exportTables() {
   const tables = {};
   for (const t of transferTables()) {
     let rows = db.prepare(`SELECT * FROM "${t}"`).all().map((r) => ({ ...r }));
     if (t === 'settings') rows = rows.filter((r) => !LOCAL_SETTINGS.has(r.key));
     tables[t] = rows;
   }
+  return tables;
+}
+
+router.get('/transfer/export.json', (req, res) => {
+  const tables = exportTables();
   const handoff = req.query.handoff === '1';
   const by = posteName();
   const name = handoff ? `voeux-${slug(by)}-${fileStamp()}.json` : `voeux-donnees-${new Date().toISOString().slice(0, 10)}.json`;
@@ -88,9 +93,21 @@ router.post('/transfer/import', (req, res) => {
   }
   let copy = null;
   try { copy = safetyCopy(); } catch (e) { return res.status(500).json({ error: 'backup_failed', message: `Copie de sécurité impossible, import annulé : ${e.message}` }); }
+  let counts;
+  try {
+    counts = replaceAllData(dump);
+  } catch (e) {
+    return res.status(422).json({ error: 'invalid', message: `Import impossible : ${e.message}` });
+  }
+  markHandoff({ kind: 'import', by: dump.handoff?.by || null, fileAt: fileAt || null });
+  res.json({ ok: true, counts, safetyCopy: copy?.file || null, safetyDir: copy?.dir || null, from: dump.handoff?.by || null });
+});
+
+/** Remplace toutes les données partagées (pas les comptes ni les réglages du poste) par celles d'un export. */
+export function replaceAllData(dump) {
   const known = transferTables();
   const counts = {};
-  try {
+  {
     db.transaction(() => {
       for (const t of [...known].reverse()) {
         if (t === 'settings') db.prepare(`DELETE FROM settings WHERE key NOT IN (${[...LOCAL_SETTINGS].map(() => '?').join(',')})`).run(...LOCAL_SETTINGS);
@@ -108,12 +125,11 @@ router.post('/transfer/import', (req, res) => {
         }
       }
     })();
-  } catch (e) {
-    return res.status(422).json({ error: 'invalid', message: `Import impossible : ${e.message}` });
   }
-  markHandoff({ kind: 'import', by: dump.handoff?.by || null, fileAt: fileAt || null });
-  res.json({ ok: true, counts, safetyCopy: copy?.file || null, safetyDir: copy?.dir || null, from: dump.handoff?.by || null });
-});
+  return counts;
+}
+
+export { safetyCopy };
 
 /* ---------- retour en arrière (espace en ligne : historique Cloudflare de 30 jours) ---------- */
 

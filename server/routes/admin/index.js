@@ -28,6 +28,7 @@ import rooms from './rooms.js';
 import exports from './exports.js';
 import settings from './settings.js';
 import data from './data.js';
+import network from './network.js';
 import accounts from './accounts.js';
 
 const router = Router();
@@ -43,6 +44,7 @@ router.use(rooms);
 router.use(exports);
 router.use(settings);
 router.use(data);
+router.use(network);
 router.use(accounts);
 
 export default router;

@@ -19,7 +19,15 @@ export const isDesktop = () => process.env.APP_MODE === 'desktop';
  * les enseignants remplissent la fiche Excel (pas de lien), l'équipe se passe la base par fichier.
  * VOEUX_RESEAU=1 rouvre l'accès depuis le réseau local (ancien fonctionnement).
  */
-export const localOnly = () => isDesktop() && process.env.VOEUX_RESEAU !== '1';
+export const localOnly = () => isDesktop() && process.env.VOEUX_RESEAU !== '1' && netRole() !== 'serveur';
+/**
+ * Travail à deux en réseau (logiciel installé) : « seul » (par défaut, fichier « passer la main »), « serveur » (cet
+ * ordinateur garde la base et l'équipe s'y connecte par adresse e-mail depuis le réseau de l'université) ou « poste »
+ * (cet ordinateur travaille sur le serveur quand il est joignable, sinon sur sa copie, et lui envoie ses changements).
+ */
+export const netRole = () => (isDesktop() ? process.env.VOEUX_ROLE || 'seul' : 'seul');
+/** Serveur : l'espace équipe s'ouvre aussi depuis le réseau, seulement avec un compte (adresse e-mail). */
+export const lanAdmin = () => netRole() === 'serveur' && accountsExist();
 /** Nom de ce poste (« Ordinateur de … ») : signe les fichiers « passer la main ». */
 export const posteName = () => getSetting('posteName') || os.userInfo().username || 'cet ordinateur';
 

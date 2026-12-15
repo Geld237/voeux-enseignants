@@ -123,6 +123,13 @@ export default function AdminTeachers() {
         </div>
         {teachers.length > 0 && <div className="flex flex-wrap gap-2">
           <Button size="sm" onClick={() => navigate(`../messages?kind=${counts.submitted === teachers.length ? 'recu' : 'relance'}`)}>Préparer les e-mails</Button>
+          {counts.draft > 0 && (
+            <Button size="sm" variant="secondary" disabled={action.busy}
+              onClick={() => window.confirm(`Valider les ${counts.draft} fiche(s) en brouillon ? Elles passent en « reçues » (même campagne close) ; les fiches incomplètes sont validées aussi et listées pour être revues.`)
+                && run(() => api('POST', '/api/admin/teachers/validate-drafts'), (r) => `${r.validated} fiche(s) validée(s)${r.skipped ? `, ${r.skipped} vide(s) laissée(s) en brouillon` : ''}.${r.incomplete.length ? ` À revoir (incomplètes) : ${r.incomplete.map((x) => x.name).join(', ')}.` : ''}`).then(update)}>
+              Valider tous les brouillons ({counts.draft})
+            </Button>
+          )}
           {!localOnly && <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLinks('pending')}>Copier les liens des non-répondants</Button>}
           {!localOnly && <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLinks('all')}>Copier les liens de tous</Button>}
         </div>}

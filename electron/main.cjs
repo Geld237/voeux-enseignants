@@ -22,6 +22,9 @@ let mainWindow = null;
 let serverUrl = null;
 let serverModule = null;
 let updateState = { status: 'idle' };
+/** Travail à deux en réseau : « seul », « serveur » ou « poste » (relié à remote.url avec remote.token). */
+let netCfg = { role: 'seul' };
+let remote = null; // poste relié : { url, token, online }
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -40,14 +43,17 @@ function fatal(err) {
   app.quit();
 }
 
-/** Même origine que le serveur de ce poste (comparaison stricte, pas de simple préfixe). */
+/** Même origine que le serveur de ce poste, ou que l'ordinateur-serveur pour un poste relié (comparaison stricte). */
 const isAppUrl = (url) => {
   try {
-    return new URL(url).origin === new URL(serverUrl).origin;
+    const o = new URL(url).origin;
+    return o === new URL(serverUrl).origin || (remote && o === new URL(remote.url).origin);
   } catch {
     return false;
   }
 };
+/** Adresse affichée dans la fenêtre : le serveur (poste relié en ligne) ou ce poste. */
+const currentBase = () => (remote?.online ? remote.url : serverUrl);
 /** Liens externes : seulement le web et les e-mails, jamais file:, javascript:, etc. */
 const openExternalSafe = (url) => {
   try {
@@ -125,18 +131,91 @@ async function boot() {
   launchBackup(file);
   restorePending(file);
 
-  const port = await freePort(PREFERRED_PORT);
+  netCfg = readNetConfig();
+  const role = netCfg.role === 'serveur' || netCfg.role === 'poste' ? netCfg.role : 'seul';
+  // Ordinateur-serveur : port fixe (l'adresse donnée aux collègues ne change pas) et écoute sur le réseau local.
+  const port = role === 'serveur' ? PREFERRED_PORT : await freePort(PREFERRED_PORT);
   process.env.APP_MODE = 'desktop';
   process.env.DB_PATH = file;
   process.env.PORT = String(port);
+  process.env.VOEUX_ROLE = role;
   serverModule = await import(pathToFileURL(path.join(__dirname, '..', 'server', 'index.js')).href);
-  await serverModule.startServer({ port, host: '127.0.0.1' });
+  try {
+    await serverModule.startServer({ port, host: role === 'serveur' ? '0.0.0.0' : '127.0.0.1' });
+  } catch (e) {
+    if (role === 'serveur') {
+      dialog.showErrorBox('Mode serveur', `Le port ${PREFERRED_PORT} est déjà utilisé sur cet ordinateur : le serveur ne peut pas démarrer.\n\n${e.message}`);
+    }
+    throw e;
+  }
   serverUrl = `http://127.0.0.1:${port}`;
+  if (role === 'poste' && netCfg.serverUrl && netCfg.token) remote = { url: netCfg.serverUrl, token: netCfg.token, online: false };
 
   buildMenu();
   createWindow();
   setupUpdates();
-  if (firstRun) mainWindow.webContents.once('did-finish-load', () => setTimeout(welcome, 1200));
+  if (remote) startRemoteLink();
+  if (firstRun && !remote) mainWindow.webContents.once('did-finish-load', () => setTimeout(welcome, 1200));
+}
+
+function readNetConfig() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(dataDir(), 'reseau.json'), 'utf8'));
+  } catch {
+    return { role: 'seul' };
+  }
+}
+
+/* ---------- poste relié à l'ordinateur-serveur ---------- */
+
+let syncTimer = null;
+let lastPull = 0;
+const setTitle = () => {
+  if (!mainWindow || !remote) return;
+  mainWindow.setTitle(remote.online ? 'Vœux enseignants — sur le serveur' : 'Vœux enseignants — hors ligne (copie de ce poste)');
+};
+
+/** Envoie les changements en attente et met à jour la copie de ce poste (sans bloquer la fenêtre). */
+async function syncNow() {
+  try {
+    await serverModule.syncWithServer({ url: remote.url, token: remote.token });
+    lastPull = Date.now();
+    return true;
+  } catch (e) {
+    console.warn('Synchronisation :', e.message);
+    return false;
+  }
+}
+
+/**
+ * Toutes les 15 s : le serveur répond-il ? En ligne, la fenêtre travaille sur le serveur (copie de ce poste mise à jour
+ * toutes les 5 minutes). Hors ligne, elle travaille sur la copie de ce poste ; au retour du serveur, les changements
+ * faits ici lui sont envoyés avant de repasser sur le serveur.
+ */
+async function checkRemote() {
+  const ping = await serverModule.pingServer(remote.url, remote.token);
+  if (ping.ok && !remote.online) {
+    const synced = await syncNow();
+    if (!synced && serverModule.posteStatus().pending > 0) return; // changements pas encore partis : on reste sur la copie
+    remote.online = true;
+    serverModule.setOnline(true);
+    mainWindow?.loadURL(`${remote.url}/admin`);
+  } else if (!ping.ok && remote.online) {
+    remote.online = false;
+    serverModule.setOnline(false);
+    mainWindow?.loadURL(`${serverUrl}/admin`);
+  } else if (ping.ok && Date.now() - lastPull > 5 * 60_000) {
+    syncNow();
+  } else if (!ping.ok) {
+    serverModule.setOnline(false);
+  }
+  setTitle();
+}
+
+function startRemoteLink() {
+  serverModule.setOnline(false);
+  checkRemote().catch(() => {});
+  syncTimer = setInterval(() => checkRemote().catch(() => {}), 15_000);
 }
 
 /** Premier lancement : comment récupérer les données (fichier de l'espace en ligne ou d'un collègue). */
@@ -180,7 +259,7 @@ function createWindow() {
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
-  mainWindow.loadURL(`${serverUrl}/admin`);
+  mainWindow.loadURL(`${serverUrl}/admin`); // poste relié : bascule sur le serveur dès qu'il répond (checkRemote)
 
   // Liens externes (aide, GitHub…) : navigateur du système. Liens internes : dans la fenêtre.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -214,7 +293,7 @@ function aboutBox() {
 }
 
 function buildMenu() {
-  const URL0 = serverUrl;
+  const URL0 = { toString: () => currentBase() }; // adresse en cours (serveur ou ce poste)
   const isMac = process.platform === 'darwin';
   // Même ordre que les onglets de l'application (Ctrl+1 … Ctrl+8)
   const tabs = [
@@ -246,6 +325,11 @@ function buildMenu() {
         { label: 'Exporter vers Hyperplanning', click: () => go('/admin/hyperplanning') },
         { type: 'separator' },
         { label: 'Passer la main (envoyer / recevoir les données)…', click: () => go('/admin/reglages#passer-la-main') },
+        { label: 'Travail à deux en réseau…', click: () => (remote?.online ? mainWindow?.loadURL(`${serverUrl}/admin/reglages#reseau`) : go('/admin/reglages#reseau')) },
+        ...(remote ? [
+          { label: 'Synchroniser avec le serveur maintenant', click: async () => { remote.online = false; await checkRemote(); } },
+          { label: 'Travailler sur la copie de ce poste', click: () => mainWindow?.loadURL(`${serverUrl}/admin`) },
+        ] : []),
         { label: 'Ouvrir le dossier des données et sauvegardes', click: () => shell.openPath(dataDir()) },
         ...(isMac ? [] : [{ type: 'separator' }, { label: 'Réglages', accelerator: 'Ctrl+,', click: () => go('/admin/reglages') }, { type: 'separator' }, { role: 'quit', label: 'Quitter', accelerator: 'Alt+F4' }]),
       ],

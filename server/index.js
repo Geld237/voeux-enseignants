@@ -17,6 +17,8 @@ import * as U from './lib/users.js';
 import authRoutes from './routes/auth.js';
 import teacherRoutes from './routes/teacher.js';
 import adminRoutes from './routes/admin/index.js';
+import syncRoutes from './routes/sync.js';
+import { recordOutbox, setOnline, syncWithServer, pingServer, readNetConfig, posteStatus } from './lib/sync.js';
 import demoRoutes from './routes/demo.js';
 
 // Le logiciel de bureau ne lit pas de fichier .env (réglages dans l'application) ; la version serveur, si.
@@ -58,6 +60,7 @@ export function createApp() {
   app.use('/api', sameOrigin);
   app.use('/api/admin/excel/import', express.json({ limit: '15mb' }));
   app.use('/api/admin/transfer/import', express.json({ limit: '40mb' }));
+  app.use('/api/sync', express.json({ limit: '40mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
   // Formulaire en ligne : toute modification réussie (lien créé, fiche corrigée…) y est publiée peu après.
@@ -90,6 +93,9 @@ export function createApp() {
 
   app.use('/api/auth', authRoutes);
   app.use('/api/teacher', teacherRoutes);
+  app.use('/api/sync', syncRoutes);
+  // Poste relié hors ligne : chaque modification réussie est notée pour être envoyée au serveur.
+  app.use('/api/admin', recordOutbox);
   app.use('/api/admin', adminRoutes);
   app.use('/api/demo', demoRoutes);
   app.use('/api', (_req, res) => res.status(404).json({ error: 'not_found' }));
@@ -139,3 +145,6 @@ export function startServer({ port = Number(process.env.PORT || 3001), host = is
 if (process.argv[1] && path.resolve(process.argv[1]) === path.join(projectRoot, 'server', 'index.js')) {
   startServer();
 }
+
+/** Pour le logiciel de bureau (poste relié) : liaison avec l'ordinateur-serveur. */
+export { setOnline, syncWithServer, pingServer, readNetConfig, posteStatus };

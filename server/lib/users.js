@@ -103,6 +103,17 @@ export function recoverAccount({ email, name, password }) {
   return view(db.prepare('SELECT * FROM users WHERE id = ?').get(u.id));
 }
 
+/** Un membre de l'équipe redéfinit le mot de passe d'un collègue (mot de passe oublié) ; ses sessions sont fermées. */
+export function resetPasswordOf(userId, password) {
+  const u = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  if (!u) throw new Error('Compte introuvable.');
+  const bad = passwordProblem(password);
+  if (bad) throw new Error(bad);
+  db.prepare('UPDATE users SET password_hash = ?, invite_hash = NULL, invite_expires = NULL WHERE id = ?').run(hashPassword(password), u.id);
+  db.prepare('DELETE FROM sessions WHERE id_hash IN (SELECT session_hash FROM user_sessions WHERE user_id = ?)').run(u.id);
+  return view(db.prepare('SELECT * FROM users WHERE id = ?').get(u.id));
+}
+
 export function removeUser(id) {
   db.prepare('DELETE FROM sessions WHERE id_hash IN (SELECT session_hash FROM user_sessions WHERE user_id = ?)').run(id);
   db.prepare('DELETE FROM users WHERE id = ?').run(id);

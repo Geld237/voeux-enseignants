@@ -4,7 +4,8 @@ import ExcelJS from 'exceljs';
 import { importTeacherList } from '../../lib/teacherList.js';
 import { z } from 'zod';
 import { db, nowIso } from '../../db/connection.js';
-import { equivalentTD, normalizeDraft } from '../../../shared/schemas.js';
+import { equivalentTD, normalizeDraft, validateSubmission } from '../../../shared/schemas.js';
+import * as R from '../../lib/responses.js';
 import { safeJson } from '../../lib/safe.js';
 import { issueToken } from '../../lib/tokens.js';
 import { campaignOf, conflict, isUnique, parse, splitRows, str } from './common.js';
@@ -57,13 +58,14 @@ const teacherSchema = z.object({
 router.post('/teachers', (req, res) => {
   const t = parse(teacherSchema, req.body, res);
   if (!t) return;
+  let id;
   try {
-    db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run(t.lastName, t.firstName, t.email.toLowerCase());
+    id = Number(db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run(t.lastName, t.firstName, t.email.toLowerCase()).lastInsertRowid);
   } catch (e) {
     if (isUnique(e)) return conflict(res, 'Cet e-mail existe déjà.');
     throw e;
   }
-  res.json({ teachers: teacherRows(campaignOf()) });
+  res.json({ id, teachers: teacherRows(campaignOf()) });
 });
 
 /**
@@ -96,6 +98,29 @@ router.post('/teachers/import', async (req, res) => {
   const c = campaignOf();
   const r = importTeacherList(rows, c.config.statuses);
   res.json({ ...r, teachers: teacherRows(c) });
+});
+
+/**
+ * « Valider tous les brouillons » : l'équipe programme marque comme reçues toutes les fiches en brouillon (même campagne
+ * close). Les fiches incomplètes sont validées aussi, et listées pour être revues.
+ */
+router.post('/teachers/validate-drafts', (_req, res) => {
+  const c = campaignOf();
+  const courses = R.getCourses(c.id, { activeOnly: true });
+  const rows = db.prepare("SELECT r.teacher_id, t.last_name, t.first_name, t.contact_email, t.phone FROM responses r JOIN teachers t ON t.id = r.teacher_id WHERE r.campaign_id = ? AND r.state = 'draft'").all(c.id);
+  const incomplete = [];
+  let validated = 0;
+  db.transaction(() => {
+    for (const r of rows) {
+      const resp = R.getResponse(r.teacher_id, c.id);
+      if (!resp.draft || !resp.draft.wishes?.length) continue; // fiche vide : laissée en brouillon
+      const { errors } = validateSubmission(resp.draft, { config: c.config, courses, profile: { contactEmail: r.contact_email ?? '', phone: r.phone ?? '' } });
+      R.markSubmitted(r.teacher_id, c.id);
+      validated += 1;
+      if (errors.length) incomplete.push({ id: r.teacher_id, name: `${r.last_name} ${r.first_name}`, errors: errors.length });
+    }
+  })();
+  res.json({ validated, skipped: rows.length - validated, incomplete, teachers: teacherRows(c) });
 });
 
 router.delete('/teachers/:id', (req, res) => {

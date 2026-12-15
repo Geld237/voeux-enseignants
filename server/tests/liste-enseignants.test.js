@@ -136,3 +136,25 @@ test('session de l’équipe prolongée tant qu’on s’en sert ; message clair
   assert.equal(gone.status, 401);
   assert.match((await gone.json()).message, /reconnectez-vous/);
 });
+
+test('valider tous les brouillons, même campagne close', async () => {
+  const S = await import('../../shared/schemas.js');
+  // la session a expiré dans le test précédent : reconnexion
+  const r0 = await fetch(base + '/api/auth/admin-login', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: base }, body: JSON.stringify({ password: 'secret-test' }) });
+  cookie = r0.headers.get('set-cookie').split(';')[0];
+  const c = R.getCurrentCampaign();
+  const course = R.getCourses(c.id, { activeOnly: true })[0];
+  const t1 = row('anne.alpha@exemple.fr');
+  const t2 = row('bruno.beta@exemple.fr');
+  const wish = { ...S.newWish(course), courseId: course.id, interventions: [{ ...S.newIntervention('TD', null), anyGroups: 1, hoursPerGroup: 10, sessionLength: 2 }] };
+  R.saveDraft(t1.id, c.id, { ...S.emptyDraft(), wishes: [wish] }, c.config);
+  R.saveDraft(t2.id, c.id, S.emptyDraft(), c.config); // fiche vide : laissée en brouillon
+  db.prepare("UPDATE campaigns SET closes_at = '2000-01-01T00:00:00.000Z' WHERE id = ?").run(c.id);
+  const r = await api('POST', '/api/admin/teachers/validate-drafts');
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.validated, 1);
+  assert.equal(r.body.skipped, 1);
+  assert.equal(r.body.incomplete.length, 1); // grille vide notamment
+  assert.equal(R.getResponse(t1.id, c.id).state, 'submitted');
+  assert.equal(R.getResponse(t2.id, c.id).state, 'draft');
+});

@@ -80,6 +80,7 @@ export default function AdminLayout() {
   // chaque modification est écrite sur le serveur immédiatement.
   const [remote, setRemote] = useState(false);
   const [unsent, setUnsent] = useState(null); // logiciel installé : modifications pas encore envoyées à l'autre poste
+  const [net, setNet] = useState(null); // travail à deux en réseau : rôle, poste hors ligne, changements en attente
   useEffect(() => {
     if (!auth?.admin) return undefined;
     const tick = async () => {
@@ -87,6 +88,7 @@ export default function AdminLayout() {
       const before = getSeenVersion();
       const r = await api('GET', '/api/admin/changes').catch(() => null);
       if (r && typeof r.unsent === 'number') setUnsent(r.unsent);
+      if (r) setNet(r.net || null);
       if (!r || !before || r.version === before) return;
       if (dirty) setRemote(true);
       else {
@@ -144,7 +146,23 @@ export default function AdminLayout() {
               );
             })}
           </nav>
-          {auth.localOnly && (
+          {net?.role === 'poste' && (
+            <Link to="/admin/reglages#reseau" onClick={guard}
+              title={net.online ? 'Relié au serveur' : 'Serveur injoignable : vous travaillez sur la copie de ce poste ; vos modifications partiront au serveur dès son retour.'}
+              className={`flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-semibold ${net.online ? 'bg-emerald-50 text-emerald-800' : 'bg-amber-100 text-amber-900 hover:bg-amber-200'}`}>
+              <Icon name="export" className="size-3.5" />
+              <span>{net.online ? 'Relié au serveur' : `Hors ligne${net.pending ? ` · ${net.pending} en attente` : ''}`}</span>
+            </Link>
+          )}
+          {net?.role === 'serveur' && (
+            <Link to="/admin/reglages#reseau" onClick={guard}
+              title="Cet ordinateur est le serveur : vos collègues s'y connectent depuis le réseau de l'université."
+              className={`flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-semibold ${net.conflicts ? 'bg-amber-100 text-amber-900 hover:bg-amber-200' : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'}`}>
+              <Icon name="export" className="size-3.5" />
+              <span>{net.conflicts ? `Serveur · ${net.conflicts} à vérifier` : 'Serveur'}</span>
+            </Link>
+          )}
+          {auth.localOnly && !net && (
             <Link to="/admin/reglages#passer-la-main" onClick={guard}
               title="Les données sont sur cet ordinateur. Pour que votre collègue ait vos modifications : Réglages › Passer la main."
               className={`flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-semibold ${unsent ? 'bg-amber-100 text-amber-900 hover:bg-amber-200' : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'}`}>
@@ -273,6 +291,9 @@ function AdminLogin({ auth, onLogged }) {
   const [here, setHere] = useState(false); // réinitialisation depuis cet ordinateur, sans e-mail
   const byMail = recover && auth.mailReset && !auth.cloud && !here; // code reçu par e-mail
   const localSingle = recover && !byMail && auth.desktop && !auth.cloud && !auth.accounts; // mot de passe unique, depuis ce poste
+  // Connexion à l'ordinateur-serveur depuis le réseau : pas de réinitialisation « depuis cet ordinateur » possible ici.
+  const fromNetwork = auth.desktop && auth.onThisComputer === false;
+  const askColleague = recover && !byMail && fromNetwork;
   const [codeSent, setCodeSent] = useState(false);
   const [resetCode, setResetCode] = useState('');
   const setup = auth.needsSetup || recover;
@@ -325,7 +346,16 @@ function AdminLogin({ auth, onLogged }) {
             : setup ? 'Créez le mot de passe qui protégera l’espace de gestion.' : 'Répartition, calendrier, groupes, salles et suivi des fiches.'}
         </p>
       </div>
-      {setup && !recover && !auth.canSetup && !cloudSetup ? (
+      {askColleague ? (
+        <Card className="space-y-4 p-5">
+          <Alert tone="info" title="Demandez un nouveau mot de passe à un collègue">
+            Un membre de l’équipe connecté au logiciel peut vous en donner un nouveau : Réglages › Comptes de l’équipe programme ›
+            « Nouveau mot de passe » à côté de votre compte. Vous pourrez ensuite le changer (Réglages › Changer mon mot de passe).
+            {' '}Si l’envoi des e-mails est réglé sur le serveur, vous recevrez plutôt un code par e-mail.
+          </Alert>
+          <button type="button" className="w-full text-center text-[14px] text-blue-900 hover:underline" onClick={() => { setRecover(false); setError(null); }}>Retour à la connexion</button>
+        </Card>
+      ) : setup && !recover && !auth.canSetup && !cloudSetup ? (
         <Alert tone="warning" title={auth.desktop ? 'Configuration à terminer sur le poste principal' : 'Mot de passe à définir sur le serveur'}>
           {auth.desktop
             ? 'Ouvrez le logiciel sur l’ordinateur où il est installé pour créer le mot de passe.'
@@ -370,7 +400,10 @@ function AdminLogin({ auth, onLogged }) {
             <Button type="submit" size="lg" disabled={busy || (withEmail && !email) || (byMail ? codeSent && (resetCode.length !== 6 || !password) : !password || (cloudSetup && !code))} className="w-full">
               {busy ? 'Un instant…' : byMail && !codeSent ? 'Recevoir un code par e-mail' : recover ? 'Changer le mot de passe' : setup ? 'Créer et continuer' : 'Se connecter'}
             </Button>
-            {byMail && auth.desktop && (
+            {byMail && fromNetwork && (
+              <p className="text-center text-[13px] text-slate-500">Pas d’accès à cette boîte e-mail ? Demandez à un collègue de l’équipe de vous donner un nouveau mot de passe (Réglages › Comptes).</p>
+            )}
+            {byMail && auth.desktop && !fromNetwork && (
               <button type="button" className="w-full text-center text-[14px] text-blue-900 hover:underline" onClick={() => { setHere(true); setError(null); }}>
                 Pas d’accès à l’e-mail ? Choisir un nouveau mot de passe depuis cet ordinateur
               </button>

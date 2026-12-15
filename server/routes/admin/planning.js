@@ -174,8 +174,8 @@ router.post('/planning/sessions', (req, res) => {
   if (bad) return res.status(422).json({ error: 'invalid', message: bad });
   const conflicts = P.conflictsFor(ctx, 0, a, Number(week), day, slot, room, kind);
   if (conflicts.length && !force) return res.status(409).json({ error: 'conflict', conflicts });
-  db.prepare('INSERT INTO placements (campaign_id, assignment_id, week, day, slot, room, locked, kind) VALUES (?, ?, ?, ?, ?, ?, 1, ?)').run(c.id, a.id, Number(week), day, slot, room || null, kind);
-  res.json({ ok: true, conflicts });
+  const id = Number(db.prepare('INSERT INTO placements (campaign_id, assignment_id, week, day, slot, room, locked, kind) VALUES (?, ?, ?, ?, ?, ?, 1, ?)').run(c.id, a.id, Number(week), day, slot, room || null, kind).lastInsertRowid);
+  res.json({ ok: true, id, conflicts });
 });
 
 /** Déplace / verrouille une séance. Une séance déplacée à la main est verrouillée. */

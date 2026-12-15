@@ -449,6 +449,30 @@ avant chaque mise en ligne.
   universitaire 2026-2027 des semestres pairs (S6 dès le 7/12, S2 et S4 dès le 11/01, vacances d'hiver S6-S7 et de
   printemps S14-S15, soutenances de juin), à vérifier avant d'enregistrer.
 
+## Version 2.5 : travail à deux en réseau (ordinateur-serveur et poste relié)
+
+Réglages › **Travail à deux en réseau** : chaque ordinateur choisit son rôle (pris en compte au redémarrage).
+
+- **Cet ordinateur seul** (par défaut) : comme avant, on se passe la base par fichier (« Passer la main »).
+- **Cet ordinateur est le serveur** : il garde la base. Les collègues s'y connectent depuis le réseau de l'université
+  (adresse affichée, port 4310) **avec leur adresse e-mail** — comptes créés et invités dans Réglages › Comptes. Les
+  données restent sur cet ordinateur ; il doit être allumé, logiciel ouvert.
+- **Ce poste se relie au serveur** (adresse + code de liaison créé sur le serveur pour le compte de la personne) :
+  - serveur joignable : la fenêtre travaille directement sur le serveur, et la copie de ce poste est mise à jour
+    toutes les 5 minutes ;
+  - serveur éteint ou injoignable : la fenêtre passe sur la copie de ce poste (sauvegardée ici comme d'habitude) ;
+    chaque modification est notée, puis envoyée au serveur, dans l'ordre, dès qu'il répond de nouveau ; la fenêtre
+    repasse alors sur le serveur.
+  - une fiche modifiée des deux côtés n'est jamais écrasée : le changement du poste apparaît sur le serveur dans
+    « Changements reçus à vérifier » (« Appliquer la version du poste » ou « Garder celle du serveur »).
+- Comptes : un membre de l'équipe peut donner un **nouveau mot de passe** à un collègue qui l'a oublié (bouton à côté
+  de son compte) ; les sessions de ce collègue sont fermées.
+- Suivi des réponses : **Valider tous les brouillons** — l'équipe passe en « reçues » toutes les fiches en brouillon,
+  même campagne close (les fiches vides restent en brouillon ; les incomplètes sont listées pour être revues).
+  L'équipe pouvait déjà modifier et valider fiche par fiche après la clôture.
+- Réseau : connexion en HTTP sur le réseau interne (pas d'accès depuis Internet). Depuis l'extérieur, passer par le
+  VPN de l'université ; sinon le poste travaille hors ligne et envoie ses changements au retour.
+
 ## Version 2.4.4 : plus de minimum de créneaux disponibles
 
 - La fiche n'exige plus un nombre minimum de créneaux où l'enseignant peut enseigner (auparavant 4) : un vacataire

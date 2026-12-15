@@ -11,7 +11,7 @@ import { Router } from 'express';
 import { verifyToken } from '../lib/tokens.js';
 import { createSession, destroySession, getSession, cookieOptions, SESSION_COOKIE } from '../lib/sessions.js';
 import { rateLimit } from '../lib/rateLimit.js';
-import { checkPassword, getSetting, hashPassword, isDesktop, localOnly, passwordSource, setSetting } from '../lib/settings.js';
+import { checkPassword, getSetting, hashPassword, isDesktop, lanAdmin, localOnly, netRole, passwordSource, setSetting } from '../lib/settings.js';
 import { db, isCloud } from '../db/connection.js';
 import * as U from '../lib/users.js';
 import { isLocal } from '../lib/local.js';
@@ -40,7 +40,7 @@ const openAdminSession = (req, res, user = null) => {
 router.post('/admin-login', rateLimit({ windowMs: 15 * 60_000, max: 10, skipSuccessful: true }), (req, res) => {
   // Logiciel installé : l'espace équipe ne s'ouvre que sur ce poste (le réseau local n'est pas chiffré).
   // Pour travailler à plusieurs : l'espace en ligne.
-  if (isDesktop() && !isLocal(req)) return res.status(403).json({ error: 'local_only_admin', message: 'L’espace équipe du logiciel installé ne s’ouvre que sur son ordinateur. Pour travailler à plusieurs, utilisez l’espace en ligne.' });
+  if (isDesktop() && !isLocal(req) && !lanAdmin()) return res.status(403).json({ error: 'local_only_admin', message: netRole() === 'serveur' ? 'Connexion depuis le réseau : créez d’abord les comptes de l’équipe (adresse e-mail) sur l’ordinateur-serveur.' : 'L’espace équipe du logiciel installé ne s’ouvre que sur son ordinateur.' });
   if (U.hasAccounts()) {
     const user = U.authenticate(req.body?.email, req.body?.password);
     if (!user) return res.status(401).json({ error: 'bad_credentials' });
@@ -73,6 +73,8 @@ router.get('/admin', (req, res) => {
   res.json({
     admin: s?.role === 'admin', demoPassword: source === 'demo', needsSetup: !source, canSetup: !source && canSetupHere(req),
     desktop: isDesktop(), localOnly: localOnly(), cloud: isCloud, accounts: source === 'accounts',
+    // ouvert sur l'ordinateur du logiciel lui-même (et non depuis le réseau, ordinateur-serveur)
+    onThisComputer: isDesktop() && isLocal(req),
     mailReset: !isCloud && Boolean(source) && source !== 'demo' && source !== 'env' && mailConfigured(),
     user: s?.role === 'admin' ? U.userOfSession(req.cookies?.[SESSION_COOKIE]) : null,
   });
@@ -155,7 +157,8 @@ function resetTarget(email) {
   if (src === 'hash') return normMail(getSetting('recoveryEmail')) === e ? { kind: 'single', email: e } : null;
   return null;
 }
-const resetAllowed = (req) => !isCloud && (!isDesktop() || isLocal(req));
+// Code par e-mail : aussi depuis le réseau sur l'ordinateur-serveur (il faut recevoir le code dans sa boîte).
+const resetAllowed = (req) => !isCloud && (!isDesktop() || isLocal(req) || lanAdmin());
 
 router.post('/password-reset/request', rateLimit({ windowMs: 15 * 60_000, max: 5 }), async (req, res) => {
   if (!resetAllowed(req)) return res.status(403).json({ error: 'forbidden', message: 'À faire depuis l’ordinateur où le logiciel est installé.' });
