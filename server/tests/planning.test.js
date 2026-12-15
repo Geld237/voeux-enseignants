@@ -543,7 +543,7 @@ test('2.6 : règles réglables — pause déjeuner ≥ 1 h et 8 h de cours max p
   const bad = await api('PUT', '/api/admin/campaign', { ...base, timetable: { lunchMin: 60, maxDailyHours: 20 } });
   assert.equal(bad.status, 422);
   const v = await api('GET', '/api/admin/planning?level=BUT1');
-  assert.deepEqual(v.body.rules, { lunchMin: 60, maxDailyHours: 8, teacherLunch: true });
+  assert.deepEqual(v.body.rules, { lunchMin: 60, maxDailyHours: 8, teacherLunch: true, useRooms: true });
 });
 
 test('2.6.1 : ordre de placement (contraintes fixes, taux de contrainte, salle rare, charge, continuité, statut, date)', async () => {
@@ -578,4 +578,55 @@ test('2.6.2 : onglets de groupes (groupes partagés par affectation), impression
   const t = await api('GET', '/api/admin/teachers');
   assert.ok(t.body.teachers.every((x) => 'tension' in x));
   assert.ok(t.body.teachers.some((x) => typeof x.tension === 'number'), 'au moins un taux calculé');
+});
+
+test('2.6.3 : cours en ligne (pas de salle, tôt ou tard) et option « ne pas tenir compte des salles »', async () => {
+  const cur = await api('GET', '/api/admin/campaign');
+  const c = cur.body.campaign || cur.body;
+  const cfg = c.config;
+  const base = { label: c.label, opensAt: c.opensAt, closesAt: c.closesAt, weeks: cfg.weeks, slots: cfg.slots, saeFromWeek: cfg.saeFromWeek ?? null, publicHolidays: cfg.publicHolidays || [] };
+  // Sans les salles : aucune salle attribuée
+  assert.equal((await api('PUT', '/api/admin/campaign', { ...base, timetable: { lunchMin: 60, maxDailyHours: 8, teacherLunch: true, useRooms: false } })).status, 200);
+  const g = await api('POST', '/api/admin/planning/generate', { level: 'all' });
+  assert.equal(g.status, 200);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM placements WHERE room IS NOT NULL AND room <> '' AND locked = 0").get().n, 0);
+  assert.ok(!g.body.warnings.some((w) => /sans salle/.test(w)));
+  const v = await api('GET', '/api/admin/planning?level=BUT1');
+  assert.equal(v.body.rules.useRooms, false);
+  assert.equal((await api('PUT', '/api/admin/campaign', { ...base, timetable: { lunchMin: 60, maxDailyHours: 8, teacherLunch: true, useRooms: true } })).status, 200);
+
+  // Cours en ligne : une fiche avec « online » → pas de salle, créneaux du matin ou du soir
+  const a = db.prepare(`SELECT a.* FROM assignments a JOIN courses c ON c.id = a.course_id WHERE c.semester = 'S1' AND a.type = 'TD' LIMIT 1`).get();
+  if (a) {
+    const r = db.prepare('SELECT data FROM responses WHERE teacher_id = ? AND campaign_id = ?').get(a.teacher_id, a.campaign_id);
+    const d = r?.data ? JSON.parse(r.data) : { wishes: [] };
+    d.wishes = (d.wishes || []).filter((w) => w.courseId !== a.course_id);
+    d.wishes.push({ courseId: a.course_id, interventions: [{ type: 'TD', groups: [], anyGroups: 1, hoursPerGroup: a.hours, sessionLength: 1.5, rhythm: 'weekly', weeks: [], anyWeeks: true }], rooms: ['online'] });
+    if (r) db.prepare('UPDATE responses SET data = ? WHERE teacher_id = ? AND campaign_id = ?').run(JSON.stringify(d), a.teacher_id, a.campaign_id);
+    else db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, ?, 'draft', ?)").run(a.teacher_id, a.campaign_id, JSON.stringify(d));
+    await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+    const pl = db.prepare('SELECT slot, room FROM placements WHERE assignment_id = ? AND (kind IS NULL OR kind <> ?)').all(a.id, 'eval');
+    assert.ok(pl.length > 0);
+    assert.ok(pl.every((p) => !p.room), 'en ligne : pas de salle');
+    const toM = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+    const edge = pl.filter((p) => toM(p.slot.slice(0, 5)) < 600 || toM(p.slot.slice(6)) >= 1020).length;
+    assert.ok(edge / pl.length >= 0.5, `en ligne : surtout tôt ou tard (${edge}/${pl.length})`);
+    const view = await api('GET', '/api/admin/planning?level=BUT1');
+    assert.ok(view.body.sessions.filter((s) => s.assignmentId === a.id).every((s) => s.online));
+  }
+});
+
+test('2.6.3 : résumé par enseignant (liste détaillée, PDF/HTML et Excel)', async () => {
+  const one = db.prepare('SELECT teacher_id FROM assignments a JOIN placements p ON p.assignment_id = a.id LIMIT 1').get();
+  assert.ok(one, 'au moins une séance placée');
+  const h = await fetch(`${base}/api/admin/planning/summary?teacher=${one.teacher_id}`, { headers: { cookie } });
+  assert.equal(h.status, 200);
+  const html = await h.text();
+  assert.match(html, /Toutes les séances/);
+  assert.match(html, /Par enseignement/);
+  const all = await fetch(`${base}/api/admin/planning/summary`, { headers: { cookie } });
+  assert.equal(all.status, 200);
+  const x = await fetch(`${base}/api/admin/planning/summary.xlsx?teacher=${one.teacher_id}`, { headers: { cookie } });
+  assert.equal(x.status, 200);
+  assert.match(x.headers.get('content-type'), /spreadsheet/);
 });

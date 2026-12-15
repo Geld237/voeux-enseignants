@@ -264,7 +264,7 @@ function createWindow() {
   // Liens externes (aide, GitHub…) : navigateur du système. Liens internes : dans la fenêtre.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     // Emploi du temps « toutes les semaines » : un vrai fichier PDF (A4 paysage), ouvert dans le lecteur PDF du système
-    if (isAppUrl(url) && new URL(url).pathname === '/api/admin/planning/print') { savePlanningPdf(url); return { action: 'deny' }; }
+    if (isAppUrl(url) && ['/api/admin/planning/print', '/api/admin/planning/summary'].includes(new URL(url).pathname)) { savePlanningPdf(url); return { action: 'deny' }; }
     if (isAppUrl(url)) return { action: 'allow' };
     openExternalSafe(url);
     return { action: 'deny' };
@@ -290,7 +290,7 @@ async function savePlanningPdf(url) {
   try {
     await win.loadURL(url);
     const title = (await win.webContents.executeJavaScript('document.title').catch(() => '')) || 'Emploi du temps';
-    const pdf = await win.webContents.printToPDF({ landscape: true, pageSize: 'A4', printBackground: true, preferCSSPageSize: true });
+    const pdf = await win.webContents.printToPDF({ landscape: new URL(url).pathname.endsWith('/print'), pageSize: 'A4', printBackground: true, preferCSSPageSize: true });
     const safe = String(title).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w -]+/g, '-').replace(/-+/g, '-').trim().slice(0, 80) || 'Emploi du temps';
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
       title: 'Enregistrer l’emploi du temps en PDF',

@@ -48,6 +48,8 @@ export const ROOM_NEEDS = {
   hybrid: 'Salle hybride',
   large: 'Grande salle',
   exam: 'Salle d’examen (dernière séance)',
+  // Cours à distance : pas de salle, placé de préférence tôt le matin ou tard le soir (trajet des étudiants)
+  online: 'Cours en ligne (pas de salle)',
 };
 export const AVAILABILITY_LEVELS = ['preferred', 'possible', 'avoid', 'unavailable'];
 
@@ -543,7 +545,7 @@ export const withCmPart = (audience, part) => (part > 1 ? `${audience}#${part}` 
  * Règles de l'emploi du temps (Calendrier → « Règles de l'emploi du temps »), avec leurs valeurs par défaut :
  * pause déjeuner minimale (entre 11h30 et 14h) pour les étudiants et les enseignants, heures de cours maximum par jour.
  */
-export const TIMETABLE_DEFAULTS = { lunchMin: 60, maxDailyHours: 8, teacherLunch: true };
+export const TIMETABLE_DEFAULTS = { lunchMin: 60, maxDailyHours: 8, teacherLunch: true, useRooms: true };
 export const timetableRules = (cfg) => ({ ...TIMETABLE_DEFAULTS, ...(cfg?.timetable || {}) });
 
 /**

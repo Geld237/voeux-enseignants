@@ -438,9 +438,17 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {})
 }
 
 /** Salles possibles (capacité, équipements), salles retenues dans la fiche d'abord, puis la plus juste. */
+/** Cours en ligne (fiche) : pas de salle. */
+export function isOnline(ctx, a) {
+  return (wishFor(ctx.drafts.get(a.teacherId), a).wish?.rooms || []).includes('online');
+}
+/** Pas de salle à chercher : cours en ligne, ou réglage « ne pas tenir compte des salles ». */
+const noRoomNeeded = (ctx, a) => timetableRules(ctx.cfg).useRooms === false || isOnline(ctx, a);
+
 function roomCandidates(ctx, a) {
   const course = ctx.courses.get(a.courseId);
   const { wish } = wishFor(ctx.drafts.get(a.teacherId), a);
+  if (noRoomNeeded(ctx, a)) return { size: audienceSizeOf(a, course, ctx.groups), list: [], none: true };
   const needs = (wish?.rooms || []).map((r) => NEED_FEATURE[r]).filter(Boolean);
   const size = audienceSizeOf(a, course, ctx.groups);
   return {
@@ -470,6 +478,7 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
   const org = draft.organisation || {};
   const { first, last } = dayWindow(cfg);
   const rooms = roomCandidates(ctx, a);
+  const online = isOnline(ctx, a);
   const out = [];
   for (const dd of cfg.days) {
     const d = dd.key;
@@ -489,10 +498,17 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
       // journées équilibrées pour les étudiants, horaires extrêmes évités
       const load = Math.max(0, ...st.atomsOf(a).map((x) => (st.plans.get(`G${x}|${w}|${d}`) || []).reduce((s, y) => s + (y.end - y.start), 0)));
       score -= load / 60;
-      if (start < 8 * 60 + 30) score -= 1;
-      if (end > 17 * 60 + 30) score -= 1.5;
+      if (online) {
+        // en ligne : tôt le matin (les étudiants viennent ensuite à l'IUT) ou tard le soir (ils sont rentrés)
+        if (start < 10 * 60) score += 4;
+        else if (end >= 17 * 60) score += 4;
+        else score -= 2;
+      } else {
+        if (start < 8 * 60 + 30) score -= 1;
+        if (end > 17 * 60 + 30) score -= 1.5;
+      }
       // Aucun horaire imposé : une séance peut commencer à n'importe quel quart d'heure (9h00, 9h15, 10h15…).
-      if (!room && ctx.rooms.length) score -= 2;
+      if (!room && ctx.rooms.length && !rooms.none) score -= 2;
       out.push({ day: d, start, end, room, score: Math.round(score * 10) / 10 });
     }
   }
@@ -640,7 +656,7 @@ export function generate(campaignId, levelKey, scenario = null) {
         });
         usual.set(`${best.day}|${best.start}`, (usual.get(`${best.day}|${best.start}`) || 0) + 1);
         used.add(w);
-        if (!best.room && ctx.rooms.length) withoutRoom += 1;
+        if (!best.room && ctx.rooms.length && !noRoomNeeded(ctx, a)) withoutRoom += 1;
         doneH += minutes / 60;
         placed += 1;
         return true;
@@ -687,7 +703,7 @@ export function generate(campaignId, levelKey, scenario = null) {
       if (missing > TOL) {
         let reason = 'Plus de créneau possible : enseignant, groupe ou salle déjà pris, ou règles (une séance par semaine, pauses, jours de présence) sur les semaines restantes.';
         if (!job.wk.length) reason = 'Aucune semaine de cours disponible (calendrier, semaines choisies, date de début).';
-        else if (rooms.length && !job.roomsOk) reason = `Aucune salle ne convient (effectif ${job.size}, équipements demandés).`;
+        else if (rooms.length && !job.roomsOk && !noRoomNeeded(ctx, a)) reason = `Aucune salle ne convient (effectif ${job.size}, équipements demandés).`;
         else if (job.wk.length * plan.perWeek * plan.minutes / 60 < job.remaining - TOL) reason = `Pas assez de semaines : ${job.wk.length} semaine(s) × ${plan.perWeek} séance(s) de ${plan.minutes / 60} h. Autorisez plus d’une séance par semaine (Répartition) ou allongez les séances.`;
         const empty = emptyWeeksWhy(ctx, st, a, weeks, plan.minutes, new Set(job.wk));
         unplaced.push({ ...describe(ctx, a), missingHours: missing, reason: empty ? `${reason} ${empty}` : reason });
@@ -747,7 +763,7 @@ function placementPriority(ctx, jobs) {
     const tension = (toPlace.get(t) || 0) / Math.max(0.5, free * slotH * nWeeks);
     const limitedWeeks = j.wk.length < allWeeks * 0.6 || (draft.exceptions || []).some((e) => e.from) || !!draft.availableFromWeek;
     const wish = wishFor(draft, j.a).wish;
-    const rare = (wish?.rooms || []).some((r) => RARE_ROOMS.includes(r)) || (j.roomsOk && roomCandidates(ctx, j.a).list.length <= 2);
+    const rare = !noRoomNeeded(ctx, j.a) && ((wish?.rooms || []).some((r) => RARE_ROOMS.includes(r)) || (j.roomsOk && roomCandidates(ctx, j.a).list.length <= 2));
     const status = draft.teacherStatus || ctx.teachers.get(t)?.status;
     info.set(j, {
       fixed: j.a.type === 'CM' ? 0 : limitedWeeks ? 1 : 2,

@@ -143,8 +143,11 @@ export default function WishCard({ wish, index, count, course, wishes, coursesBy
                     </Chip>
                   ))}
                 </div>
-                <RoomSuggestions wish={wish} course={course} rooms={rooms} availability={availability} config={config}
-                  readOnly={readOnly} onChange={onChange} />
+                {wish.rooms.includes('online') && (
+                  <p className="rounded-lg bg-blue-50 px-3 py-2 text-[13px] text-blue-900">Cours en ligne : pas de salle. Il sera placé de préférence tôt le matin (les étudiants viennent ensuite à l’IUT) ou en fin de journée (ils le suivent de chez eux).</p>
+                )}
+                {!wish.rooms.includes('online') && <RoomSuggestions wish={wish} course={course} rooms={rooms} availability={availability} config={config}
+                  readOnly={readOnly} onChange={onChange} />}
                 <input className={inputClass(false)} value={wish.roomNote} disabled={readOnly} maxLength={200}
                   placeholder="Autre précision sur la salle (facultatif)" onChange={(e) => onChange({ roomNote: e.target.value })} />
               </section>

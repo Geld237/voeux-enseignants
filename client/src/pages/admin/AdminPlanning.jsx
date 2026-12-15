@@ -23,7 +23,7 @@ const TYPE_STYLE = {
 };
 const styleOf = (s) => (s.kind === 'eval' ? TYPE_STYLE.EVAL : TYPE_STYLE[s.type] || TYPE_STYLE.TD);
 const STEP = 15; // minutes : grille au quart d'heure (10h15, 17h15…)
-const ROW = 11; // pixels pour 15 minutes
+const ROW = 16; // pixels pour 15 minutes (1h30 = 96 px : 5 lignes lisibles)
 const fmtH = (h) => `${String(Math.round(h * 100) / 100).replace('.', ',')} h`;
 const fmtMonday = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
 const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
@@ -67,7 +67,8 @@ export default function AdminPlanning() {
   const [warnings, setWarnings] = useState([]);
   const [conflict, setConflict] = useState(null); // { messages, retry, label }
   const [menu, setMenu] = useState(null); // menu contextuel { x, y, session?, day?, start? }
-  const [filter, setFilter] = useState(''); // « t:12 » enseignant, « g:TD1 » groupe
+  const [filter, setFilter] = useState('');
+  const [showOthers, setShowOthers] = useState(false); // avec un filtre : voir aussi le reste, en grisé // « t:12 » enseignant, « g:TD1 » groupe
   const [suggest, setSuggest] = useState(null); // { item, list }
   const [undo, setUndo] = useState([]); // modifications annulables (dernière en tête)
   const [sel, setSel] = useState(null); // plage sélectionnée en glissant sur la grille { day, start, end }
@@ -372,7 +373,7 @@ export default function AdminPlanning() {
           onClick={() => run(() => api('GET', `/api/admin/planning/order?level=${encodeURIComponent(data.level)}`), null).then((r) => r && setOrder({ level: data.level, ...r }))}>Ordre de placement</Button>
         {data.rules && (
           <Link to="../calendrier#regles-edt" className="text-[12px] text-slate-500 hover:underline" title="Modifier les règles (Calendrier › Règles de l’emploi du temps)">
-            Règles : pause déjeuner {data.rules.lunchMin ? `≥ ${fmtH(data.rules.lunchMin / 60)}` : 'libre'} · {data.rules.maxDailyHours ? `${data.rules.maxDailyHours} h de cours max par jour` : 'pas de maximum par jour'} — modifier
+            Règles : pause déjeuner {data.rules.lunchMin ? `≥ ${fmtH(data.rules.lunchMin / 60)}` : 'libre'} · {data.rules.maxDailyHours ? `${data.rules.maxDailyHours} h de cours max par jour` : 'pas de maximum par jour'} · {data.rules.useRooms === false ? 'salles non prises en compte' : 'salles prises en compte'} — modifier
           </Link>
         )}
         {data.total > 0 && (
@@ -447,6 +448,12 @@ export default function AdminPlanning() {
                 title="Toutes les semaines de ce qui est affiché (onglet, enseignant ou salle), une par page en A4 paysage. Dans l’application de bureau, un fichier PDF est enregistré puis ouvert.">PDF (toutes les semaines)</a>
               <a className="inline-flex h-8 items-center rounded-lg px-2.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50"
                 href={`/api/admin/planning/edt.xlsx?${allWeeksQuery}`} title="Classeur Excel : la liste des séances et une feuille par semaine">Excel (toutes les semaines)</a>
+              <a className="inline-flex h-8 items-center rounded-lg px-2.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50"
+                href={`/api/admin/planning/summary${filter.startsWith('t:') ? `?teacher=${filter.slice(2)}` : ''}`} target="_blank" rel="noreferrer"
+                title={filter.startsWith('t:') ? 'Liste détaillée de ses séances (dates, horaires, groupes, salles) et total par enseignement' : 'Une page par enseignant : liste détaillée de ses séances et total par enseignement'}>
+                {filter.startsWith('t:') ? 'Résumé de l’enseignant (PDF)' : 'Résumé par enseignant (PDF)'}</a>
+              <a className="inline-flex h-8 items-center rounded-lg px-2.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50"
+                href={`/api/admin/planning/summary.xlsx${filter.startsWith('t:') ? `?teacher=${filter.slice(2)}` : ''}`} title="Le même résumé en Excel : toutes les séances et un récapitulatif par enseignement">Résumé (Excel)</a>
               {filter.startsWith('t:') && (
                 <a className="inline-flex h-8 items-center rounded-full bg-blue-900/10 px-3 text-[13px] font-semibold text-blue-900" href={`/api/admin/planning/teacher/${filter.slice(2)}.ics`}
                   title="Toutes les séances de cet enseignant, à importer dans Outlook, Google Agenda…">Agenda (.ics)</a>
@@ -461,6 +468,14 @@ export default function AdminPlanning() {
             {!data.room && !filter.startsWith('t:') && (
               <GroupTabs groups={data.groups || []} level={data.level} filter={filter} onPick={(v) => { setSelected(null); setSuggest(null); setFilter(v); }} />
             )}
+            {filter && !data.room && (
+              <div className="flex flex-wrap items-center gap-3 text-[13px] text-slate-600 print:hidden">
+                <span>Affiché : <b>{filterLabel(filter, teacherOptions)}</b> — {items.filter(matches).length} séance(s) cette semaine
+                  {!filter.startsWith('t:') ? ' (avec les CM et TD que suivent aussi ces étudiants)' : ''}</span>
+                <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={showOthers} onChange={(e) => setShowOthers(e.target.checked)} /> Voir aussi les autres groupes en grisé</label>
+                <button type="button" className="font-semibold text-blue-900" onClick={() => setFilter('')}>Tout afficher</button>
+              </div>
+            )}
             {data.room && (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-slate-50 px-3 py-2 text-[13px] print:hidden">
                 <span className="font-semibold">Salle {data.room.name}{data.room.capacity ? ` · ${data.room.capacity} places` : ''}</span>
@@ -472,7 +487,7 @@ export default function AdminPlanning() {
             {phone && <Segmented name="Jour" value={day} onChange={setDay} options={data.days.map((d) => ({ value: d.key, label: d.label.slice(0, 3) }))} />}
 
             <div className="overflow-x-auto">
-              <div ref={gridRef} className={`relative select-none ${phone ? '' : 'min-w-[760px]'}`}>
+              <div ref={gridRef} className={`relative select-none ${phone ? '' : 'min-w-[900px]'}`}>
                 <div className="grid border-b border-slate-200 pb-1" style={{ gridTemplateColumns: `56px repeat(${days.length}, 1fr)` }}>
                   <div />
                   {days.map((d) => <div key={d.key} className="text-center text-[13px] font-semibold text-slate-600">{d.label}</div>)}
@@ -484,7 +499,8 @@ export default function AdminPlanning() {
                     ))}
                   </div>
                   {days.map((d) => {
-                    const dayItems = items.filter((s) => s.day === d.key);
+                    // filtre : seules les séances de l'onglet / de l'enseignant (le reste masqué, ou grisé sur demande)
+                    const dayItems = items.filter((s) => s.day === d.key && (showOthers || matches(s)));
                     const lay = lanes(dayItems);
                     return (
                       <div key={d.key} className={`relative border-l border-slate-100 ${adding ? 'cursor-copy bg-blue-50/40' : 'cursor-cell'}`}
@@ -536,19 +552,26 @@ export default function AdminPlanning() {
                               onPointerDown={(e) => startDrag(e, s, 'move')}
                               onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY, session: s }); }}
                               title={`${s.kind === 'eval' ? 'Évaluation — ' : ''}${s.code} — ${s.title}\n${s.type} ${s.group} · ${s.teacher}\n${hhmm(s.start)} – ${hhmm(s.end)} · ${s.room || 'sans salle'}${bad ? `\n⚠ ${s.conflicts.join('\n⚠ ')}` : ''}`}
-                              className={`session group absolute cursor-grab overflow-hidden rounded-md border-l-[3px] px-1.5 py-0.5 text-[11px] leading-tight shadow-sm ${bad ? 'border-red-600 bg-red-50 text-red-900' : st.box} ${selected?.id === s.id ? 'ring-2 ring-blue-600' : ''} ${matches(s) ? '' : 'opacity-25'}`}
+                              className={`session group absolute cursor-grab overflow-hidden rounded-md border-l-4 px-2 py-1 text-[12px] leading-snug shadow-sm ${bad ? 'border-red-600 bg-red-50 text-red-900' : st.box} ${selected?.id === s.id ? 'ring-2 ring-blue-600' : ''} ${matches(s) ? 'hover:z-10 hover:shadow-md' : 'opacity-25'}`}
                               style={{ top: ((s.start - top) / STEP) * ROW + 1, height: ((s.end - s.start) / STEP) * ROW - 2, left: `calc(${(l.lane / l.lanes) * 100}% + 2px)`, width: `calc(${100 / l.lanes}% - 4px)` }}>
                               <div onPointerDown={(e) => startDrag(e, s, 'top')} className="absolute inset-x-0 top-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 group-hover:bg-black/10" />
                               {l.lanes >= 4 ? (
                                 <>
-                                  <div className="truncate font-semibold">{bad ? '⚠' : ''}{s.group}</div>
-                                  <div className="truncate opacity-80">{s.code.replace(/^R/, '')}</div>
+                                  <div className="truncate font-bold">{bad ? '⚠' : ''}{s.group}</div>
+                                  <div className="truncate">{s.code.replace(/^R/, '')} {s.kind === 'eval' ? 'Éval' : s.type}</div>
+                                  <div className="truncate text-[11px] opacity-75">{hhmm(s.start)}</div>
                                 </>
                               ) : (
                                 <>
-                                  <div className="truncate font-semibold">{bad ? '⚠ ' : ''}{s.locked ? '🔒 ' : ''}{s.kind === 'eval' ? 'Éval · ' : ''}{s.sync ? '∥ ' : ''}{s.code} · {s.kind === 'eval' ? '' : s.type} {data.room && !s.group.startsWith(s.semester) ? `${s.semester} ` : ''}{s.group}</div>
-                                  <div className="truncate opacity-80">{s.teacher}</div>
-                                  <div className="truncate opacity-70">{hhmm(s.start)}–{hhmm(s.end)} · {s.room || 'sans salle'}</div>
+                                  {/* 1. horaire + type, 2. code + groupe, 3. intitulé, 4. enseignant, 5. salle */}
+                                  <div className="flex items-center justify-between gap-1 text-[11px] font-semibold tabular-nums opacity-90">
+                                    <span className="truncate">{bad ? '⚠ ' : ''}{s.locked ? '🔒 ' : ''}{hhmm(s.start)}–{hhmm(s.end)}</span>
+                                    <span className="shrink-0 rounded bg-white/70 px-1 text-[10.5px]">{s.kind === 'eval' ? 'Éval' : s.type}{s.sync ? ' ∥' : ''}</span>
+                                  </div>
+                                  <div className="truncate text-[13px] font-bold">{s.code} · {data.room && !s.group.startsWith(s.semester) ? `${s.semester} ` : ''}{s.group}</div>
+                                  <div className="line-clamp-2 opacity-85">{s.title}</div>
+                                  <div className="truncate font-medium">{s.teacher}</div>
+                                  <div className="truncate opacity-75">{s.online ? '💻 en ligne' : s.room ? `📍 ${s.room}` : (data.rules?.useRooms === false ? 'salle à trouver' : 'sans salle')}</div>
                                 </>
                               )}
                               <div onPointerDown={(e) => startDrag(e, s, 'bottom')} className="absolute inset-x-0 bottom-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 group-hover:bg-black/10" />

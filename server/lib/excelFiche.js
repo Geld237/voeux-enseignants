@@ -372,7 +372,8 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
   }
   const rhythmBy = Object.fromEntries(Object.entries(RHYTHMS).map(([k, v]) => [norm(v), k]));
   const evalBy = Object.fromEntries(Object.entries(EVALUATION_KINDS).map(([k, v]) => [norm(v), k]));
-  const roomBy = Object.fromEntries(Object.entries(ROOM_NEEDS).map(([k, v]) => [norm(v), k]));
+  const roomBy = { ...Object.fromEntries(Object.entries(ROOM_NEEDS).map(([k, v]) => [norm(v), k])),
+    'en ligne': 'online', 'cours en ligne': 'online', distanciel: 'online', 'a distance': 'online', visio: 'online' };
   const wishes = new Map();
   const lastRow = Math.min(V.actualRowCount ? V.rowCount : 1, WISH_ROWS + 200);
   if (V.rowCount > WISH_ROWS + 200) issues.push(`Vœux : seules les ${WISH_ROWS + 200} premières lignes sont lues.`);

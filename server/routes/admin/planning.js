@@ -3,6 +3,7 @@ import { safeJson } from '../../lib/safe.js';
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../../db/connection.js';
+import { summaryData, summaryHtml, summaryXlsx } from '../../lib/teacherSummary.js';
 import * as P from '../../lib/planner.js';
 import { getSetting, setSetting } from '../../lib/settings.js';
 import { campaignOf, parse } from './common.js';
@@ -35,6 +36,7 @@ router.get('/planning', (req, res) => {
   const sessions = ofWeek.map((p) => ({
     id: p.id, week: p.week, day: p.day, slot: p.slot, room: p.room, locked: Boolean(p.locked), kind: p.kind || null, sync: byId.get(p.assignment_id)?.syncGroup || null, ...P.describe(ctx, byId.get(p.assignment_id)),
     conflicts: conflicts.get(p.id) || [],
+    online: byId.get(p.assignment_id) ? P.isOnline(ctx, byId.get(p.assignment_id)) : false,
   }));
   // Séances rangées sur une semaine qui n'est plus une semaine de cours du niveau (calendrier modifié)
   const weekSet = new Set(weeks.map((w) => w.week));
@@ -454,6 +456,22 @@ router.get('/planning/print', (req, res) => {
   if (!r) return;
   res.set('Content-Type', 'text/html; charset=utf-8');
   res.send(timetableHtml(r.data));
+});
+/** Résumé par enseignant : liste détaillée des séances (une page par enseignant), ou classeur Excel. */
+router.get('/planning/summary', (req, res) => {
+  const data = summaryData(campaignOf().id, req.query.teacher ? Number(req.query.teacher) : null);
+  res.set('Content-Type', 'text/html; charset=utf-8');
+  res.send(summaryHtml(data));
+});
+router.get('/planning/summary.xlsx', async (req, res, next) => {
+  try {
+    const data = summaryData(campaignOf().id, req.query.teacher ? Number(req.query.teacher) : null);
+    const name = data.teachers.length === 1 ? data.teachers[0].name : 'tous-les-enseignants';
+    const file = `resume-${name}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '-').replace(/-+/g, '-');
+    res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.set('Content-Disposition', `attachment; filename="${file}.xlsx"`);
+    res.send(Buffer.from(await summaryXlsx(data)));
+  } catch (e) { next(e); }
 });
 router.get('/planning/print.js', (_req, res) => {
   res.set('Content-Type', 'text/javascript; charset=utf-8');

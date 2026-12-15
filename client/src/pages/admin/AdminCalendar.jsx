@@ -129,6 +129,12 @@ export default function AdminCalendar() {
           <input type="checkbox" checked={form.timetable.teacherLunch} onChange={(e) => set({ timetable: { ...form.timetable, teacherLunch: e.target.checked } })} />
           La pause déjeuner minimale s’applique aussi aux enseignants
         </label>
+        <label className="flex items-start gap-2 text-[14px] text-slate-700">
+          <input type="checkbox" className="mt-1" checked={form.timetable.useRooms !== false} onChange={(e) => set({ timetable: { ...form.timetable, useRooms: e.target.checked } })} />
+          <span>Tenir compte des salles (disponibilité, capacité, équipements)
+            <span className="block text-[12px] text-slate-500">Décochez si les salles sont trouvées ailleurs : l’emploi du temps est alors construit sans attribuer de salle ni vérifier leur occupation. Les cours en ligne n’ont jamais besoin de salle.</span>
+          </span>
+        </label>
       </Card>
 
       <Card className="space-y-4 p-5">
