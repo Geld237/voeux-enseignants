@@ -168,8 +168,8 @@ export default function WishCard({ wish, index, count, course, wishes, coursesBy
               </section>
 
               {overPn && (
-                <Field label="Justification du dépassement du volume programme" required>
-                  <textarea rows={2} className={inputClass(showErrors && !wish.extraHoursReason.trim())} value={wish.extraHoursReason} disabled={readOnly}
+                <Field label="Précision sur le dépassement du volume programme (facultatif)">
+                  <textarea rows={2} className={inputClass(false)} value={wish.extraHoursReason} disabled={readOnly}
                     onChange={(e) => onChange({ extraHoursReason: e.target.value })} />
                 </Field>
               )}

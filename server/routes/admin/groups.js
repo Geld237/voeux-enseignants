@@ -186,7 +186,8 @@ router.post('/groups/generate', (req, res) => {
 
 function renameGroupEverywhere(campaignId, semester, oldName, newName) {
   // CM sur une partie des groupes (« TD1,TD2 ») et membres des groupes de langue
-  const swap = (list) => list.split(',').map((x) => (x.trim() === oldName ? newName : x.trim())).join(',');
+  // (« TD1,TD2#2 » : 2e enseignant du même CM, suffixe gardé)
+  const swap = (list) => { const m = list.match(/#\d+$/)?.[0] || ''; return list.replace(/#\d+$/, '').split(',').map((x) => (x.trim() === oldName ? newName : x.trim())).join(',') + m; };
   for (const a of db.prepare(`SELECT id, group_name FROM assignments WHERE campaign_id = ? AND type = 'CM' AND group_name LIKE '%,%'
                                  AND course_id IN (SELECT id FROM courses WHERE campaign_id = ? AND semester = ?)`).all(campaignId, campaignId, semester)) {
     db.prepare('UPDATE assignments SET group_name = ? WHERE id = ?').run(swap(a.group_name), a.id);

@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { api } from '../../api.js';
 import { WEEK_KINDS, buildWeeks } from '@shared/calendar.js';
-import { DEFAULT_SLOTS } from '@shared/schemas.js';
+import { DEFAULT_SLOTS, TIMETABLE_DEFAULTS } from '@shared/schemas.js';
 import { geaWeeks, weeksLookLike } from '@shared/calendarGea.js';
 import { Alert, Button, Card, Field, Segmented, Select, inputClass } from '../../components/ui.jsx';
 import { Feedback, Loading, PageTitle, useAction } from './common.jsx';
@@ -48,12 +48,17 @@ export default function AdminCalendar() {
       publicHolidays: c.publicHolidays || [],
       slots: c.slots,
       saeFromWeek: c.saeFromWeek ?? null,
+      timetable: { ...TIMETABLE_DEFAULTS, ...(c.timetable || {}) },
       parity: c.parity || 'odd',
       levels: c.levels,
     });
     setRange({ start: c.weeks[0]?.monday || '', end: c.weeks.at(-1)?.monday || '' });
   }, [campaign, dirty]);
 
+  // lien « Régler → » (Réglages, Emploi du temps) : aller directement à la section visée
+  useEffect(() => {
+    if (form && window.location.hash) document.getElementById(window.location.hash.slice(1))?.scrollIntoView({ block: 'start' });
+  }, [Boolean(form)]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!form) return <Loading />;
   const set = (patch) => {
     setForm((f) => ({ ...f, ...patch }));
@@ -103,6 +108,27 @@ export default function AdminCalendar() {
           <Select value={form.saeFromWeek} onChange={(v) => set({ saeFromWeek: v })}
             options={[{ value: null, label: 'Pas de règle' }, ...form.weeks.filter((w) => w.kind !== 'holiday').map((w) => ({ value: w.week, label: `Sem. ${w.week} (${fmt(w.monday)})` }))]} />
         </Field>
+      </Card>
+
+      <Card className="space-y-4 p-5" id="regles-edt">
+        <div>
+          <h2 className="font-semibold">Règles de l’emploi du temps</h2>
+          <p className="text-sm text-slate-500">Respectées par la génération automatique et par les trois scénarios ; signalées en rouge si une séance déplacée à la main ne les respecte pas.</p>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Pause déjeuner minimale (entre 11h30 et 14h)" hint="Pour les étudiants ; 0 = pas de règle">
+            <Select value={form.timetable.lunchMin} onChange={(v) => set({ timetable: { ...form.timetable, lunchMin: v } })}
+              options={[0, 30, 45, 60, 75, 90, 105, 120].map((m) => ({ value: m, label: m ? (m % 60 ? `${Math.floor(m / 60) ? `${Math.floor(m / 60)} h ` : ''}${m % 60} min` : `${m / 60} h`) : 'Pas de règle' }))} />
+          </Field>
+          <Field label="Heures de cours maximum par jour" hint="Par groupe d’étudiants et par enseignant ; 0 = pas de limite">
+            <Select value={form.timetable.maxDailyHours} onChange={(v) => set({ timetable: { ...form.timetable, maxDailyHours: v } })}
+              options={[0, 4, 5, 6, 7, 8, 9, 10].map((h) => ({ value: h, label: h ? `${h} h` : 'Pas de limite' }))} />
+          </Field>
+        </div>
+        <label className="flex items-center gap-2 text-[14px] text-slate-700">
+          <input type="checkbox" checked={form.timetable.teacherLunch} onChange={(e) => set({ timetable: { ...form.timetable, teacherLunch: e.target.checked } })} />
+          La pause déjeuner minimale s’applique aussi aux enseignants
+        </label>
       </Card>
 
       <Card className="space-y-4 p-5">
@@ -212,12 +238,16 @@ export default function AdminCalendar() {
 
       <div className="grid gap-5 lg:grid-cols-2">
         <Card className="space-y-3 p-5">
-          <h2 className="font-semibold">Jours fériés et journées sans cours</h2>
+          <h2 className="font-semibold">Jours fériés et périodes sans cours</h2>
           {form.publicHolidays.map((h, i) => (
             <div key={i} className="flex flex-wrap items-end gap-2">
-              <Field label={i === 0 ? 'Date' : undefined}>
-                <input type="date" aria-label="Date du jour férié" className={inputClass(false)} value={h.date}
+              <Field label={i === 0 ? 'Du' : undefined}>
+                <input type="date" aria-label="Premier jour sans cours" className={inputClass(false)} value={h.date}
                   onChange={(e) => set({ publicHolidays: form.publicHolidays.map((x, k) => (k === i ? { ...x, date: e.target.value } : x)) })} />
+              </Field>
+              <Field label={i === 0 ? 'Au (période)' : undefined}>
+                <input type="date" aria-label="Dernier jour sans cours (vide = un seul jour)" title="Vide = un seul jour" className={inputClass(false)} value={h.to || ''} min={h.date || undefined}
+                  onChange={(e) => set({ publicHolidays: form.publicHolidays.map((x, k) => (k === i ? { ...x, to: e.target.value || undefined } : x)) })} />
               </Field>
               <div className="min-w-40 flex-1">
                 <Field label={i === 0 ? 'Libellé' : undefined}>
@@ -244,8 +274,11 @@ export default function AdminCalendar() {
               <Button variant="ghost" size="sm" onClick={() => set({ publicHolidays: form.publicHolidays.filter((_, k) => k !== i) })}>Retirer</Button>
             </div>
           ))}
-          <p className="text-[13px] text-slate-500">Aucun cours n’est placé ces jours-là pour les niveaux cochés (ex. journée des posters pour BUT1 et BUT2 seulement).</p>
-          <Button variant="secondary" size="sm" onClick={() => set({ publicHolidays: [...form.publicHolidays, { date: '', label: '' }] })}>+ Ajouter un jour</Button>
+          <p className="text-[13px] text-slate-500">Aucun cours n’est placé ces jours-là pour les niveaux cochés : un jour (laissez « Au » vide) ou une période du … au … (ex. oraux de SAÉ du 25 au 29 janvier pour le BUT1, journée des posters pour BUT1 et BUT2).</p>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" size="sm" onClick={() => set({ publicHolidays: [...form.publicHolidays, { date: '', label: '' }] })}>+ Ajouter un jour</Button>
+            <Button variant="secondary" size="sm" onClick={() => set({ publicHolidays: [...form.publicHolidays, { date: '', to: '', label: '' }] })}>+ Ajouter une période</Button>
+          </div>
         </Card>
 
         <Card className="space-y-3 p-5">

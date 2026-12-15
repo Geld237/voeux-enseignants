@@ -72,8 +72,9 @@ export default function TeacherWizard() {
   }, []);
 
   const submitted = ctx?.response.state === 'submitted';
-  const closed = ctx && !ctx.campaign.isOpen;
-  const readOnly = closed || (submitted && !editing);
+  // L'équipe programme peut toujours modifier une fiche, même campagne close, et l'ouvre directement en modification.
+  const closed = !adminMode && ctx && !ctx.campaign.isOpen;
+  const readOnly = closed || (submitted && !editing && !adminMode);
 
   /* ---------- Enregistrement automatique ---------- */
 
@@ -240,7 +241,7 @@ export default function TeacherWizard() {
             Vous pouvez consulter vos réponses, mais plus les modifier. Contactez l&apos;équipe programme si nécessaire.
           </Alert>
         )}
-        {submitted && !editing && !closed && (
+        {submitted && !editing && !closed && !adminMode && (
           <Alert tone="success" title={`${adminMode ? 'Fiche reçue' : 'Réponse envoyée'} le ${formatDate(ctx.response.submittedAt, true)}`}>
             {adminMode ? (
               <p>Cette fiche est prise en compte. Vous pouvez la corriger : elle restera reçue.</p>

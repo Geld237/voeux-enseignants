@@ -20,8 +20,6 @@ export default function StepAvailability({ draft, update, config, readOnly, show
   const [brush, setBrush] = useState('unavailable');
   const av = draft.availability;
   const stats = availabilityStats(av, config);
-  const needsJustification = stats.unavailable / stats.total > config.justifyAboveRatio;
-  const noteMissing = showErrors && needsJustification && !draft.availabilityNote?.trim();
   const fmtSlot = (s) => s.split('-').map((t) => t.replace(':', 'h').replace(/^0/, ''));
 
   function paint(cells, toggle = false) {
@@ -169,12 +167,10 @@ export default function StepAvailability({ draft, update, config, readOnly, show
 
       <Card className="p-5">
         <Field
-          label={needsJustification ? 'Pourquoi êtes-vous indisponible sur une grande partie de la semaine ?' : 'Précisions sur vos disponibilités (facultatif)'}
-          required={needsJustification} htmlFor="availabilityNote"
-          hint={needsJustification ? 'Obligatoire au-delà de la moitié des créneaux impossibles.' : 'Ex. cours en apprentissage le jeudi une semaine sur deux, autre département le mardi…'}
-          error={noteMissing ? 'Merci de préciser la raison.' : null}
+          label="Précisions sur vos disponibilités (facultatif)" htmlFor="availabilityNote"
+          hint="Ex. cours en apprentissage le jeudi une semaine sur deux, autre département le mardi…"
         >
-          <textarea id="availabilityNote" rows={3} className={inputClass(noteMissing)} disabled={readOnly}
+          <textarea id="availabilityNote" rows={3} className={inputClass(false)} disabled={readOnly}
             value={draft.availabilityNote || ''} onChange={(e) => update({ availabilityNote: e.target.value })} />
         </Field>
       </Card>

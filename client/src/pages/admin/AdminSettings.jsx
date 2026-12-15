@@ -2,6 +2,7 @@
  * Onglet « Réglages » : adresse d'accès des enseignants, comptes, sauvegarde, mot de passe, version.
  */
 import { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, errorMessage, formatDate } from '../../api.js';
 import { Alert, Button, Card, Chip, Field, SectionHeader, inputClass } from '../../components/ui.jsx';
 import { Feedback, Loading, PageTitle, useAction, useLoad } from './common.jsx';
@@ -17,6 +18,13 @@ export default function AdminSettings() {
     <>
       <PageTitle title="Réglages" />
       <Feedback state={action} onClose={clear} />
+      <Card className="mb-6 flex flex-wrap items-center justify-between gap-3 p-4">
+        <div>
+          <div className="font-semibold">Règles de l’emploi du temps</div>
+          <div className="text-[13px] text-slate-500">Pause déjeuner minimale, heures de cours maximum par jour.</div>
+        </div>
+        <Link to="../calendrier#regles-edt" className="text-[14px] font-semibold text-blue-900 hover:underline">Régler →</Link>
+      </Card>
       {s.desktop && <NetworkSection run={run} />}
       {s.desktop && <HandoffSection run={run} />}
       {(s.desktop || !s.localOnly) && <AccountsSection s={s} run={run} />}

@@ -311,6 +311,18 @@ function CourseDetail({ course, data, run, onCourse, onCourses, onDeleted }) {
                     onPendingRemove={type === 'CM' && pendingCm.includes(g) ? () => setPendingCm((p) => p.filter((x) => x !== g)) : undefined} />
                 ))}
               </div>
+              {type === 'CM' && (
+                <button type="button" className="mr-4 text-xs font-semibold text-blue-800 hover:underline"
+                  title="Un même CM assuré par deux enseignants : chacun ses heures, même public (les séances ne se chevauchent pas)"
+                  onClick={() => {
+                    const base = (cmSections[0] || '').replace(/#\d+$/, '');
+                    const used = cmSections.filter((x) => x.replace(/#\d+$/, '') === base).map((x) => Number(x.match(/#(\d+)$/)?.[1] || 1));
+                    const next = Math.max(...used, 1) + 1;
+                    setPendingCm((p) => [...p, `${base}#${next}`]);
+                  }}>
+                  + Un 2e enseignant pour ce CM
+                </button>
+              )}
               {type === 'CM' && course.groupsTD.length > 1 && (
                 <button type="button" className="text-xs font-semibold text-blue-800 hover:underline"
                   title="Quand un CM ne réunit que quelques groupes (ex. TD1 à TD3), et un autre CM les groupes restants"
@@ -334,10 +346,17 @@ function CourseDetail({ course, data, run, onCourse, onCourses, onDeleted }) {
 function AssignmentCell({ course, type, group, pn, data, candidates, run, onCourse, onPendingChange, onPendingRemove }) {
   const current = course.assignments.find((a) => a.type === type && a.groupName === group);
   const [editGroups, setEditGroups] = useState(false);
-  const cmLabel = (g) => (g ? g.split(',').join('+') : course.parcours ? `Parcours ${course.parcours}` : 'Promotion');
+  // « TD1,TD2#2 » : public TD1+TD2, 2e enseignant de ce CM
+  const cmAud = (g) => String(g || '').replace(/#\d+$/, '');
+  const cmNth = (g) => Number(String(g || '').match(/#(\d+)$/)?.[1] || 1);
+  const cmLabel = (g) => `${cmAud(g) ? cmAud(g).split(',').join('+') : course.parcours ? `Parcours ${course.parcours}` : 'Promotion'}${cmNth(g) > 1 ? ` · ${cmNth(g)}e ens.` : ''}`;
+  // Heures du CM déjà prises par les autres enseignants du même public (pour proposer le reste)
+  const otherParts = type === 'CM' ? course.assignments.filter((a) => a.type === 'CM' && a.groupName !== group && cmAud(a.groupName) === cmAud(group)) : [];
+  const rest = pn != null ? Math.max(0, pn - otherParts.reduce((n, a) => n + (a.hours || 0), 0)) : null;
   // Groupes d'un CM : enregistrés si le CM est affecté, sinon gardés à l'écran en attendant l'enseignant
   const setCmGroups = (list) => {
-    const to = list.length === course.groupsTD.length ? '' : list.join(',');
+    const aud = list.length === course.groupsTD.length ? '' : list.join(',');
+    const to = cmNth(group) > 1 ? `${aud}#${cmNth(group)}` : aud;
     onPendingChange?.(group, to);
     if (current) run(() => api('PUT', '/api/admin/assignments/cm-groups', { courseId: course.id, from: group, to }), 'Groupes du CM enregistrés.').then((r) => r && onCourse(r.course));
   };
@@ -347,7 +366,7 @@ function AssignmentCell({ course, type, group, pn, data, candidates, run, onCour
   const others = data.teachers.filter((t) => !wantedBy(t.id));
   const assign = (teacherId, hours, perWeek) =>
     run(() => api('PUT', '/api/admin/assignments', {
-      courseId: course.id, type, groupName: group, teacherId, hours: hours ?? current?.hours ?? pn ?? 0,
+      courseId: course.id, type, groupName: group, teacherId, hours: hours ?? current?.hours ?? (otherParts.length ? rest : pn) ?? 0,
       ...(perWeek !== undefined ? { perWeek } : {}),
       baseUpdatedAt: current?.updatedAt ?? null,
     }).catch((e) => {
@@ -370,7 +389,7 @@ function AssignmentCell({ course, type, group, pn, data, candidates, run, onCour
               <p className="text-xs font-semibold text-slate-600">Groupes réunis dans ce CM</p>
               <div className="flex flex-wrap gap-1">
                 {course.groupsTD.map((n) => {
-                  const list = group ? group.split(',') : course.groupsTD;
+                  const list = cmAud(group) ? cmAud(group).split(',') : course.groupsTD;
                   const on = list.includes(n);
                   return (
                     <Chip key={n} active={on}

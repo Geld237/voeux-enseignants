@@ -68,7 +68,7 @@ export function timetableData(campaignId, { level = null, group = null, teacherI
   const weeks = cfg.weeks.filter((w) => inRange(w) || placements.some((p) => p.week === w.week)).map((w) => {
     const days = cfg.days.map((d) => {
       const date = P.dateOf(w.monday, dayIdx.get(d.key));
-      const off = (cfg.publicHolidays || []).find((h) => h.date === date
+      const off = (cfg.publicHolidays || []).find((h) => date >= h.date && date <= (h.to || h.date)
         && (!h.levels?.length || levelsShown.length > 1 || h.levels.includes(levelsShown[0]?.level)));
       const sessions = placements.filter((p) => p.week === w.week && p.day === d.key).map((p) => {
         const info = P.describe(ctx, byId.get(p.assignment_id));

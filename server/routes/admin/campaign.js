@@ -37,7 +37,8 @@ const campaignSchema = z.object({
   opensAt: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Date d\u2019ouverture invalide'),
   closesAt: z.string().refine((v) => !Number.isNaN(Date.parse(v)), 'Date de clôture invalide'),
   weeks: z.array(weekSchema).min(1, 'Déclarez au moins une semaine').max(53, 'Le calendrier ne peut pas dépasser 53 semaines'),
-  publicHolidays: z.array(z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), label: str(80).default(''), levels: z.array(z.string().max(12)).max(6).optional() })).max(40),
+  // un jour (date) ou une période (date → to, incluse) sans cours
+  publicHolidays: z.array(z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().or(z.literal('').transform(() => undefined)), label: str(80).default(''), levels: z.array(z.string().max(12)).max(6).optional() })).max(60),
   slots: z
     .array(z.string().regex(/^\d{2}:\d{2}-\d{2}:\d{2}$/, 'Créneau incomplet : indiquez l’heure de début et de fin'))
     .min(1, 'Au moins un créneau horaire')
@@ -46,6 +47,12 @@ const campaignSchema = z.object({
     .refine((xs) => new Set(xs).size === xs.length, 'Deux créneaux sont identiques')
     .refine((xs) => [...xs].sort().every((x, i, a) => i === 0 || a[i - 1].slice(6) <= x.slice(0, 5)), 'Deux créneaux se chevauchent'),
   saeFromWeek: z.number().int().min(1).max(53).nullable(),
+  // Règles de l'emploi du temps (pause déjeuner minimale, heures de cours max par jour) — voir TIMETABLE_DEFAULTS
+  timetable: z.object({
+    lunchMin: z.number().int().min(0).max(150),
+    maxDailyHours: z.number().min(0).max(12),
+    teacherLunch: z.boolean().default(true),
+  }).optional(),
   parity: z.enum(['odd', 'even']).optional(),
   levels: z.array(z.object({
     key: str(20).min(1), label: str(40).min(1), odd: str(10).min(1), even: str(10).min(1),
@@ -61,7 +68,9 @@ router.put('/campaign', (req, res) => {
   const nums = data.weeks.map((w) => w.week);
   if (new Set(nums).size !== nums.length) return conflict(res, 'Une même semaine apparaît deux fois : le calendrier doit couvrir moins d’un an.');
   if (data.closesAt <= data.opensAt) return conflict(res, 'La date de clôture doit être après la date d’ouverture.');
-  if (new Set(data.publicHolidays.map((h) => h.date)).size !== data.publicHolidays.length) return conflict(res, 'Un même jour férié est déclaré deux fois.');
+  if (data.publicHolidays.some((h) => h.to && h.to < h.date)) return conflict(res, 'Période sans cours : la date de fin est avant la date de début.');
+  data.publicHolidays = data.publicHolidays.map(({ to, ...h }) => (to && to > h.date ? { ...h, to } : h)); // « au » = « du » : un seul jour
+  if (new Set(data.publicHolidays.map((h) => `${h.date}|${(h.levels || []).join(',')}`)).size !== data.publicHolidays.length) return conflict(res, 'Un même jour (ou début de période) est déclaré deux fois pour les mêmes niveaux.');
   for (const l of data.levels || []) {
     for (const p of ['Odd', 'Even']) {
       const [st, en, ev, ss, se] = ['start', 'end', 'evalEnd', 'stageStart', 'stageEnd'].map((f) => l[`${f}${p}`]);
@@ -78,7 +87,7 @@ router.put('/campaign', (req, res) => {
   if (oldSlots.join() !== data.slots.join()) remapResponsesTo(c.id, data.slots);
   const config = {
     ...safeJson(row.config, {}, 'réglages de la campagne'), weeks: data.weeks, publicHolidays: data.publicHolidays, slots: data.slots, saeFromWeek: data.saeFromWeek,
-    ...(data.parity ? { parity: data.parity } : {}), ...(data.levels ? { levels: data.levels } : {}),
+    ...(data.parity ? { parity: data.parity } : {}), ...(data.timetable ? { timetable: data.timetable } : {}), ...(data.levels ? { levels: data.levels } : {}),
   };
   delete config.semesters; // déduits des niveaux et de la parité
   db.prepare('UPDATE campaigns SET label = ?, opens_at = ?, closes_at = ?, config = ? WHERE id = ?').run(

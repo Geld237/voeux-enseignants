@@ -3,7 +3,6 @@ import { Card, Field, inputClass } from '../ui.jsx';
 
 export default function StepStatus({ draft, update, config, readOnly, showErrors }) {
   const selected = config.statuses.find((s) => s.value === draft.teacherStatus);
-  const employerMissing = showErrors && selected?.requiresEmployer && !draft.mainEmployer?.trim();
 
   return (
     <div className="space-y-4">
@@ -40,9 +39,8 @@ export default function StepStatus({ draft, update, config, readOnly, showErrors
 
       {selected?.requiresEmployer && (
         <Card className="p-5">
-          <Field label="Employeur ou activité principale" required htmlFor="mainEmployer"
-            hint={selected.employerHelp} error={employerMissing ? 'Champ obligatoire pour ce statut.' : null}>
-            <input id="mainEmployer" className={inputClass(employerMissing)} value={draft.mainEmployer || ''}
+          <Field label="Employeur ou activité principale (facultatif)" htmlFor="mainEmployer" hint={selected.employerHelp}>
+            <input id="mainEmployer" className={inputClass(false)} value={draft.mainEmployer || ''}
               onChange={(e) => update({ mainEmployer: e.target.value })} disabled={readOnly}
               placeholder="Ex. ingénieur chez …, avocat, enseignant au lycée …" />
           </Field>

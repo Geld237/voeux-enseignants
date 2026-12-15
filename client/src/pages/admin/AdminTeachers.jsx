@@ -157,7 +157,7 @@ export default function AdminTeachers() {
               <label className="flex items-center gap-2 text-[13px] text-slate-600">Priorité (équipe) {prioritySelect(t)}</label>
               <div className="flex flex-wrap gap-2">
                 <Link to={`/admin/fiche/${t.id}`} className="inline-flex h-10 items-center rounded-full bg-blue-900/10 px-3.5 text-[14px] font-semibold text-blue-900">
-                  {t.state === 'not_started' ? 'Saisir la fiche' : 'Voir la fiche'}
+                  {t.state === 'not_started' ? 'Saisir la fiche' : 'Modifier la fiche'}
                 </Link>
                 {!localOnly && <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => copyLink(t)}>Copier le lien</Button>}
                 <a href={`/api/admin/excel/fiche.xlsx?teacherId=${t.id}`} className="inline-flex h-10 items-center rounded-full bg-blue-900/10 px-3.5 text-[14px] font-semibold text-blue-900">Excel</a>
@@ -208,7 +208,7 @@ export default function AdminTeachers() {
                   <td className="px-3 py-2.5 text-xs text-slate-600">{t.invitedAt ? formatDate(t.invitedAt) : <span className="text-red-700">jamais</span>}</td>
                   <td className="px-3 py-2.5 text-right whitespace-nowrap">
                     <Link to={`/admin/fiche/${t.id}`} className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8">
-                      {t.state === 'not_started' ? 'Saisir la fiche' : 'Voir la fiche'}
+                      {t.state === 'not_started' ? 'Saisir la fiche' : 'Modifier la fiche'}
                     </Link>
                     <a href={`/api/admin/excel/fiche.xlsx?teacherId=${t.id}`} className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8" title="Fiche Excel pré-remplie">Excel</a>
                     {!localOnly && <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => copyLink(t)}>Copier le lien</Button>}

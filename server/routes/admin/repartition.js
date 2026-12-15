@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { db, nowIso } from '../../db/connection.js';
 import * as R from '../../lib/responses.js';
 import { campaignOf, conflict, isUnique, num, optNum, parse, splitRows, str } from './common.js';
-import { courseGroups } from '../../../shared/schemas.js';
+import { courseGroups, cmAudience, cmPart, withCmPart } from '../../../shared/schemas.js';
 
 const router = Router();
 
@@ -28,7 +28,8 @@ export function repartition(c) {
     const tp = courseGroups(groups, course, 'TP');
     const scope = [...td, ...tp];
     // CM partagé en plusieurs publics (TD1-TD3 / TD4-TD5) : le volume CM est dû pour chacun
-    const cmSections = new Set(assignRows.filter((a) => a.course_id === course.id && a.type === 'CM').map((a) => a.group_name || '')).size;
+    // (un CM assuré à deux enseignants, « #2 », reste un seul public)
+    const cmSections = new Set(assignRows.filter((a) => a.course_id === course.id && a.type === 'CM').map((a) => cmAudience(a.group_name))).size;
     const need = {
       CM: course.pnCm != null ? course.pnCm * Math.max(1, cmSections) : null,
       TD: course.pnTd != null ? course.pnTd * td.length : null,
@@ -212,12 +213,15 @@ router.put('/assignments/parallel', (req, res) => {
  * (dans l'ordre des groupes). Tous les TD cochés = toute la promotion.
  */
 function cmGroupName(campaignId, courseId, raw) {
+  const part = cmPart(raw); // 2e enseignant du même CM : « #2 » gardé
   const course = R.getCourses(campaignId).find((x) => x.id === courseId);
-  if (!course || !raw) return '';
+  if (!course) return '';
+  const aud = cmAudience(raw);
+  if (!aud) return withCmPart('', part);
   const tds = courseGroups(R.getGroups(campaignId), course, 'TD').map((g) => g.name);
-  const wanted = new Set(String(raw).split(',').map((x) => x.trim()).filter(Boolean));
+  const wanted = new Set(aud.split(',').map((x) => x.trim()).filter(Boolean));
   const list = tds.filter((n) => wanted.has(n));
-  return !list.length || list.length === tds.length ? '' : list.join(',');
+  return withCmPart(!list.length || list.length === tds.length ? '' : list.join(','), part);
 }
 
 /** Change les groupes d'un CM déjà affecté (séances gardées). */

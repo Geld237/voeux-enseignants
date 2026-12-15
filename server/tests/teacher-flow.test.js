@@ -107,7 +107,7 @@ test('parcours complet enseignant', async () => {
   const bad = await api('POST', '/api/teacher/submit', null, c);
   assert.equal(bad.status, 422);
   const steps = bad.body.errors.map((e) => e.step);
-  assert.ok(steps.includes('status')); // employeur principal manquant pour un vacataire
+  assert.ok(!steps.includes('status')); // employeur principal facultatif (v2.6)
   assert.ok(steps.includes('wishes'));
   assert.ok(steps.includes('availability')); // grille non renseignée
 

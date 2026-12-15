@@ -16,7 +16,7 @@
  */
 import { db } from '../db/connection.js';
 import * as R from './responses.js';
-import { normalizeDraft, slotKey } from '../../shared/schemas.js';
+import { normalizeDraft, slotKey, cmAudience, cmPart, timetableRules } from '../../shared/schemas.js';
 import { safeJson } from './safe.js';
 import { hpResolver } from './hpMap.js';
 import { activeSemesters, weekOutside } from '../../shared/levels.js';
@@ -42,7 +42,9 @@ export function loadContext(campaignId) {
   const cfg = campaign.config;
   const courses = new Map(R.getCourses(campaignId).map((c) => [c.id, c]));
   const teachers = new Map(db.prepare('SELECT id, last_name, first_name, email, status FROM teachers').all().map((t) => [t.id, t]));
-  const assignments = db.prepare('SELECT id, course_id AS courseId, type, group_name AS groupName, teacher_id AS teacherId, hours, per_week AS perWeek, sync_group AS syncGroup FROM assignments WHERE campaign_id = ?').all(campaignId);
+  // CM assuré à plusieurs (« TD1,TD2#2 ») : même public, un enseignant par affectation → public sans le « #n ».
+  const assignments = db.prepare('SELECT id, course_id AS courseId, type, group_name AS groupName, teacher_id AS teacherId, hours, per_week AS perWeek, sync_group AS syncGroup FROM assignments WHERE campaign_id = ?').all(campaignId)
+    .map((a) => (a.type === 'CM' ? { ...a, part: cmPart(a.groupName), groupName: cmAudience(a.groupName) } : a));
   const drafts = new Map();
   for (const r of db.prepare('SELECT teacher_id, data FROM responses WHERE campaign_id = ?').all(campaignId)) {
     try {
@@ -268,7 +270,7 @@ function buildState(ctx, placements) {
     const start = toMin(slotStart(slot));
     const end = toMin(slotEnd(slot));
     for (const k of keys(a, room)) for (const m of units(start, end)) busy.set(`${k}|${w}|${d}|${m}`, pid);
-    const item = { start, end, aid: a.id, atoms: new Set(atomsOf(a)), pid };
+    const item = { start, end, aid: a.id, atoms: new Set(atomsOf(a)), pid, eval: kind === 'eval' };
     pushPlan(`T${a.teacherId}|${w}|${d}`, item);
     for (const x of atomsOf(a)) pushPlan(`G${x}|${w}|${d}`, item);
     if (!days.has(`${a.teacherId}|${w}`)) days.set(`${a.teacherId}|${w}`, new Set());
@@ -302,15 +304,14 @@ function lunchGap(intervals) {
   }
   return Math.max(best, W1 - cursor);
 }
-/** Pause déjeuner minimale : 45 min. */
-export const LUNCH_MIN = 45;
-/** Pause des étudiants : 45 min si la journée chevauche midi, 1 h à partir de 6 h de cours dans la journée. */
-export function studentLunchNeeded(intervals) {
+/** Pause déjeuner minimale par défaut (réglable : Calendrier → Règles de l'emploi du temps). */
+export const LUNCH_MIN = 60;
+/** Pause des étudiants : dès que la journée touche la plage 11h30-14h, au moins `lunchMin` minutes libres (réglage, 1 h par défaut). */
+export function studentLunchNeeded(intervals, lunchMin = LUNCH_MIN) {
   const touches = intervals.some((x) => x.start < 14 * 60 && x.end > 11 * 60 + 30);
-  if (!touches) return 0;
-  const total = intervals.reduce((s, x) => s + (x.end - x.start), 0);
-  return total >= 6 * 60 ? 60 : LUNCH_MIN;
+  return touches ? lunchMin : 0;
 }
+const dayMinutes = (intervals) => intervals.reduce((s, x) => s + (x.end - x.start), 0);
 
 /**
  * Vérifie une séance (start, end) pour une affectation un jour donné. Renvoie la liste des règles enfreintes
@@ -320,6 +321,10 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {})
   // kind absent : celui de la séance existante (ignorePid) ; null : un cours ; 'eval' : une évaluation
   const isEval = (kind === undefined ? st.kinds?.get(ignorePid) : kind) === 'eval';
   const out = [];
+  // Scénarios : règles assouplies (ctx.relax) — la séance est acceptée, l'entorse est notée dans ctx.lastRelaxed.
+  const relaxed = [];
+  const add = (code, msg) => { if (ctx.relax?.has(code)) relaxed.push({ code, msg }); else out.push(msg); };
+  ctx.lastRelaxed = relaxed;
   const { cfg } = ctx;
   const course = ctx.courses.get(a.courseId);
   const draft = ctx.drafts.get(a.teacherId) || {};
@@ -333,7 +338,7 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {})
     for (const m of units(start, end)) {
       const pid = st.busy.get(`${key}|${w}|${d}|${m}`);
       if (pid !== undefined && pid !== ignorePid) {
-        out.push(`${label}${desc(pid)}.`);
+        add('busy', `${label}${desc(pid)}.`);
         return;
       }
     }
@@ -343,33 +348,40 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {})
   if (room) {
     clash(`R${room}`, `La salle ${room} est prise`);
     const r = ctx.rooms.find((x) => x.name === room);
-    if (r && cfg.slots.some((s) => r.busy?.[slotKey(d, s)] && toMin(slotStart(s)) < end && toMin(slotEnd(s)) > start)) out.push(`La salle ${room} est occupée sur ce créneau (planning des salles).`);
+    if (r && cfg.slots.some((s) => r.busy?.[slotKey(d, s)] && toMin(slotStart(s)) < end && toMin(slotEnd(s)) > start)) add('roomPlanning', `La salle ${room} est occupée sur ce créneau (planning des salles).`);
     if (r && course) {
       const size = audienceSizeOf(a, course, ctx.groups);
-      if (size && r.capacity && r.capacity < size) out.push(`La salle ${room} (${r.capacity} places) est trop petite pour ${size} étudiants.`);
+      if (size && r.capacity && r.capacity < size) add('roomSize', `La salle ${room} (${r.capacity} places) est trop petite pour ${size} étudiants.`);
     }
   }
   // Créneaux bloqués (réunion, sport, journée banalisée…)
-  for (const b of blockHits(ctx, st, a, w, d, start, end, room)) out.push(`Créneau bloqué${b.label ? ` « ${b.label} »` : ''} pour ${blockScopeLabel(ctx, b)}.`);
+  for (const b of blockHits(ctx, st, a, w, d, start, end, room)) add('block', `Créneau bloqué${b.label ? ` « ${b.label} »` : ''} pour ${blockScopeLabel(ctx, b)}.`);
   // Fiche de l'enseignant
   const lvl = availability(cfg, draft, d, start, end);
-  if (lvl === 'unavailable') out.push('L’enseignant a indiqué ce créneau comme impossible.');
+  if (lvl === 'unavailable') add('unavailable', 'L’enseignant a indiqué ce créneau comme impossible.');
   const { first, last } = dayWindow(cfg);
-  if (start < (draft.early8h ? 8 * 60 : first)) out.push(draft.early8h ? 'Avant 8h00.' : `Avant ${fmt(first).replace(':', 'h')} (l’enseignant n’a pas accepté 8h00).`);
-  if (end > last) out.push(`Après ${fmt(last).replace(':', 'h')}.`);
-  if (org.earliestStart && start < toMin(org.earliestStart)) out.push(`L’enseignant ne peut pas commencer avant ${org.earliestStart.replace(':', 'h')}.`);
-  if (org.latestEnd && end > toMin(org.latestEnd)) out.push(`L’enseignant doit finir avant ${org.latestEnd.replace(':', 'h')}.`);
+  if (start < (draft.early8h ? 8 * 60 : first)) add('early', draft.early8h ? 'Avant 8h00.' : `Avant ${fmt(first).replace(':', 'h')} (l’enseignant n’a pas accepté 8h00).`);
+  if (end > last) add('late', `Après ${fmt(last).replace(':', 'h')}.`);
+  if (org.earliestStart && start < toMin(org.earliestStart)) add('earliest', `L’enseignant ne peut pas commencer avant ${org.earliestStart.replace(':', 'h')}.`);
+  if (org.latestEnd && end > toMin(org.latestEnd)) add('latest', `L’enseignant doit finir avant ${org.latestEnd.replace(':', 'h')}.`);
   const daysSet = st.days.get(`${a.teacherId}|${w}`) || new Set();
-  if (org.maxDays && !daysSet.has(d) && daysSet.size >= org.maxDays) out.push(`L’enseignant a demandé ${org.maxDays} jour(s) de présence au maximum.`);
+  if (org.maxDays && !daysSet.has(d) && daysSet.size >= org.maxDays) add('maxDays', `L’enseignant a demandé ${org.maxDays} jour(s) de présence au maximum.`);
   // Journée de l'enseignant : pauses, durée d'affilée avec un groupe
   const others = (k) => (st.plans.get(k) || []).filter((x) => x.pid !== ignorePid || !ignorePid);
   const today = others(`T${a.teacherId}|${w}|${d}`);
   const cand = { start, end, aid: a.id, atoms: new Set(st.atomsOf(a)) };
   if (org.quarterBreak === 'yes' && today.some((x) => (x.start === end || x.end === start))) {
-    out.push('L’enseignant a demandé une pause entre deux cours.');
+    add('quarterBreak', 'L’enseignant a demandé une pause entre deux cours.');
   }
-  const lunch = org.lunch && org.lunch !== 'none' ? Math.max(LUNCH_MIN, Number(org.lunch)) : 0;
-  if (lunch && lunchGap([...today, cand]) < lunch) out.push(`L’enseignant a demandé ${lunch} min de pause déjeuner (entre 11h30 et 14h).`);
+  const rules = timetableRules(cfg);
+  const asked = org.lunch && org.lunch !== 'none' ? Number(org.lunch) : 0;
+  // pause déjeuner de l'enseignant : celle du réglage (pour tous), ou plus si sa fiche le demande
+  const ruleLunch = rules.teacherLunch && rules.lunchMin && [...today, cand].some((x) => x.start < 14 * 60 && x.end > 11 * 60 + 30) ? rules.lunchMin : 0;
+  if (ruleLunch && lunchGap([...today, cand]) < ruleLunch) add('lunchRule', `L’enseignant n’aurait pas ${ruleLunch} min de pause déjeuner (entre 11h30 et 14h).`);
+  else if (asked > ruleLunch && lunchGap([...today, cand]) < asked) add('teacherLunch', `L’enseignant a demandé ${asked} min de pause déjeuner (entre 11h30 et 14h).`);
+  // heures de cours maximum par jour (réglage) : enseignant
+  const maxDay = rules.maxDailyHours ? rules.maxDailyHours * 60 : 0;
+  if (maxDay && !isEval && dayMinutes([...today.filter((x) => !x.eval), cand]) > maxDay) add('maxDaily', `Plus de ${rules.maxDailyHours} h de cours dans la journée pour l’enseignant.`);
   if (org.maxSameGroup) {
     const same = [...today, cand].filter((x) => [...x.atoms].some((t) => cand.atoms.has(t))).sort((p, q) => p.start - q.start);
     let chainStart = start;
@@ -381,36 +393,44 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {})
         if (x.start >= chainEnd && x.start - chainEnd <= 15 && x.end > chainEnd) { chainEnd = x.end; grown = true; }
       }
     }
-    if (chainEnd - chainStart > org.maxSameGroup * 60 + 15) out.push(`Plus de ${org.maxSameGroup} h d’affilée avec le même groupe.`);
+    if (chainEnd - chainStart > org.maxSameGroup * 60 + 15) add('maxSameGroup', `Plus de ${org.maxSameGroup} h d’affilée avec le même groupe.`);
   }
   // Journée des étudiants : pause déjeuner
   for (const x of st.atomsOf(a)) {
     const iv = [...others(`G${x}|${w}|${d}`), cand];
-    const need = studentLunchNeeded(iv);
+    const need = studentLunchNeeded(iv, rules.lunchMin);
+    const who = x.split(':')[1] === '*' ? 'promotion' : x.split(':')[1];
     if (need && lunchGap(iv) < need) {
-      out.push(`Les étudiants (${x.split(':')[1] === '*' ? 'promotion' : x.split(':')[1]}) n’auraient pas ${need} min de pause déjeuner.`);
+      add('studentLunch', `Les étudiants (${who}) n’auraient pas ${need} min de pause déjeuner.`);
+      break;
+    }
+    if (maxDay && !isEval && dayMinutes(iv.filter((y) => !y.eval)) > maxDay) {
+      add('maxDaily', `Plus de ${rules.maxDailyHours} h de cours dans la journée pour les étudiants (${who}).`);
       break;
     }
   }
   // Norme : séances par semaine (les évaluations n'en font pas partie)
   const plan = sessionPlan(ctx, a);
   const already = (st.perWeek.get(`${a.id}|${w}`) || 0) - (ignorePid && st.pidWeek?.get(ignorePid) === w ? 1 : 0);
-  if (!isEval && already >= plan.perWeek) out.push(plan.perWeek === 1 ? 'Déjà une séance de cet enseignement cette semaine (norme : une par semaine).' : `Déjà ${already} séances de cet enseignement cette semaine (maximum ${plan.perWeek}).`);
+  const maxPW = plan.perWeek + (ctx.extraPerWeek || 0); // scénarios : séances supplémentaires tolérées
+  if (!isEval && already >= maxPW) out.push(`Déjà ${already} séance(s) de cet enseignement cette semaine (maximum ${maxPW}).`);
+  else if (!isEval && already >= plan.perWeek) add('perWeek', plan.perWeek === 1 ? 'Déjà une séance de cet enseignement cette semaine (norme : une par semaine).' : `Déjà ${already} séances de cet enseignement cette semaine (maximum ${plan.perWeek}).`);
   // Dates
   const wk = cfg.weeks.find((x) => x.week === w);
   const di = cfg.days.findIndex((x) => x.key === d);
   if (wk && di >= 0) {
     const date = dateOf(wk.monday, di);
     const level = ctx.levels.find((l) => l.key === course?.semester);
-    const off = (cfg.publicHolidays || []).find((h) => h.date === date && (!h.levels?.length || h.levels.includes(level?.level)));
-    if (off) out.push(off.levels?.length ? `Journée sans cours${off.label ? ` (${off.label})` : ''}.` : 'Jour férié.');
-    if (level?.start && date < level.start) out.push(`Avant le début du semestre ${level.key}.`);
+    // jour férié, ou période sans cours « du … au … » (h.to)
+    const off = (cfg.publicHolidays || []).find((h) => date >= h.date && date <= (h.to || h.date) && (!h.levels?.length || h.levels.includes(level?.level)));
+    if (off) add('holiday', off.levels?.length ? `Journée sans cours${off.label ? ` (${off.label})` : ''}.` : 'Jour férié.');
+    if (level?.start && date < level.start) add('calendar', `Avant le début du semestre ${level.key}.`);
     else {
       const why = weekOutside(wk.monday, level, { forEval: isEval });
-      if (why) out.push(`${why[0].toUpperCase()}${why.slice(1)}.`);
+      if (why) add('calendar', `${why[0].toUpperCase()}${why.slice(1)}.`);
     }
-    if (wk.kind !== 'teaching' && !(isEval && wk.kind === 'exam')) out.push(isEval ? 'Ni une semaine de cours ni une semaine d’évaluations.' : 'Ce n’est pas une semaine de cours.');
-    if ((draft.exceptions || []).some((e) => e.from && date >= e.from && date <= (e.to || e.from))) out.push('L’enseignant est absent ce jour-là.');
+    if (wk.kind !== 'teaching' && !(isEval && wk.kind === 'exam')) add('calendar', isEval ? 'Ni une semaine de cours ni une semaine d’évaluations.' : 'Ce n’est pas une semaine de cours.');
+    if ((draft.exceptions || []).some((e) => e.from && date >= e.from && date <= (e.to || e.from))) add('absent', 'L’enseignant est absent ce jour-là.');
   }
   return [...new Set(out)];
 }
@@ -452,11 +472,12 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
   for (const dd of cfg.days) {
     const d = dd.key;
     const daysSet = st.days.get(`${a.teacherId}|${w}`) || new Set();
-    for (let start = draft.early8h ? 8 * 60 : Math.ceil(first / STEP) * STEP; start + minutes <= last; start += STEP) {
+    const from = draft.early8h || ctx.relax?.has('early') ? Math.min(8 * 60, first) : first;
+    for (let start = Math.ceil(from / STEP) * STEP; start + minutes <= last; start += STEP) {
       const end = start + minutes;
       if (check(ctx, st, a, w, d, start, end, null, { kind }).length) continue;
       const room = freeRoom(ctx, st, rooms.list, w, d, start, end);
-      if (rooms.list.length && !room) continue;
+      if (rooms.list.length && !room && !ctx.relax?.has('noRoom')) continue;
       const lvl = availability(cfg, draft, d, start, end);
       let score = lvl === 'preferred' ? 3 : lvl === 'avoid' ? -4 : 0;
       score += 5 * (usual.get(`${d}|${start}`) || 0); // même créneau d'une semaine à l'autre
@@ -481,8 +502,11 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
  * Génère la proposition pour un niveau.
  * @returns {{ placed, placedHours, unplaced: [{...describe, missingHours, reason}], warnings: string[] }}
  */
-export function generate(campaignId, levelKey) {
+export function generate(campaignId, levelKey, scenario = null) {
   const ctx = loadContext(campaignId);
+  const sc = SCENARIOS.find((x) => x.id === scenario) || null;
+  if (sc) { ctx.relax = new Set(sc.relax); ctx.extraPerWeek = sc.extraPerWeek; }
+  const broken = new Map(); // code → { count, items:Set }
   const { cfg, courses, rooms } = ctx;
   const level = ctx.levels.find((l) => l.level === levelKey);
   if (!level) throw new Error('Niveau inconnu.');
@@ -517,7 +541,9 @@ export function generate(campaignId, levelKey) {
     let wk = weeks.map((w) => w.week);
     if (iv && !iv.anyWeeks && iv.weeks?.length) {
       const chosen = wk.filter((w) => iv.weeks.includes(w));
-      if (chosen.length) wk = chosen;
+      // Scénario : semaines choisies d'abord, puis les autres si elles ne suffisent pas
+      if (chosen.length && sc?.freeWeeks) wk = [...chosen, ...wk.filter((w) => !chosen.includes(w))];
+      else if (chosen.length) wk = chosen;
       else warnings.push(`${course.code} ${a.type} ${describe(ctx, a).group} : aucune des semaines choisies n’est une semaine de cours du niveau, toutes les semaines ont été utilisées.`);
     }
     if (draft.availableFromWeek && calIdx.has(draft.availableFromWeek)) wk = wk.filter((w) => calIdx.get(w) >= calIdx.get(draft.availableFromWeek));
@@ -525,7 +551,8 @@ export function generate(campaignId, levelKey) {
     // Une semaine sur deux : semaines paires d'abord ; sinon toutes, dans l'ordre.
     const order = plan.rhythm === 'biweekly' ? [...wk.filter((_, i) => i % 2 === 0), ...wk.filter((_, i) => i % 2 === 1)] : wk;
     const { list, size } = roomCandidates(ctx, a);
-    return { a, course, plan, wk, order, remaining, roomsOk: list.length > 0, size, slots: 0 };
+    const chosenWeeks = sc?.freeWeeks && iv && !iv.anyWeeks && iv.weeks?.length ? iv.weeks : null;
+    return { a, course, plan, wk, order, remaining, roomsOk: list.length > 0, size, slots: 0, chosenWeeks };
   });
   // Groupes en parallèle (Répartition) : le « meneur » (le plus gros volume) place ses séances, ses partenaires
   // sont placés au même moment, chacun dans sa salle. Impossible si deux d'entre eux partagent un enseignant ou un groupe.
@@ -591,6 +618,20 @@ export function generate(campaignId, levelKey) {
         }
         if (!best) return false;
         const slot = spanOf(best.start, minutes);
+        if (sc) {
+          // entorses de ce placement (règles assouplies par le scénario)
+          const label = `${job.course.code} ${a.type} ${describe(ctx, a).group}`;
+          check(ctx, st, a, w, best.day, best.start, best.end, null);
+          const codes = new Set(ctx.lastRelaxed.map((x) => x.code));
+          if (job.chosenWeeks && !job.chosenWeeks.includes(w)) codes.add('weeks');
+          if (plan.rhythm === 'biweekly' && [...used].some((u) => Math.abs(idx.get(u) - idx.get(w)) === 1)) codes.add('rhythm');
+          if (!best.room && roomCandidates(ctx, a).list.length) codes.add('noRoom');
+          for (const code of codes) {
+            if (!broken.has(code)) broken.set(code, { count: 0, items: new Set() });
+            broken.get(code).count += 1;
+            broken.get(code).items.add(label);
+          }
+        }
         const r = ins.run(campaignId, a.id, w, best.day, slot, best.room, null);
         st.add(a, w, best.day, slot, best.room, Number(r.lastInsertRowid));
         active.forEach((p, i) => {
@@ -606,7 +647,7 @@ export function generate(campaignId, levelKey) {
         placed += 1;
         return true;
       };
-      const nextToUsed = (w) => plan.rhythm === 'biweekly' && [...used].some((u) => Math.abs(idx.get(u) - idx.get(w)) === 1);
+      const nextToUsed = (w) => !sc?.freeRhythm && plan.rhythm === 'biweekly' && [...used].some((u) => Math.abs(idx.get(u) - idx.get(w)) === 1);
       // 1er passage : une séance par semaine (ou plus si la norme le permet), dans l'ordre du rythme
       for (const w of job.order) {
         if (job.remaining - doneH <= TOL) break;
@@ -618,6 +659,15 @@ export function generate(campaignId, levelKey) {
         if (job.remaining - doneH <= TOL) break;
         if (used.has(w) || nextToUsed(w)) continue;
         place(w);
+      }
+      // Scénarios : séances supplémentaires dans des semaines déjà utilisées (norme « une par semaine » assouplie)
+      if (sc?.extraPerWeek) {
+        for (let round = 0; round < sc.extraPerWeek; round += 1) {
+          for (const w of job.wk) {
+            if (job.remaining - doneH <= TOL) break;
+            place(w);
+          }
+        }
       }
       placedH += doneH;
       const label = `${job.course.code} ${a.type} ${describe(ctx, a).group}`;
@@ -641,13 +691,104 @@ export function generate(campaignId, levelKey) {
         if (!job.wk.length) reason = 'Aucune semaine de cours disponible (calendrier, semaines choisies, date de début).';
         else if (rooms.length && !job.roomsOk) reason = `Aucune salle ne convient (effectif ${job.size}, équipements demandés).`;
         else if (job.wk.length * plan.perWeek * plan.minutes / 60 < job.remaining - TOL) reason = `Pas assez de semaines : ${job.wk.length} semaine(s) × ${plan.perWeek} séance(s) de ${plan.minutes / 60} h. Autorisez plus d’une séance par semaine (Répartition) ou allongez les séances.`;
-        unplaced.push({ ...describe(ctx, a), missingHours: missing, reason });
+        const empty = emptyWeeksWhy(ctx, st, a, weeks, plan.minutes, new Set(job.wk));
+        unplaced.push({ ...describe(ctx, a), missingHours: missing, reason: empty ? `${reason} ${empty}` : reason });
       }
     }
     // Séances d'évaluation, une fois les cours placés
     evals = placeEvaluations(ctx, st, level, ofLevel, (a, w, day, slot, room) => Number(ins.run(campaignId, a.id, w, day, slot, room, 'eval').lastInsertRowid), warnings);
   })();
-  return { placed, placedHours: Math.round(placedH * 100) / 100, unplaced, warnings: [...new Set(warnings)], evals };
+  const notRespected = [...broken].map(([code, v]) => ({ code, label: RULE_LABELS[code] || code, count: v.count, items: [...v.items].sort() }))
+    .sort((x, y) => y.count - x.count);
+  return { placed, placedHours: Math.round(placedH * 100) / 100, unplaced, warnings: [...new Set(warnings)], evals, notRespected };
+}
+
+/* ---------- scénarios ---------- */
+
+/** Règles que les scénarios peuvent assouplir (jamais : chevauchements, créneaux impossibles, blocages, fériés, absences, calendrier). */
+export const RULE_LABELS = {
+  perWeek: 'Plus d’une séance par semaine pour un même enseignement',
+  weeks: 'Séances hors des semaines choisies dans la fiche',
+  rhythm: 'Rythme « une semaine sur deux » non tenu (semaines consécutives)',
+  maxDays: 'Nombre maximum de jours de présence de l’enseignant dépassé',
+  quarterBreak: 'Pas de pause entre deux cours alors que l’enseignant en demandait une',
+  teacherLunch: 'Pause déjeuner de l’enseignant plus courte que demandée',
+  maxSameGroup: 'Trop d’heures d’affilée avec le même groupe',
+  earliest: 'Cours avant l’heure de début demandée par l’enseignant',
+  latest: 'Cours après l’heure de fin demandée par l’enseignant',
+  early: 'Cours à 8h00 sans accord de l’enseignant',
+  studentLunch: 'Pause déjeuner des étudiants raccourcie',
+  noRoom: 'Séances sans salle (toutes les salles adaptées sont prises)',
+};
+export const SCENARIOS = [
+  { id: 'fiches', title: 'Scénario 1 — Fiches respectées', text: 'Toutes les règles et tous les souhaits des fiches sont respectés ; ce qui ne rentre pas reste à placer.', relax: [], extraPerWeek: 0 },
+  { id: 'rythme', title: 'Scénario 2 — Rythme assoupli', text: 'Jusqu’à 2 séances par semaine pour un même enseignement, semaines choisies et « une semaine sur deux » assouplis si nécessaire. Les horaires et préférences des enseignants restent respectés.', relax: ['perWeek'], extraPerWeek: 1, freeWeeks: true, freeRhythm: true },
+  { id: 'maximum', title: 'Scénario 3 — Placement maximal', text: 'Jusqu’à 3 séances par semaine, et les préférences d’organisation des enseignants (jours de présence, pauses demandées en plus, horaires de début et de fin, 8h00) deviennent souples. La pause déjeuner minimale et le maximum d’heures par jour (règles de l’emploi du temps), les créneaux « impossible », les blocages, les jours fériés et les absences restent toujours respectés.', relax: ['perWeek', 'maxDays', 'quarterBreak', 'teacherLunch', 'maxSameGroup', 'earliest', 'latest', 'early', 'noRoom'], extraPerWeek: 2, freeWeeks: true, freeRhythm: true },
+];
+
+const WHY_LABELS = {
+  busy: 'l’enseignant ou le groupe a déjà cours', unavailable: 'créneaux indiqués « impossible » par l’enseignant',
+  block: 'créneaux bloqués', holiday: 'jours fériés / période sans cours', calendar: 'pas une semaine de cours du niveau (vacances, stage, évaluations)',
+  absent: 'enseignant absent (dates d’indisponibilité de la fiche)', weeks: 'hors des semaines choisies dans la fiche ou avant sa date de disponibilité', maxDays: 'nombre maximum de jours de présence atteint',
+  earliest: 'heure de début demandée', latest: 'heure de fin demandée', early: '8h00 non accepté', late: 'fin de journée',
+  quarterBreak: 'pause entre deux cours', teacherLunch: 'pause déjeuner de l’enseignant', maxSameGroup: 'heures d’affilée avec le même groupe',
+  studentLunch: 'pause déjeuner des étudiants', lunchRule: 'pause déjeuner de l’enseignant (réglage)', maxDaily: 'heures de cours maximum par jour (réglage)', perWeek: 'déjà une séance cette semaine', roomPlanning: 'salle occupée', roomSize: 'salle trop petite',
+};
+/**
+ * Explique pourquoi une affectation non placée n'a pas pu aller dans les semaines de cours où elle n'a aucune séance :
+ * pour chaque semaine, la règle qui bloque le plus de créneaux. « Semaines 12, 13 : créneaux indiqués impossible… »
+ */
+function emptyWeeksWhy(ctx, st, a, weeks, minutes, allowed) {
+  const saved = { relax: ctx.relax, extra: ctx.extraPerWeek };
+  ctx.relax = new Set(Object.keys(WHY_LABELS)); // on veut connaître toutes les raisons
+  ctx.extraPerWeek = 0;
+  const { first, last } = dayWindow(ctx.cfg);
+  const byReason = new Map();
+  try {
+    for (const w of weeks) {
+      if (st.perWeek.get(`${a.id}|${w.week}`)) continue; // semaine déjà utilisée par cet enseignement
+      if (allowed && !allowed.has(w.week)) {
+        if (!byReason.has('weeks')) byReason.set('weeks', []);
+        byReason.get('weeks').push(w.week);
+        continue;
+      }
+      const count = new Map();
+      let total = 0;
+      for (const dd of ctx.cfg.days) {
+        for (let start = Math.ceil(first / STEP) * STEP; start + minutes <= last; start += STEP * 2) {
+          const hard = check(ctx, st, a, w.week, dd.key, start, start + minutes, null);
+          const codes = new Set(ctx.lastRelaxed.map((x) => x.code));
+          if (hard.length) codes.add('calendar');
+          total += 1;
+          for (const c of codes) count.set(c, (count.get(c) || 0) + 1);
+        }
+      }
+      const top = [...count].sort((x, y) => y[1] - x[1])[0];
+      if (!top) continue;
+      const key = top[1] === total ? top[0] : `${top[0]}*`;
+      if (!byReason.has(key)) byReason.set(key, []);
+      byReason.get(key).push(w.week);
+    }
+  } finally { ctx.relax = saved.relax; ctx.extraPerWeek = saved.extra; }
+  if (!byReason.size) return '';
+  return `Semaines sans séance : ${[...byReason].map(([k, ws]) => `S${ws.join(', S')} (${k.endsWith('*') ? 'surtout : ' : ''}${WHY_LABELS[k.replace('*', '')] || k.replace('*', '')})`).join(' ; ')}.`;
+}
+
+/**
+ * Trois propositions pour un niveau (ou 'all'), calculées sans rien enregistrer : heures placées, enseignements
+ * incomplets et, pour chacune, ce qui n'est pas respecté. generate(…, scenarioId) applique ensuite celle choisie.
+ */
+export function scenarios(campaignId, levelKey, runAll) {
+  const ROLLBACK = new Error('rollback');
+  return SCENARIOS.map((sc) => {
+    let res = null;
+    try {
+      db.transaction(() => { res = runAll ? runAll(sc.id) : generate(campaignId, levelKey, sc.id); throw ROLLBACK; })();
+    } catch (e) { if (e !== ROLLBACK) throw e; }
+    return { id: sc.id, title: sc.title, text: sc.text, placedHours: res.placedHours, placed: res.placed, evals: res.evals || 0,
+      unplaced: res.unplaced, missingHours: Math.round(res.unplaced.reduce((h, u) => h + u.missingHours, 0) * 100) / 100,
+      notRespected: res.notRespected || [], warnings: res.warnings };
+  });
 }
 
 /**

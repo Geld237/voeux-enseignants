@@ -72,6 +72,7 @@ export default function AdminPlanning() {
   const [undo, setUndo] = useState([]); // modifications annulables (dernière en tête)
   const [sel, setSel] = useState(null); // plage sélectionnée en glissant sur la grille { day, start, end }
   const [blockDialog, setBlockDialog] = useState(null); // création / modification d'un créneau bloqué
+  const [scenarios, setScenarios] = useState(null); // { level, list } : trois propositions à comparer
   const [remoteNote, setRemoteNote] = useState(null); // « Mis à jour par … »
   const menuAt = useRef(0);
   const phone = useIsPhone();
@@ -161,6 +162,15 @@ export default function AdminPlanning() {
   const create = (item, dayKey, slot, room = data.room?.name || null) =>
     send((force) => api('POST', '/api/admin/planning/sessions', { assignmentId: item.assignmentId, week: data.week, day: dayKey, slot, room, force }), 'Placer quand même');
 
+  const compare = (lvl) => run(() => api('POST', '/api/admin/planning/scenarios', { level: lvl }), null)
+    .then((r) => r && setScenarios({ level: lvl, list: r.scenarios }));
+  const applyScenario = (sc) => {
+    const lvl = scenarios.level;
+    if (!window.confirm(`Appliquer « ${sc.title} » ${lvl === 'all' ? 'à tous les niveaux' : `à ${lvl}`} ?\n\nLes séances non verrouillées seront replacées ; les séances verrouillées (🔒) sont conservées.`)) return;
+    setScenarios(null);
+    run(() => api('POST', '/api/admin/planning/generate', { level: lvl, scenario: sc.id }), (r) => `${sc.title} appliqué : ${fmtH(r.placedHours)} placées.${r.unplaced.length ? ` ${r.unplaced.length} enseignement(s) incomplet(s) : voir « À placer ».` : ' Tout est placé.'}`)
+      .then((r) => { if (r) { setUnplaced(r.unplaced); setWarnings([...(r.notRespected || []).map((n) => `Non respecté (${n.count} séance(s)) : ${n.label} — ${n.items.join(', ')}`), ...r.warnings]); load(lvl === 'all' ? data.level : lvl, null); } });
+  };
   const generate = (lvl) => {
     const all = lvl === 'all';
     if (!window.confirm(all ? 'Générer tous les niveaux d’un coup ?\n\nLes séances non verrouillées seront replacées ; les séances verrouillées sont conservées.'
@@ -175,7 +185,9 @@ export default function AdminPlanning() {
   const bottom = Math.max(last, 19 * 60);
   const rows = (bottom - top) / STEP;
   const items = data.sessions.map((s) => ({ ...s, ...span(s.slot) }));
-  const matches = (s) => !filter || (filter.startsWith('t:') ? String(s.teacherId) === filter.slice(2) : s.group === filter.slice(2));
+  // Filtre « groupe » : ses séances, mais aussi les CM et TD qu'il suit (mêmes étudiants) — et les TP d'un TD.
+  const matches = (s) => !filter || (filter.startsWith('t:') ? String(s.teacherId) === filter.slice(2)
+    : s.group === filter.slice(2) || (data.audience?.[s.id] || []).includes(filter.slice(2)));
   const wIdx = data.weeks.findIndex((w) => w.week === data.week);
   const goWeek = (w) => { setSelected(null); setSuggest(null); load(data.level, w); };
   const teacherOptions = [...new Map(data.tally.teachers.map((t) => [t.teacherId, t.teacher])).entries()];
@@ -347,6 +359,14 @@ export default function AdminPlanning() {
           options={data.levels.map((l) => ({ value: l.level, label: `${l.level} · ${l.key}` }))} />
         <Button onClick={() => generate(data.level)} disabled={action.busy || !data.assignments}>{data.total ? 'Recalculer' : 'Générer'} {data.level}</Button>
         <Button variant="secondary" disabled={action.busy} onClick={() => generate('all')}>Générer tous les niveaux</Button>
+        <Button variant="secondary" disabled={action.busy || !data.assignments} onClick={() => compare(data.level)}
+          title="Calcule trois propositions qui placent le plus d’enseignants possible, et dit ce que chacune ne respecte pas">3 scénarios {data.level}</Button>
+        <Button variant="ghost" size="sm" disabled={action.busy} onClick={() => compare('all')}>3 scénarios, tous niveaux</Button>
+        {data.rules && (
+          <Link to="../calendrier#regles-edt" className="text-[12px] text-slate-500 hover:underline" title="Modifier les règles (Calendrier › Règles de l’emploi du temps)">
+            Règles : pause déjeuner {data.rules.lunchMin ? `≥ ${fmtH(data.rules.lunchMin / 60)}` : 'libre'} · {data.rules.maxDailyHours ? `${data.rules.maxDailyHours} h de cours max par jour` : 'pas de maximum par jour'} — modifier
+          </Link>
+        )}
         {data.total > 0 && (
           <Button variant="danger" size="sm" disabled={action.busy}
             onClick={() => window.confirm(`Effacer toutes les séances de ${data.level}, y compris les verrouillées ?`) &&
@@ -583,6 +603,8 @@ export default function AdminPlanning() {
         </div>
       </div>
 
+      {scenarios && <ScenarioDialog scenarios={scenarios} busy={action.busy} onApply={applyScenario} onClose={() => setScenarios(null)} />}
+
       {blockDialog && <BlockDialog init={blockDialog} data={data} onClose={() => { setBlockDialog(null); setSel(null); }}
         onSaved={(msg) => { setBlockDialog(null); setSel(null); run(() => Promise.resolve(), msg); load(); }} />}
 
@@ -631,6 +653,7 @@ function ContextMenu({ menu, data, filter, teachers, actions, onClose }) {
       ...(data.room ? [{ label: `La salle ${data.room.name}`, onClick: () => actions.block(range, 'room', data.room.name, `salle ${data.room.name}`) }] : []),
       ...(filtered ? [{ label: filtered[1], onClick: () => actions.block(range, 'teacher', String(filtered[0]), filtered[1]) }] : []),
       { label: `Toute la promotion (${data.level} · ${data.semester})`, onClick: () => actions.block(range, 'level', data.semester, `${data.level} (toute la promotion)`) },
+      ...(data.levels.length > 1 ? [{ label: 'Plusieurs promotions…', onClick: () => actions.block(range, 'level', data.semester, 'plusieurs promotions') }] : []),
       { label: 'Un groupe', sub: data.groups.map((g) => ({ label: `${g.type} · ${g.name}`, onClick: () => actions.block(range, 'group', `${data.semester}|${g.name}`, `groupe ${g.name}`) })) },
       { label: 'Un enseignant', sub: teachers.map(([id, n]) => ({ label: n, onClick: () => actions.block(range, 'teacher', String(id), n) })) },
       { label: 'Une salle', sub: data.rooms.map((r) => ({ label: r, onClick: () => actions.block(range, 'room', r, `salle ${r}`) })) },
@@ -795,6 +818,56 @@ function WeekStrip({ weeks, current, onGo }) {
   );
 }
 
+/** Comparaison des trois scénarios : heures placées, enseignements incomplets, règles non respectées. */
+function ScenarioDialog({ scenarios, busy, onApply, onClose }) {
+  const best = Math.max(...scenarios.list.map((s) => s.placedHours));
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label="Trois scénarios" className="max-h-[90vh] w-full max-w-5xl space-y-4 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div>
+          <h2 className="text-[17px] font-semibold">Trois scénarios {scenarios.level === 'all' ? '— tous les niveaux' : `— ${scenarios.level}`}</h2>
+          <p className="text-[13px] text-slate-500">Calculés sans rien modifier. Toujours respectés dans les trois : pas de chevauchement (enseignant, groupe, salle), pause déjeuner minimale et maximum d’heures par jour, créneaux « impossible », créneaux bloqués, jours fériés et périodes sans cours, absences, calendrier. Les séances verrouillées sont conservées.</p>
+        </div>
+        <div className="grid gap-3 md:grid-cols-3">
+          {scenarios.list.map((s) => (
+            <div key={s.id} className={`flex flex-col gap-2 rounded-xl border p-3 ${s.placedHours === best ? 'border-blue-300 bg-blue-50/40' : 'border-slate-200'}`}>
+              <h3 className="text-[15px] font-semibold">{s.title}</h3>
+              <p className="text-[12px] text-slate-500">{s.text}</p>
+              <div className="text-[13px]">
+                <div><b>{fmtH(s.placedHours)}</b> placées{s.evals ? ` · ${s.evals} évaluation(s)` : ''}</div>
+                <div className={s.unplaced.length ? 'text-amber-800' : 'text-emerald-700'}>
+                  {s.unplaced.length ? `${s.unplaced.length} enseignement(s) incomplet(s), ${fmtH(s.missingHours)} manquantes` : 'Tous les enseignants sont placés'}
+                </div>
+              </div>
+              <div className="text-[13px]">
+                <div className="font-medium text-slate-700">Ce qui n’est pas respecté</div>
+                {s.notRespected.length ? (
+                  <ul className="mt-1 space-y-1">
+                    {s.notRespected.map((n) => (
+                      <li key={n.code} className="rounded-md bg-amber-50 px-2 py-1 text-amber-900">
+                        <b>{n.label}</b> — {n.count} séance(s)
+                        <div className="text-[12px] text-amber-800">{n.items.slice(0, 8).join(', ')}{n.items.length > 8 ? `, +${n.items.length - 8}` : ''}</div>
+                      </li>
+                    ))}
+                  </ul>
+                ) : <div className="text-emerald-700">Rien : fiches et règles respectées.</div>}
+              </div>
+              {s.unplaced.length > 0 && (
+                <details className="text-[12px] text-slate-600">
+                  <summary className="cursor-pointer font-medium">Restent à placer</summary>
+                  <ul className="mt-1 space-y-1">{s.unplaced.map((u, i) => <li key={i}><b>{u.code} {u.type} {u.group}</b> ({u.teacher}) : {fmtH(u.missingHours)} — {u.reason}</li>)}</ul>
+                </details>
+              )}
+              <div className="mt-auto pt-1"><Button disabled={busy} onClick={() => onApply(s)}>Appliquer ce scénario</Button></div>
+            </div>
+          ))}
+        </div>
+        <div className="flex justify-end"><Button variant="ghost" onClick={onClose}>Fermer</Button></div>
+      </div>
+    </div>
+  );
+}
+
 const BLOCK_LABELS = ['Réunion', 'Sport', 'Langues', 'Journée banalisée', 'Projet tutoré', 'Conseil'];
 
 /** Fenêtre « Bloquer ce créneau » : libellé, horaire, semaines concernées. */
@@ -809,21 +882,42 @@ function BlockDialog({ init, data, onClose, onSaved }) {
   const [mode, setMode] = useState(startMode);
   const [picked, setPicked] = useState(edit?.weeks.length ? edit.weeks : [data.week]);
   const [action, run, clear] = useAction();
+  // Promotion : on peut bloquer le même créneau pour plusieurs promotions d'un coup (création seulement)
+  const multi = !edit && init.scope === 'level' && data.levels.length > 1;
+  const [levels, setLevels] = useState([init.ref]);
   const weeks = mode === 'all' ? [] : mode === 'this' ? [data.week] : mode === 'from' ? allWeeks.filter((w) => allWeeks.indexOf(w) >= allWeeks.indexOf(data.week)) : picked;
   const save = () => run(async () => {
     const body = { scope: init.scope, ref: init.ref, weeks, day, slot: `${start}-${end}`, label: label.trim() };
     if (edit) await api('PUT', `/api/admin/planning/blocks/${edit.id}`, body);
-    else return api('POST', '/api/admin/planning/blocks', body);
+    else if (multi) {
+      let overlapping = 0;
+      for (const ref of levels) overlapping += (await api('POST', '/api/admin/planning/blocks', { ...body, ref })).overlapping || 0;
+      return { overlapping };
+    } else return api('POST', '/api/admin/planning/blocks', body);
     return {};
-  }).then((r) => r && onSaved(`Créneau bloqué pour ${init.refLabel}${r.overlapping ? ` : ${r.overlapping} séance(s) déjà placée(s) dessus, en rouge (à déplacer ou recalculer)` : ''}.`));
+  }).then((r) => {
+    const who = multi ? levels.map((k) => data.levels.find((l) => l.key === k)?.level || k).join(', ') : init.refLabel;
+    return r && onSaved(`Créneau bloqué pour ${who}${r.overlapping ? ` : ${r.overlapping} séance(s) déjà placée(s) dessus, en rouge (à déplacer ou recalculer)` : ''}.`);
+  });
   const quarter = Array.from({ length: (21 - 7) * 4 + 1 }, (_, i) => 7 * 60 + i * 15).map((m) => hhmm(m).replace('h', ':'));
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label="Bloquer un créneau" className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div>
           <h2 className="text-[17px] font-semibold">{edit ? 'Modifier le créneau bloqué' : 'Bloquer un créneau'}</h2>
-          <p className="text-[13px] text-slate-500">Pour {init.refLabel}. Aucun cours n’y sera placé (génération et déplacements).</p>
+          <p className="text-[13px] text-slate-500">{multi ? 'Pour les promotions cochées.' : `Pour ${init.refLabel}.`} Aucun cours n’y sera placé (génération et déplacements).</p>
         </div>
+        {multi && (
+          <div className="space-y-1">
+            <span className="block text-[13px] font-medium text-slate-700">Promotions</span>
+            <div className="flex flex-wrap gap-1.5">
+              {data.levels.map((l) => {
+                const on = levels.includes(l.key);
+                return <Chip key={l.key} active={on} onClick={() => setLevels(on ? levels.filter((k) => k !== l.key) : [...levels, l.key])}>{l.level} · {l.key}</Chip>;
+              })}
+            </div>
+          </div>
+        )}
         <label className="block space-y-1 text-[13px] font-medium text-slate-700">
           <span>Motif (facultatif)</span>
           <input autoFocus className="w-full rounded-lg bg-slate-100 px-3 py-2 text-[14px]" maxLength={60} value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Réunion, sport, langues…"
@@ -857,7 +951,7 @@ function BlockDialog({ init, data, onClose, onSaved }) {
         <Feedback state={action} onClose={clear} />
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>Annuler</Button>
-          <Button disabled={action.busy || (mode === 'pick' && !picked.length) || end <= start} onClick={save}>{edit ? 'Enregistrer' : 'Bloquer'}</Button>
+          <Button disabled={action.busy || (mode === 'pick' && !picked.length) || end <= start || (multi && !levels.length)} onClick={save}>{edit ? 'Enregistrer' : 'Bloquer'}</Button>
         </div>
       </div>
     </div>

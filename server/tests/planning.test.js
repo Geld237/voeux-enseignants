@@ -457,3 +457,91 @@ test('export Hyperplanning : codes Apogée des matières, des promotions (étape
   assert.ok(rows.some((r) => r[3] === 'V1GA-X'));
   assert.ok(rows.some((r) => r[2].endsWith('TD1') && r[4] === 'G-TD1'));
 });
+
+test('2.6 : trois scénarios sans enregistrer, période sans cours, filtre groupe (TP → TD et CM), blocage plusieurs promotions', async () => {
+  // Scénarios : rien n'est écrit en base
+  const before = db.prepare('SELECT COUNT(*) n FROM placements').get().n;
+  const sc = await api('POST', '/api/admin/planning/scenarios', { level: 'BUT1' });
+  assert.equal(sc.status, 200, JSON.stringify(sc.body));
+  assert.equal(sc.body.scenarios.length, 3);
+  assert.deepEqual(sc.body.scenarios.map((s) => s.id), ['fiches', 'rythme', 'maximum']);
+  for (const s of sc.body.scenarios) assert.ok(Array.isArray(s.notRespected) && typeof s.placedHours === 'number');
+  assert.equal(sc.body.scenarios[0].notRespected.length, 0, 'le scénario 1 respecte tout');
+  assert.ok(sc.body.scenarios[2].placedHours >= sc.body.scenarios[0].placedHours - 0.01, 'le scénario 3 place au moins autant');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM placements').get().n, before, 'aperçu sans écriture');
+  const all = await api('POST', '/api/admin/planning/scenarios', { level: 'all' });
+  assert.equal(all.status, 200, JSON.stringify(all.body));
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM placements').get().n, before);
+  // Appliquer un scénario
+  const ap = await api('POST', '/api/admin/planning/generate', { level: 'BUT1', scenario: 'maximum' });
+  assert.equal(ap.status, 200, JSON.stringify(ap.body));
+  assert.ok(Array.isArray(ap.body.notRespected));
+
+  // Période sans cours (du … au …) : refusée sur tous les jours de la période
+  const cur = await api('GET', '/api/admin/campaign');
+  const c = cur.body.campaign || cur.body;
+  const cfg = c.config;
+  const body = { label: c.label, opensAt: c.opensAt, closesAt: c.closesAt, weeks: cfg.weeks, saeFromWeek: cfg.saeFromWeek ?? null,
+    slots: cfg.slots, publicHolidays: [...(cfg.publicHolidays || []), { date: '2026-10-13', to: '2026-10-15', label: 'Oraux SAÉ', levels: ['BUT1'] }] };
+  const put = await api('PUT', '/api/admin/campaign', body);
+  assert.equal(put.status, 200, JSON.stringify(put.body));
+  const bad = await api('PUT', '/api/admin/campaign', { ...body, publicHolidays: [{ date: '2026-10-15', to: '2026-10-13', label: 'x' }] });
+  assert.equal(bad.status, 409);
+  const s1 = db.prepare(`SELECT p.* FROM placements p JOIN assignments a ON a.id = p.assignment_id JOIN courses c ON c.id = a.course_id
+                          WHERE c.semester = 'S1' AND p.kind IS NULL LIMIT 1`).get();
+  const wk = cfg.weeks.find((w) => w.monday === '2026-10-12');
+  if (wk) {
+    const mv = await api('PUT', `/api/admin/planning/sessions/${s1.id}`, { week: wk.week, day: 'WED', slot: '09:00-10:30' });
+    assert.equal(mv.status, 409, JSON.stringify(mv.body));
+    assert.ok(mv.body.conflicts.some((x) => /sans cours/.test(x)), JSON.stringify(mv.body));
+  }
+
+  // Vue filtrée sur un groupe : la réponse dit quelles séances concernent aussi les étudiants des autres groupes
+  const view = await api('GET', '/api/admin/planning?level=BUT1');
+  assert.equal(typeof view.body.audience, 'object');
+  const cm = view.body.sessions.find((s) => s.type === 'CM');
+  if (cm) assert.ok((view.body.audience[cm.id] || []).length > 0, 'un CM concerne les TD/TP de la promotion');
+
+  // Blocage pour plusieurs promotions : un blocage par promotion
+  const n0 = db.prepare('SELECT COUNT(*) n FROM blocks').get().n;
+  for (const ref of ['S1', 'S3']) {
+    const b = await api('POST', '/api/admin/planning/blocks', { scope: 'level', ref, weeks: [], day: 'THU', slot: '13:30-15:30', label: 'Sport' });
+    assert.ok(b.status < 300, JSON.stringify(b.body));
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM blocks').get().n, n0 + 2);
+});
+
+test('2.6 : règles réglables — pause déjeuner ≥ 1 h et 8 h de cours max par jour (étudiants et enseignants)', async () => {
+  const cur = await api('GET', '/api/admin/campaign');
+  const c = cur.body.campaign || cur.body;
+  const cfg = c.config;
+  const base = { label: c.label, opensAt: c.opensAt, closesAt: c.closesAt, weeks: cfg.weeks, slots: cfg.slots, saeFromWeek: cfg.saeFromWeek ?? null, publicHolidays: cfg.publicHolidays || [] };
+  const put = await api('PUT', '/api/admin/campaign', { ...base, timetable: { lunchMin: 60, maxDailyHours: 8, teacherLunch: true } });
+  assert.equal(put.status, 200, JSON.stringify(put.body));
+  const g = await api('POST', '/api/admin/planning/generate', { level: 'all' });
+  assert.equal(g.status, 200);
+  const toM = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const rows = db.prepare(`SELECT p.week, p.day, p.slot, p.kind, a.teacher_id, a.type, a.group_name, c.semester FROM placements p
+                           JOIN assignments a ON a.id = p.assignment_id JOIN courses c ON c.id = a.course_id`).all();
+  // enseignant : ≤ 8 h par jour et au moins 1 h libre entre 11h30 et 14h quand la journée touche midi
+  const byT = new Map();
+  for (const r of rows.filter((x) => x.kind !== 'eval')) {
+    const k = `${r.teacher_id}|${r.week}|${r.day}`;
+    if (!byT.has(k)) byT.set(k, []);
+    byT.get(k).push({ start: toM(r.slot.slice(0, 5)), end: toM(r.slot.slice(6)) });
+  }
+  for (const [k, iv] of byT) {
+    assert.ok(iv.reduce((s, x) => s + x.end - x.start, 0) <= 8 * 60, `${k} : plus de 8 h`);
+    if (iv.some((x) => x.start < 840 && x.end > 690)) {
+      let cursor = 690; let best = 0;
+      for (const x of [...iv].sort((p, q) => p.start - q.start)) { if (x.end <= 690 || x.start >= 840) continue; best = Math.max(best, Math.max(690, x.start) - cursor); cursor = Math.max(cursor, Math.min(840, x.end)); }
+      best = Math.max(best, 840 - cursor);
+      assert.ok(best >= 60, `${k} : pause déjeuner de ${best} min`);
+    }
+  }
+  // Réglage refusé hors bornes
+  const bad = await api('PUT', '/api/admin/campaign', { ...base, timetable: { lunchMin: 60, maxDailyHours: 20 } });
+  assert.equal(bad.status, 422);
+  const v = await api('GET', '/api/admin/planning?level=BUT1');
+  assert.deepEqual(v.body.rules, { lunchMin: 60, maxDailyHours: 8, teacherLunch: true });
+});

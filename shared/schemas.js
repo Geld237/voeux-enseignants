@@ -407,9 +407,7 @@ export function validateSubmission(data, { config, courses, profile }) {
   /* Statut */
   const status = config.statuses.find((s) => s.value === data.teacherStatus);
   if (!status) err('status', 'teacherStatus', 'Sélectionnez votre statut.');
-  else if (status.requiresEmployer && !data.mainEmployer?.trim()) {
-    err('status', 'mainEmployer', 'Indiquez votre employeur ou activité principale (obligatoire pour ce statut).');
-  }
+  // Employeur / activité principale : facultatif (plus de justificatif exigé, v2.6)
 
   /* Vœux */
   const wishes = data.wishes || [];
@@ -449,8 +447,8 @@ export function validateSubmission(data, { config, courses, profile }) {
       else if (iv.weeks.some((n) => !teachingWeeks.has(n))) err('wishes', f, `${lab} : une semaine choisie est une semaine de vacances.`);
 
       const pn = { CM: c.pnCm, TD: c.pnTd, TP: c.pnTp }[iv.type];
-      if (pn && iv.hoursPerGroup > pn && !w.extraHoursReason?.trim()) {
-        err('wishes', f, `${lab} : ${iv.hoursPerGroup} h demandées pour ${pn} h au programme. Justifiez la demande ou ajustez.`);
+      if (pn && iv.hoursPerGroup > pn) {
+        warn('wishes', f, `${lab} : ${iv.hoursPerGroup} h demandées pour ${pn} h au programme.`);
       }
       const n = sessionsPerGroup(iv);
       if (!iv.anyWeeks && iv.weeks.length) {
@@ -508,9 +506,7 @@ export function validateSubmission(data, { config, courses, profile }) {
     err('availability', 'grid', `${stats.unset} créneau(x) non renseigné(s) : complétez la grille (« Compléter les cases vides avec » remplit les cases restantes).`);
   }
   // Pas de nombre minimum de créneaux disponibles : certains enseignants n'ont qu'une demi-journée (v2.4.4).
-  if (stats.unavailable / stats.total > config.justifyAboveRatio && !data.availabilityNote?.trim()) {
-    err('availability', 'availabilityNote', 'Vous êtes indisponible sur plus de la moitié des créneaux : merci de préciser la raison.');
-  }
+  // Pas de justification demandée quand il y a peu de disponibilités (v2.6) : la précision reste facultative.
   for (const [i, e] of (data.exceptions || []).entries()) {
     if (!e.from) err('availability', `exception-${i}`, `Absence n°${i + 1} : indiquez la date de début.`);
     else if (e.to && e.to < e.from) err('availability', `exception-${i}`, `Absence n°${i + 1} : la date de fin précède la date de début.`);
@@ -534,3 +530,25 @@ export function fmtH(h) {
   const m = Math.round((n - H) * 60);
   return m ? `${H}h${String(m).padStart(2, '0')}` : `${H} h`;
 }
+
+/**
+ * CM assuré à plusieurs : chaque enseignant a sa propre affectation, sur le même public. Le public d'un CM est noté
+ * '' (promotion) ou « TD1,TD2 » ; le 2e enseignant du même public : « #2 » ou « TD1,TD2#2 » (3e : « #3 »…).
+ */
+export const cmAudience = (g) => String(g || '').replace(/#\d+$/, '');
+export const cmPart = (g) => Number(String(g || '').match(/#(\d+)$/)?.[1] || 1);
+export const withCmPart = (audience, part) => (part > 1 ? `${audience}#${part}` : audience);
+
+/**
+ * Règles de l'emploi du temps (Calendrier → « Règles de l'emploi du temps »), avec leurs valeurs par défaut :
+ * pause déjeuner minimale (entre 11h30 et 14h) pour les étudiants et les enseignants, heures de cours maximum par jour.
+ */
+export const TIMETABLE_DEFAULTS = { lunchMin: 60, maxDailyHours: 8, teacherLunch: true };
+export const timetableRules = (cfg) => ({ ...TIMETABLE_DEFAULTS, ...(cfg?.timetable || {}) });
+
+/**
+ * Jour férié ou période sans cours (« du … au … ») qui touche cette date (AAAA-MM-JJ) pour ce niveau.
+ * h.to vide = un seul jour.
+ */
+export const dayOffFor = (holidays, date, level) => (holidays || []).find((h) => date >= h.date && date <= (h.to || h.date)
+  && (!h.levels?.length || !level || h.levels.includes(level)));

@@ -6,7 +6,7 @@ import { db } from '../../db/connection.js';
 import * as P from '../../lib/planner.js';
 import { getSetting, setSetting } from '../../lib/settings.js';
 import { campaignOf, parse } from './common.js';
-import { slotKey } from '../../../shared/schemas.js';
+import { slotKey, timetableRules } from '../../../shared/schemas.js';
 import { timetableData, timetableHtml, timetableXlsx } from '../../lib/timetable.js';
 import { hpMapView, saveHpMap } from '../../lib/hpMap.js';
 
@@ -60,8 +60,37 @@ router.get('/planning', (req, res) => {
     blocks: ctx.blocks.filter((b) => !b.weeks.length || b.weeks.includes(week))
       .map(({ atoms, ...b }) => ({ ...b, scopeLabel: P.blockScopeLabel(ctx, b) })),
     groups: ctx.groups.filter((g) => g.semester === level.key).map((g) => ({ name: g.name, type: g.type })),
+    // Vue filtrée sur un groupe : les mêmes étudiants suivent aussi les CM et le TD parent (et les TP d'un TD).
+    // Pour chaque séance, les groupes du filtre dont elle concerne des étudiants.
+    audience: audienceOf(ctx, level, sessions),
+    rules: timetableRules(ctx.cfg),
   });
 });
+
+/** Pour chaque séance affichée : libellés de groupe (du filtre) qui partagent ses étudiants. */
+function audienceOf(ctx, level, sessions) {
+  const atomsOfA = (a) => {
+    const course = ctx.courses.get(a.courseId);
+    return course ? P.audienceAtoms(a, course, ctx.groups).filter((x) => !x.endsWith(':*')) : [];
+  };
+  // libellé de filtre → étudiants (atomes) de ce groupe
+  const byLabel = new Map();
+  for (const a of ctx.assignments) {
+    if (ctx.courses.get(a.courseId)?.semester !== level.key || a.type === 'CM') continue;
+    const label = P.describe(ctx, a).group;
+    if (!byLabel.has(label)) byLabel.set(label, new Set());
+    for (const x of atomsOfA(a)) byLabel.get(label).add(x);
+  }
+  const byAssign = new Map(ctx.assignments.map((a) => [a.id, a]));
+  const out = {};
+  for (const s of sessions) {
+    const a = byAssign.get(s.assignmentId);
+    if (!a) continue;
+    const mine = a.type === 'CM' && !a.groupName ? null : new Set(atomsOfA(a)); // CM de toute la promo : tout le monde
+    out[s.id] = [...byLabel].filter(([label, set]) => label !== s.group && (!mine || [...set].some((x) => mine.has(x)))).map(([label]) => label);
+  }
+  return out;
+}
 
 /* ---------- créneaux bloqués ---------- */
 
@@ -116,26 +145,50 @@ router.delete('/planning/blocks/:id', (req, res) => {
   res.json({ ok: true });
 });
 
+/** Tous les niveaux d'un coup : chacun tient compte de ce qui est déjà placé pour les autres
+ *  (enseignants communs, salles). Les niveaux sont vidés d'abord pour repartir à égalité. */
+function generateAll(campaignId, scenario) {
+  const out = { placed: 0, placedHours: 0, unplaced: [], warnings: [], byLevel: {}, evals: 0, notRespected: [] };
+  const ctx = P.loadContext(campaignId);
+  db.prepare('DELETE FROM placements WHERE campaign_id = ? AND locked = 0').run(campaignId);
+  const broken = new Map();
+  for (const l of ctx.levels) {
+    const r = P.generate(campaignId, l.level, scenario);
+    out.placed += r.placed;
+    out.unplaced.push(...r.unplaced);
+    out.warnings.push(...r.warnings);
+    out.placedHours += r.placedHours;
+    out.evals += r.evals || 0;
+    out.byLevel[l.level] = { placed: r.placed, unplaced: r.unplaced.length };
+    for (const n of r.notRespected || []) {
+      const cur = broken.get(n.code) || { ...n, count: 0, items: [] };
+      cur.count += n.count;
+      cur.items = [...new Set([...cur.items, ...n.items])].sort();
+      broken.set(n.code, cur);
+    }
+  }
+  out.placedHours = Math.round(out.placedHours * 100) / 100;
+  out.notRespected = [...broken.values()].sort((x, y) => y.count - x.count);
+  return out;
+}
+
 router.post('/planning/generate', (req, res) => {
   const c = campaignOf();
   try {
     const level = String(req.body?.level || '');
-    if (level !== 'all') return res.json(P.generate(c.id, level));
-    // Tous les niveaux d'un coup : chacun tient compte de ce qui est déjà placé pour les autres
-    // (enseignants communs, salles). Les niveaux sont vidés d'abord pour repartir à égalité.
-    const out = { placed: 0, placedHours: 0, unplaced: [], warnings: [], byLevel: {}, evals: 0 };
-    const ctx = P.loadContext(c.id);
-    db.prepare('DELETE FROM placements WHERE campaign_id = ? AND locked = 0').run(c.id);
-    for (const l of ctx.levels) {
-      const r = P.generate(c.id, l.level);
-      out.placed += r.placed;
-      out.unplaced.push(...r.unplaced);
-      out.warnings.push(...r.warnings);
-      out.placedHours += r.placedHours;
-      out.evals += r.evals || 0;
-      out.byLevel[l.level] = { placed: r.placed, unplaced: r.unplaced.length };
-    }
-    res.json(out);
+    const scenario = typeof req.body?.scenario === 'string' ? req.body.scenario : null;
+    res.json(level === 'all' ? generateAll(c.id, scenario) : P.generate(c.id, level, scenario));
+  } catch (e) {
+    res.status(422).json({ error: 'invalid', message: e.message });
+  }
+});
+
+/** Trois scénarios calculés sans rien enregistrer (voir P.SCENARIOS) ; « Appliquer » rappelle /generate avec scenario. */
+router.post('/planning/scenarios', (req, res) => {
+  const c = campaignOf();
+  try {
+    const level = String(req.body?.level || '');
+    res.json({ scenarios: P.scenarios(c.id, level, level === 'all' ? (sc) => generateAll(c.id, sc) : null) });
   } catch (e) {
     res.status(422).json({ error: 'invalid', message: e.message });
   }
