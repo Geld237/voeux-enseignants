@@ -28,7 +28,8 @@ export default function AdminSettings() {
       {s.desktop && <NetworkSection run={run} />}
       {s.desktop && <HandoffSection run={run} />}
       {/* Comptes : seulement sur l'ordinateur-serveur (vous créez le compte de vos collègues et leur envoyez le lien) */}
-      {(s.desktop ? s.net?.role === 'serveur' : !s.localOnly) && <AccountsSection s={s} run={run} />}
+      {/* (jamais sur le poste relié de vos collègues ; sur votre ordinateur avant de le passer en serveur, pour créer les comptes) */}
+      {(s.desktop ? s.net?.role !== 'poste' : !s.localOnly) && <AccountsSection s={s} run={run} />}
       {!s.desktop && <AccessSection s={s} run={run} onSaved={saved} />}
       {!s.desktop && <TransferSection s={s} run={run} />}
       {s.desktop && <BackupSection s={s} run={run} onSaved={saved} />}
