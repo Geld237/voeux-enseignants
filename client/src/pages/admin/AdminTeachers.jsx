@@ -18,6 +18,17 @@ const STATE = {
 /**
  * Taux de contrainte : heures à faire ÷ heures disponibles. Couleur « chaleur » : rouge ≥ 50 %, orange ≥ 25 %, vert en dessous.
  */
+/** Niveaux de BUT de la fiche de vœux (BUT1 bleu, BUT2 vert, BUT3 violet). */
+const LEVEL_TONE = { BUT1: 'bg-blue-100 text-blue-900', BUT2: 'bg-emerald-100 text-emerald-900', BUT3: 'bg-purple-100 text-purple-900' };
+function Levels({ t }) {
+  if (!t.levels?.length) return <span className="text-xs text-slate-400" title="Aucun vœu dans la fiche">—</span>;
+  return (
+    <span className="inline-flex flex-wrap gap-1">
+      {t.levels.map((l) => <span key={l} className={`rounded-full px-2 py-0.5 text-[11.5px] font-semibold ${LEVEL_TONE[l] || 'bg-slate-100 text-slate-700'}`}>{l}</span>)}
+    </span>
+  );
+}
+
 function TensionBadge({ t }) {
   if (t.tension == null) return <span className="text-xs text-slate-400" title="Grille de disponibilités ou heures non renseignées">—</span>;
   const v = t.tension;
@@ -39,7 +50,8 @@ export default function AdminTeachers() {
   const [action, run, clear] = useAction();
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
-  const [sortTension, setSortTension] = useState(null); // 'desc' : les plus contraints d'abord ; 'asc' : l'inverse
+  const [sortTension, setSortTension] = useState(null);
+  const [levelFilter, setLevelFilter] = useState(''); // BUT1 / BUT2 / BUT3 d'après la fiche // 'desc' : les plus contraints d'abord ; 'asc' : l'inverse
   const [panel, setPanel] = useState(() => new URLSearchParams(window.location.search).get('panel')); // 'import' | 'add' | 'excel'
 
   const teachers = data?.teachers || [];
@@ -53,7 +65,7 @@ export default function AdminTeachers() {
   const statusLabel = Object.fromEntries(data.statuses.map((s) => [s.value, s.label]));
   const q = query.trim().toLowerCase();
   const shown = teachers.filter(
-    (t) => (filter === 'all' || t.state === filter) && (!q || `${t.lastName} ${t.firstName} ${t.email}`.toLowerCase().includes(q))
+    (t) => (filter === 'all' || t.state === filter) && (!levelFilter || (t.levels || []).includes(levelFilter)) && (!q || `${t.lastName} ${t.firstName} ${t.email}`.toLowerCase().includes(q))
   );
   if (sortTension) {
     const v = (t) => (t.tension == null ? -1 : t.tension);
@@ -121,6 +133,10 @@ export default function AdminTeachers() {
           {[['all', 'Tous'], ['submitted', 'Envoyées'], ['draft', 'Brouillons'], ['not_started', 'Pas commencées']].map(([k, l]) => (
             <Chip key={k} active={filter === k} onClick={() => setFilter(k)}>{l}</Chip>
           ))}
+          <span className="mx-1 h-5 w-px bg-slate-200" />
+          {['BUT1', 'BUT2', 'BUT3'].map((l) => (
+            <Chip key={l} active={levelFilter === l} onClick={() => setLevelFilter(levelFilter === l ? '' : l)}>{l}</Chip>
+          ))}
           <input type="search" placeholder="Rechercher…" className={`${inputClass(false)} sm:ml-auto sm:max-w-xs`} value={query} onChange={(e) => setQuery(e.target.value)} />
         </div>
         {teachers.length > 0 && <div className="flex flex-wrap gap-2">
@@ -160,6 +176,7 @@ export default function AdminTeachers() {
                 Vœux {t.requestedEqTD ? fmtHours(t.requestedEqTD) : '—'} · Affecté <span className={sv.tone ? 'font-semibold text-red-700' : ''}>{sv.text}</span>
                 {' '}· {t.invitedAt ? `invité le ${formatDate(t.invitedAt)}` : 'jamais invité'}
               </p>
+              {t.levels?.length > 0 && <p className="flex items-center gap-1.5 text-[13px] text-slate-600">Niveaux <Levels t={t} /></p>}
               <p className="text-[13px] text-slate-600">Taux de contrainte <TensionBadge t={t} /></p>
               <div className="flex flex-wrap gap-2">
                 <Link to={`/admin/fiche/${t.id}`} className="inline-flex h-10 items-center rounded-full bg-blue-900/10 px-3.5 text-[14px] font-semibold text-blue-900">
@@ -193,12 +210,13 @@ export default function AdminTeachers() {
               </th>
               <th className="px-3 py-3 text-right font-medium">Vœux</th>
               <th className="px-3 py-3 text-right font-medium">Affecté / service</th>
+              <th className="px-3 py-3 font-medium" title="Niveaux de BUT où l’enseignant intervient d’après sa fiche de vœux">Niveaux</th>
               <th className="px-3 py-3 font-medium">Invité le</th>
               <th className="px-3 py-3" />
             </tr>
           </thead>
           <tbody className="divide-y divide-black/5">
-            {shown.length === 0 && <tr><td colSpan={8} className="px-4 py-6 text-center text-slate-500">Aucun enseignant.</td></tr>}
+            {shown.length === 0 && <tr><td colSpan={9} className="px-4 py-6 text-center text-slate-500">Aucun enseignant.</td></tr>}
             {shown.map((t) => {
               const [label, tone] = STATE[t.state];
               const sv = service(t);
@@ -218,6 +236,7 @@ export default function AdminTeachers() {
                   <td className="px-3 py-2.5 text-right tabular-nums" title={sv.title}>
                     {sv.tone ? <Badge tone="red">{sv.text}</Badge> : sv.text}
                   </td>
+                  <td className="px-3 py-2.5"><Levels t={t} /></td>
                   <td className="px-3 py-2.5 text-xs text-slate-600">{t.invitedAt ? formatDate(t.invitedAt) : <span className="text-red-700">jamais</span>}</td>
                   <td className="px-3 py-2.5 text-right whitespace-nowrap">
                     <Link to={`/admin/fiche/${t.id}`} className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8">

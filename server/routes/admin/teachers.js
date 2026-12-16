@@ -24,6 +24,10 @@ export function teacherRows(c) {
         ORDER BY t.last_name, t.first_name`
     )
     .all(c.id);
+  // Niveaux de BUT où l'enseignant intervient d'après sa fiche (S1-S2 → BUT1, S3-S4 → BUT2, S5-S6 → BUT3)
+  const courseSem = new Map(db.prepare('SELECT id, semester FROM courses WHERE campaign_id = ?').all(c.id).map((x) => [x.id, x.semester]));
+  const levelOf = (sem) => { const n = Number(String(sem || '').replace(/\D/g, '')); return n ? `BUT${Math.ceil(n / 2)}` : null; };
+  const levelsOf = (d) => [...new Set((d?.wishes || []).map((w) => levelOf(courseSem.get(w.courseId))).filter(Boolean))].sort();
   const assigned = new Map();
   const assignedRaw = new Map(); // heures réelles (pour le taux de contrainte)
   for (const a of db.prepare('SELECT teacher_id, type, hours FROM assignments WHERE campaign_id = ?').all(c.id)) {
@@ -57,6 +61,7 @@ export function teacherRows(c) {
       tension: tensionOf(d, assignedRaw.get(t.id) || (d?.wishes || []).reduce((h, w) => h + (w.interventions || [])
         .reduce((x, iv) => x + (Number(iv.hoursPerGroup) || 0) * (iv.groups?.length || iv.anyGroups || 1), 0), 0)),
       tensionBasis: assignedRaw.get(t.id) ? 'répartition' : 'vœux',
+      levels: levelsOf(d),
     };
   });
 }

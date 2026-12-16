@@ -630,3 +630,9 @@ test('2.6.3 : résumé par enseignant (liste détaillée, PDF/HTML et Excel)', a
   assert.equal(x.status, 200);
   assert.match(x.headers.get('content-type'), /spreadsheet/);
 });
+
+test('2.6.4 : niveaux de BUT de la fiche dans le suivi des réponses', async () => {
+  const t = await api('GET', '/api/admin/teachers');
+  assert.ok(t.body.teachers.every((x) => Array.isArray(x.levels)));
+  assert.ok(t.body.teachers.flatMap((x) => x.levels).every((l) => /^BUT[1-3]$/.test(l)));
+});
