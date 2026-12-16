@@ -340,7 +340,7 @@ function AdminLogin({ auth, onLogged }) {
         <img src="/apple-touch-icon.png" alt="" className="mx-auto mb-4 size-20 rounded-[18px] shadow-md" />
         <h1 className="text-[28px] font-bold tracking-tight">{recover ? 'Mot de passe oublié' : setup ? 'Bienvenue' : 'Équipe programme'}</h1>
         <p className="mt-1 text-[15px] text-slate-500">
-          {byMail ? (codeSent ? `Si cette adresse correspond à ${auth.accounts ? 'un compte' : 'l’adresse de récupération'}, un code à 6 chiffres vient d’y être envoyé (valable 15 minutes).` : `Indiquez ${auth.accounts ? 'l’adresse e-mail de votre compte' : 'l’adresse de récupération'} : vous recevrez un code pour choisir un nouveau mot de passe.`)
+          {byMail ? (codeSent ? 'Si cette adresse correspond à un compte, un code à 6 chiffres vient d’être envoyé (valable 15 minutes). Pour le compte principal, il arrive à l’adresse de récupération du responsable.' : 'Indiquez l’adresse e-mail de votre compte : vous recevrez un code pour choisir un nouveau mot de passe (compte principal : le code arrive à l’adresse de récupération du responsable).')
             : recover ? (auth.cloud ? 'Avec le code de secours, choisissez un nouveau mot de passe.' : 'Depuis cet ordinateur, choisissez un nouveau mot de passe.')
             : cloudSetup ? 'Créez le premier compte de l’équipe. Vous inviterez ensuite vos collègues depuis Réglages.'
             : setup ? 'Créez le mot de passe qui protégera l’espace de gestion.' : 'Répartition, calendrier, groupes, salles et suivi des fiches.'}

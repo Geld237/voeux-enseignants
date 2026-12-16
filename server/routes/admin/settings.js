@@ -13,7 +13,7 @@ import { handoffStatus, lastChange } from '../../lib/changes.js';
 import { appUrl, getSetting, setSetting, lanAddresses, isDesktop, localOnly, netRole, passwordSource, checkPassword, hashPassword, demoMode } from '../../lib/settings.js';
 import { listConflicts, posteStatus } from '../../lib/sync.js';
 import { conflict, parse, str } from './common.js';
-import { mailView, sendMail } from '../../lib/mail.js';
+import { OWNER_RECOVERY, mailView, sendMail } from '../../lib/mail.js';
 import * as U from '../../lib/users.js';
 
 const router = Router();
@@ -47,6 +47,7 @@ function settingsView() {
     backupLast: B.lastBackup(),
     backups: isDesktop() ? B.listBackups().slice(0, 10) : [],
     mail: isCloud ? null : mailView(),
+    ownerRecovery: isCloud ? null : OWNER_RECOVERY,
   };
 }
 

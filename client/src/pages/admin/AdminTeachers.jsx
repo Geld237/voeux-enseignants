@@ -55,7 +55,14 @@ export default function AdminTeachers() {
   const [action, run, clear] = useAction();
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
-  const [sortOrder, setSortOrder] = useState(null); // 'asc' : dans l'ordre de placement ; 'desc' : l'inverse
+  // Tri par colonne (croissant / décroissant) et colonnes affichées, gardés d'une fois sur l'autre
+  const [sort, setSort] = useState(() => { try { return JSON.parse(localStorage.getItem('teachers:sort')) || null; } catch { return null; } });
+  const [hiddenCols, setHiddenCols] = useState(() => { try { return JSON.parse(localStorage.getItem('teachers:hidden')) || []; } catch { return []; } });
+  const setSortKeep = (v) => { setSort(v); try { localStorage.setItem('teachers:sort', JSON.stringify(v)); } catch { /* stockage indisponible */ } };
+  const toggleCol = (k) => { const v = hiddenCols.includes(k) ? hiddenCols.filter((x) => x !== k) : [...hiddenCols, k]; setHiddenCols(v); try { localStorage.setItem('teachers:hidden', JSON.stringify(v)); } catch { /* idem */ } };
+  const show = (k) => !hiddenCols.includes(k);
+  const sortOrder = sort?.key === 'order' ? sort.dir : null;
+  const setSortOrder = (dir) => setSortKeep(dir ? { key: 'order', dir } : null);
   const [levelFilter, setLevelFilter] = useState(''); // BUT1 / BUT2 / BUT3 d'après la fiche // 'desc' : les plus contraints d'abord ; 'asc' : l'inverse
   const [panel, setPanel] = useState(() => new URLSearchParams(window.location.search).get('panel')); // 'import' | 'add' | 'excel'
 
@@ -72,10 +79,6 @@ export default function AdminTeachers() {
   const shown = teachers.filter(
     (t) => (filter === 'all' || t.state === filter) && (!levelFilter || (t.levels || []).includes(levelFilter)) && (!q || `${t.lastName} ${t.firstName} ${t.email}`.toLowerCase().includes(q))
   );
-  if (sortOrder) {
-    const v = (t) => t.placementRank ?? 1e6;
-    shown.sort((x, y) => (sortOrder === 'asc' ? v(x) - v(y) : v(y) - v(x)));
-  }
   const update = (r) => r?.teachers && setData((d) => ({ ...d, teachers: r.teachers, ...(r.placementManual !== undefined ? { placementManual: r.placementManual } : {}) }));
   // Ordre de placement : la liste complète, modifiée puis enregistrée (elle sert à la génération de l'emploi du temps)
   const fullOrder = () => [...teachers].sort((x, y) => (x.placementRank ?? 1e6) - (y.placementRank ?? 1e6)).map((t) => t.id);
@@ -122,6 +125,35 @@ export default function AdminTeachers() {
     const over = t.maxHours != null && t.assignedEqTD > t.maxHours;
     return { text: `${fmtHours(t.assignedEqTD)}${ref ? ` / ${ref} h` : ''}`, tone: over ? 'red' : null, title: over ? 'Plafond du statut dépassé' : undefined };
   };
+
+  const STATE_RANK = { submitted: 0, draft: 1, not_started: 2 };
+  const sortValue = {
+    name: (t) => `${t.lastName} ${t.firstName}`.toLocaleLowerCase('fr'),
+    state: (t) => STATE_RANK[t.state] ?? 9,
+    status: (t) => (statusLabel[t.teacherStatus] || '~').toLocaleLowerCase('fr'),
+    order: (t) => t.placementRank ?? 1e6,
+    wishes: (t) => t.requestedEqTD || 0,
+    assigned: (t) => t.assignedEqTD || 0,
+    levels: (t) => (t.levels?.length ? t.levels.join(',') : '~'),
+    invited: (t) => t.invitedAt || '',
+  };
+  if (sort && sortValue[sort.key]) {
+    const f = sortValue[sort.key];
+    shown.sort((x, y) => { const a = f(x); const b = f(y); const c = a < b ? -1 : a > b ? 1 : 0; return sort.dir === 'desc' ? -c : c; });
+  }
+  const COLS = [['name', 'Enseignant'], ['state', 'Fiche'], ['status', 'Statut'], ['order', 'Ordre de placement'], ['wishes', 'Vœux'], ['assigned', 'Affecté / service'], ['levels', 'Niveaux'], ['invited', 'Invité le']];
+  // En-tête cliquable : 1er clic croissant ▲, 2e décroissant ▼, 3e sans tri
+  const Th = ({ k, label, right, title, children }) => (
+    <th className={`px-3 py-3 font-medium ${right ? 'text-right' : ''} ${k === 'name' ? 'px-4' : ''}`} title={title}>
+      <span className={`inline-flex items-center gap-1 ${right ? 'flex-row-reverse' : ''}`}>
+        <button type="button" className="inline-flex items-center gap-1 uppercase hover:text-slate-900" aria-label={`Trier par ${label}`}
+          onClick={() => setSortKeep(sort?.key !== k ? { key: k, dir: 'asc' } : sort.dir === 'asc' ? { key: k, dir: 'desc' } : null)}>
+          {label}<span className={sort?.key === k ? 'text-blue-900' : 'text-slate-300'}>{sort?.key === k ? (sort.dir === 'asc' ? '▲' : '▼') : '↕'}</span>
+        </button>
+        {children}
+      </span>
+    </th>
+  );
 
   return (
     <>
@@ -193,7 +225,6 @@ export default function AdminTeachers() {
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
                   <p className="font-semibold">{t.lastName} {t.firstName}</p>
-                  <p className="truncate text-[13px] text-slate-500">{t.contactEmail || t.email}</p>
                 </div>
                 <Badge tone={tone}>{label}</Badge>
               </div>
@@ -218,50 +249,72 @@ export default function AdminTeachers() {
       </div>}
 
       {/* Ordinateur : tableau */}
-      {!phone && <Card className="overflow-x-auto">
+      {!phone && <Card>
+        <div className="flex flex-wrap items-center gap-2 border-b border-black/5 px-4 py-2 text-[13px] text-slate-600">
+          <details className="relative">
+            <summary className="cursor-pointer select-none rounded-lg px-2 py-1 font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Colonnes à afficher ({COLS.length - hiddenCols.filter((k) => COLS.some(([c]) => c === k)).length}/{COLS.length})</summary>
+            <div className="absolute z-20 mt-1 w-60 space-y-1 rounded-xl bg-white p-3 shadow-xl ring-1 ring-black/10">
+              {COLS.map(([k, l]) => (
+                <label key={k} className="flex items-center gap-2"><input type="checkbox" checked={show(k)} onChange={() => toggleCol(k)} /> {l}</label>
+              ))}
+              {hiddenCols.length > 0 && <button type="button" className="mt-1 text-[12px] font-semibold text-blue-900" onClick={() => { setHiddenCols([]); try { localStorage.removeItem('teachers:hidden'); } catch { /* idem */ } }}>Tout afficher</button>}
+            </div>
+          </details>
+          <span>Tri :</span>
+          <select className="rounded-lg px-2 py-1 ring-1 ring-slate-300" value={sort?.key || ''} onChange={(e) => setSortKeep(e.target.value ? { key: e.target.value, dir: sort?.dir || 'asc' } : null)}>
+            <option value="">aucun</option>
+            {COLS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+          {sort && (
+            <>
+              <button type="button" className={`rounded-lg px-2 py-1 ring-1 ${sort.dir === 'asc' ? 'bg-blue-900 text-white ring-blue-900' : 'ring-slate-300'}`} onClick={() => setSortKeep({ ...sort, dir: 'asc' })}>Croissant ▲</button>
+              <button type="button" className={`rounded-lg px-2 py-1 ring-1 ${sort.dir === 'desc' ? 'bg-blue-900 text-white ring-blue-900' : 'ring-slate-300'}`} onClick={() => setSortKeep({ ...sort, dir: 'desc' })}>Décroissant ▼</button>
+            </>
+          )}
+        </div>
+        <div className="overflow-x-auto">
         <table className="w-full text-sm">
           <thead className="text-left text-[12px] text-slate-500 uppercase">
             <tr className="border-b border-black/5">
-              <th className="px-4 py-3 font-medium">Enseignant</th>
-              <th className="px-3 py-3 font-medium">Fiche</th>
-              <th className="px-3 py-3 font-medium">Statut</th>
-              <th className="px-3 py-3 font-medium" title="Ordre dans lequel les enseignants sont placés par la génération de l’emploi du temps (1 = choisit ses créneaux en premier). Calculé automatiquement (contraintes fixes, taux de contrainte, salle rare, charge, continuité, statut, date de remise) ; ↑ ↓ ou un clic sur le rang pour le modifier.">
-                <span className="inline-flex items-center gap-1">Ordre de placement
-                  <button type="button" aria-label="Trier dans l’ordre de placement" title="Trier : 1 en haut"
-                    className={`rounded px-1 ${sortOrder === 'asc' ? 'bg-blue-900 text-white' : 'hover:bg-slate-200'}`} onClick={() => setSortOrder(sortOrder === 'asc' ? null : 'asc')}>1→n</button>
+              {show('name') && <Th k="name" label="Enseignant" />}
+              {show('state') && <Th k="state" label="Fiche" />}
+              {show('status') && <Th k="status" label="Statut" />}
+              {show('order') && (
+                <Th k="order" label="Ordre de placement" title="Ordre dans lequel les enseignants sont placés par la génération de l’emploi du temps (1 = choisit ses créneaux en premier). ↑ ↓ ou un clic sur le rang pour le modifier.">
                   {data.placementManual && <button type="button" disabled={action.busy} className="rounded px-1 text-[11px] font-semibold normal-case text-amber-800 hover:bg-amber-50" title="Revenir à l’ordre calculé automatiquement" onClick={() => saveOrder(null)}>auto</button>}
-                </span>
-              </th>
-              <th className="px-3 py-3 text-right font-medium">Vœux</th>
-              <th className="px-3 py-3 text-right font-medium">Affecté / service</th>
-              <th className="px-3 py-3 font-medium" title="Niveaux de BUT où l’enseignant intervient d’après sa fiche de vœux">Niveaux</th>
-              <th className="px-3 py-3 font-medium">Invité le</th>
+                </Th>
+              )}
+              {show('wishes') && <Th k="wishes" label="Vœux" right />}
+              {show('assigned') && <Th k="assigned" label="Affecté / service" right />}
+              {show('levels') && <Th k="levels" label="Niveaux" title="Niveaux de BUT où l’enseignant intervient d’après sa fiche de vœux" />}
+              {show('invited') && <Th k="invited" label="Invité le" />}
               <th className="px-3 py-3" />
             </tr>
           </thead>
           <tbody className="divide-y divide-black/5">
-            {shown.length === 0 && <tr><td colSpan={9} className="px-4 py-6 text-center text-slate-500">Aucun enseignant.</td></tr>}
+            {shown.length === 0 && <tr><td colSpan={COLS.length + 1} className="px-4 py-6 text-center text-slate-500">Aucun enseignant.</td></tr>}
             {shown.map((t) => {
               const [label, tone] = STATE[t.state];
               const sv = service(t);
               return (
                 <tr key={t.id} className="hover:bg-slate-50/60">
-                  <td className="px-4 py-2.5">
-                    <p className="font-medium">{t.lastName} {t.firstName}</p>
-                    <p className="text-xs text-slate-500">{t.contactEmail || t.email}{t.phone ? ` · ${t.phone}` : ''}</p>
-                  </td>
-                  <td className="px-3 py-2.5">
-                    <Badge tone={tone}>{label}</Badge>
-                    {t.submittedAt && <p className="text-xs text-slate-500">{formatDate(t.submittedAt)}</p>}
-                  </td>
-                  <td className="px-3 py-2.5 text-xs text-slate-600">{statusLabel[t.teacherStatus] || '—'}</td>
-                  <td className="px-3 py-2.5"><PlacementCell t={t} busy={action.busy} onMove={(d) => moveTeacher(t, d)} onSet={() => setRank(t)} /></td>
-                  <td className="px-3 py-2.5 text-right tabular-nums">{t.requestedEqTD ? fmtHours(t.requestedEqTD) : '—'}</td>
-                  <td className="px-3 py-2.5 text-right tabular-nums" title={sv.title}>
-                    {sv.tone ? <Badge tone="red">{sv.text}</Badge> : sv.text}
-                  </td>
-                  <td className="px-3 py-2.5"><Levels t={t} /></td>
-                  <td className="px-3 py-2.5 text-xs text-slate-600">{t.invitedAt ? formatDate(t.invitedAt) : <span className="text-red-700">jamais</span>}</td>
+                  {show('name') && <td className="px-4 py-2.5 font-medium">{t.lastName} {t.firstName}</td>}
+                  {show('state') && (
+                    <td className="px-3 py-2.5">
+                      <Badge tone={tone}>{label}</Badge>
+                      {t.submittedAt && <p className="text-xs text-slate-500">{formatDate(t.submittedAt)}</p>}
+                    </td>
+                  )}
+                  {show('status') && <td className="px-3 py-2.5 text-xs text-slate-600">{statusLabel[t.teacherStatus] || '—'}</td>}
+                  {show('order') && <td className="px-3 py-2.5"><PlacementCell t={t} busy={action.busy} onMove={(d) => moveTeacher(t, d)} onSet={() => setRank(t)} /></td>}
+                  {show('wishes') && <td className="px-3 py-2.5 text-right tabular-nums">{t.requestedEqTD ? fmtHours(t.requestedEqTD) : '—'}</td>}
+                  {show('assigned') && (
+                    <td className="px-3 py-2.5 text-right tabular-nums" title={sv.title}>
+                      {sv.tone ? <Badge tone="red">{sv.text}</Badge> : sv.text}
+                    </td>
+                  )}
+                  {show('levels') && <td className="px-3 py-2.5"><Levels t={t} /></td>}
+                  {show('invited') && <td className="px-3 py-2.5 text-xs text-slate-600">{t.invitedAt ? formatDate(t.invitedAt) : <span className="text-red-700">jamais</span>}</td>}
                   <td className="px-3 py-2.5 text-right whitespace-nowrap">
                     <Link to={`/admin/fiche/${t.id}`} className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8">
                       {t.state === 'not_started' ? 'Saisir la fiche' : 'Modifier la fiche'}
@@ -276,6 +329,7 @@ export default function AdminTeachers() {
             })}
           </tbody>
         </table>
+        </div>
       </Card>}
       <p className="text-xs text-slate-500">Vœux et affecté en heures équivalent TD (1 h CM = 1,5 h TD). Un nouveau lien ne désactive pas ceux déjà envoyés.</p>
     </>

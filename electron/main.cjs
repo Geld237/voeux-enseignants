@@ -10,7 +10,7 @@
  * - Mises à jour : téléchargées automatiquement depuis les « Releases » GitHub du projet, installées au prochain
  *   redémarrage (le logiciel ne transmet aucune donnée pour cela).
  */
-const { app, BrowserWindow, Menu, shell, dialog, ipcMain, nativeTheme } = require('electron');
+const { app, BrowserWindow, Menu, shell, dialog, ipcMain, nativeTheme, screen } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const net = require('node:net');
@@ -234,9 +234,15 @@ function welcome() {
 }
 
 function createWindow() {
+  // Taille de départ adaptée à l'écran (zone utile, sans la barre des tâches) : le bas de la fenêtre reste visible
+  const work = screen.getPrimaryDisplay().workArea;
+  const width = Math.min(1320, work.width);
+  const height = Math.min(880, work.height);
   mainWindow = new BrowserWindow({
-    width: 1320,
-    height: 880,
+    width,
+    height,
+    x: work.x + Math.max(0, Math.round((work.width - width) / 2)),
+    y: work.y + Math.max(0, Math.round((work.height - height) / 2)),
     minWidth: 420,
     minHeight: 600,
     title: 'Vœux enseignants',
@@ -259,6 +265,19 @@ function createWindow() {
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
+  // Fenêtre agrandie à la main au-delà de l'écran : on la ramène dans la zone utile (le bord bas sous la barre des tâches sinon)
+  const fitToScreen = () => {
+    if (!mainWindow || mainWindow.isMaximized() || mainWindow.isFullScreen()) return;
+    const b = mainWindow.getBounds();
+    const area = screen.getDisplayMatching(b).workArea;
+    const w = Math.min(b.width, area.width);
+    const h = Math.min(b.height, area.height);
+    const x = Math.min(Math.max(b.x, area.x), area.x + area.width - w);
+    const y = Math.min(Math.max(b.y, area.y), area.y + area.height - h);
+    if (w !== b.width || h !== b.height || x !== b.x || y !== b.y) mainWindow.setBounds({ x, y, width: w, height: h });
+  };
+  mainWindow.on('resized', fitToScreen);
+  mainWindow.on('moved', fitToScreen);
   mainWindow.loadURL(`${serverUrl}/admin`); // poste relié : bascule sur le serveur dès qu'il répond (checkRemote)
 
   // Liens externes (aide, GitHub…) : navigateur du système. Liens internes : dans la fenêtre.
@@ -436,14 +455,18 @@ function setupUpdates() {
   autoUpdater.on('update-downloaded', (i) => sendUpdateState({ status: 'ready', version: i.version, notes: typeof i.releaseNotes === 'string' ? i.releaseNotes : '' }));
   autoUpdater.on('error', (e) => sendUpdateState({ status: 'error', message: String(e?.message || e) }));
   checkUpdates(false);
-  setInterval(() => checkUpdates(false), 6 * 3600_000);
+  // Vérification fréquente : une version publiée entre-temps remplace celle déjà téléchargée (pas de mises à jour une à une)
+  setInterval(() => checkUpdates(false), 30 * 60_000);
+  app.on('browser-window-focus', () => { if (Date.now() - lastCheck > 10 * 60_000) checkUpdates(false); });
 }
 
 /**
  * Vérifie les mises à jour. Renvoie l'état au bouton qui l'a demandé (et l'affiche si `interactive`).
  * En cas d'échec (réseau, antivirus, version non signée…), propose toujours la page de téléchargement.
  */
+let lastCheck = 0;
 async function checkUpdates(interactive) {
+  lastCheck = Date.now();
   if (!autoUpdater) {
     const state = { status: 'unavailable', message: 'Mises à jour automatiques disponibles seulement dans la version installée.' };
     if (interactive) dialog.showMessageBox(mainWindow, { message: state.message });
@@ -482,11 +505,39 @@ async function checkUpdates(interactive) {
   }
 }
 
-/** Installe la mise à jour téléchargée : on ferme proprement les fenêtres, puis l'installateur relance le logiciel. */
-function installUpdate() {
-  if (!autoUpdater || updateState.status !== 'ready') {
+const newer = (a, b) => {
+  const pa = String(a || '').split('.').map(Number);
+  const pb = String(b || '').split('.').map(Number);
+  for (let i = 0; i < 3; i += 1) if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  return false;
+};
+/**
+ * Installe la mise à jour : on vérifie d'abord qu'aucune version plus récente n'a été publiée depuis le téléchargement
+ * (sinon on télécharge directement la dernière), puis on ferme proprement les fenêtres et l'installateur relance le logiciel.
+ */
+async function installUpdate() {
+  if (!autoUpdater || !['ready', 'downloading'].includes(updateState.status)) {
     shell.openExternal(RELEASES_URL);
     return;
+  }
+  const downloaded = updateState.status === 'ready' ? updateState.version : null;
+  try {
+    const r = await autoUpdater.checkForUpdates();
+    const latest = r?.updateInfo?.version;
+    if (latest && (!downloaded || newer(latest, downloaded))) {
+      sendUpdateState({ status: 'downloading', version: latest });
+      await new Promise((resolve, reject) => {
+        const done = (i) => { if (!i?.version || i.version === latest) { cleanup(); resolve(); } };
+        const fail = (e) => { cleanup(); reject(e); };
+        const cleanup = () => { autoUpdater.removeListener('update-downloaded', done); autoUpdater.removeListener('error', fail); };
+        autoUpdater.on('update-downloaded', done);
+        autoUpdater.on('error', fail);
+        if (r.downloadPromise) r.downloadPromise.then(() => done({ version: latest })).catch(fail);
+        else autoUpdater.downloadUpdate().catch(fail);
+      });
+    }
+  } catch {
+    if (updateState.status !== 'ready') { shell.openExternal(RELEASES_URL); return; }
   }
   setImmediate(() => {
     try {

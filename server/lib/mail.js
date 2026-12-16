@@ -6,6 +6,9 @@
 import nodemailer from 'nodemailer';
 import { getSetting } from './settings.js';
 
+/** Adresse qui reçoit le code « Mot de passe oublié » du responsable (compte principal de l'ordinateur-serveur). */
+export const OWNER_RECOVERY = 'eloundou29@gmail.com';
+
 export const MAIL_KEYS = ['smtpHost', 'smtpPort', 'smtpSecurity', 'smtpUser', 'smtpPass', 'mailFrom', 'recoveryEmail'];
 
 export const mailConfigured = () => Boolean(getSetting('smtpHost') && (getSetting('mailFrom') || getSetting('smtpUser')));
@@ -50,7 +53,7 @@ function readable(err) {
 }
 
 export async function sendMail({ to, subject, text }) {
-  if (!mailConfigured()) throw new Error('Envoi des e-mails non configuré (Réglages › E-mail de récupération).');
+  if (!mailConfigured()) throw new Error('Envoi des e-mails non configuré (Réglages › Envoi des e-mails).');
   try {
     await transport().sendMail({ from: getSetting('mailFrom') || getSetting('smtpUser'), to, subject, text });
   } catch (e) {

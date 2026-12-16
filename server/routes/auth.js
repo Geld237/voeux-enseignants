@@ -15,7 +15,7 @@ import { checkPassword, getSetting, hashPassword, isDesktop, lanAdmin, localOnly
 import { db, isCloud } from '../db/connection.js';
 import * as U from '../lib/users.js';
 import { isLocal } from '../lib/local.js';
-import { mailConfigured, resetEmail, sendMail } from '../lib/mail.js';
+import { OWNER_RECOVERY, mailConfigured, resetEmail, sendMail } from '../lib/mail.js';
 
 const router = Router();
 
@@ -151,10 +151,14 @@ function resetTarget(email) {
   if (!U.validEmail(e)) return null;
   const src = passwordSource();
   if (src === 'accounts') {
+    // Compte principal (le premier créé) : le code part toujours à l'adresse de récupération du responsable,
+    // qu'on saisisse l'adresse du compte ou celle de récupération.
+    const owner = db.prepare('SELECT * FROM users WHERE password_hash IS NOT NULL ORDER BY id LIMIT 1').get();
+    if (owner && (e === normMail(OWNER_RECOVERY) || e === normMail(owner.email))) return { kind: 'account', email: normMail(owner.email), user: owner, sendTo: OWNER_RECOVERY };
     const u = db.prepare('SELECT * FROM users WHERE email = ? AND password_hash IS NOT NULL').get(e);
-    return u ? { kind: 'account', email: e, user: u } : null;
+    return u ? { kind: 'account', email: e, user: u, sendTo: e } : null;
   }
-  if (src === 'hash') return normMail(getSetting('recoveryEmail')) === e ? { kind: 'single', email: e } : null;
+  if (src === 'hash') return [normMail(getSetting('recoveryEmail')), normMail(OWNER_RECOVERY)].includes(e) ? { kind: 'single', email: e, sendTo: OWNER_RECOVERY } : null;
   return null;
 }
 // Code par e-mail : aussi depuis le réseau sur l'ordinateur-serveur (il faut recevoir le code dans sa boîte).
@@ -167,11 +171,12 @@ router.post('/password-reset/request', rateLimit({ windowMs: 15 * 60_000, max: 5
   // Même réponse que l'adresse soit connue ou non (on ne révèle pas qui a un compte).
   if (t) {
     const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
-    resetCodes.set(t.email, { hash: codeHash(code), expires: Date.now() + RESET_TTL, tries: 0 });
+    const key = normMail(req.body?.email);
+    resetCodes.set(key, { hash: codeHash(code), expires: Date.now() + RESET_TTL, tries: 0 });
     try {
-      await sendMail({ to: t.email, ...resetEmail(code) });
+      await sendMail({ to: t.sendTo || t.email, ...resetEmail(code) });
     } catch (e) {
-      resetCodes.delete(t.email);
+      resetCodes.delete(key);
       return res.status(502).json({ error: 'mail_failed', message: e.message });
     }
   }
@@ -203,7 +208,7 @@ router.post('/password-reset/confirm', rateLimit({ windowMs: 15 * 60_000, max: 2
   if (problem) return res.status(422).json({ error: 'validation', message: problem });
   resetCodes.delete(email);
   if (t.kind === 'account') {
-    const user = U.recoverAccount({ email, password });
+    const user = U.recoverAccount({ email: t.email, password });
     openAdminSession(req, res, user);
     return res.json({ ok: true, user });
   }

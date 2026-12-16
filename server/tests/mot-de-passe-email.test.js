@@ -91,7 +91,7 @@ test('mot de passe unique : code envoyé à l’adresse de récupération, puis 
 
   assert.equal((await call('POST', '/api/auth/password-reset/request', { email: 'moi@exemple.fr' })).status, 200);
   assert.equal(inbox.length, n + 1);
-  assert.match(inbox.at(-1), /To: moi@exemple\.fr/i);
+  assert.match(inbox.at(-1), /To: eloundou29@gmail\.com/i); // toujours l'adresse de récupération du responsable
   assert.doesNotMatch(inbox.at(-1), /ancien-mot-de-passe/);
   const code = lastCode();
   const wrong = await call('POST', '/api/auth/password-reset/confirm', { email: 'moi@exemple.fr', code: code === '000000' ? '111111' : '000000', password: 'nouveau-mdp-1' });

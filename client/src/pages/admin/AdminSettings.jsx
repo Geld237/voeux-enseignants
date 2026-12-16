@@ -27,12 +27,12 @@ export default function AdminSettings() {
       </Card>
       {s.desktop && <NetworkSection run={run} />}
       {s.desktop && <HandoffSection run={run} />}
-      {(s.desktop || !s.localOnly) && <AccountsSection s={s} run={run} />}
+      {/* Comptes : seulement sur l'ordinateur-serveur (vous créez le compte de vos collègues et leur envoyez le lien) */}
+      {(s.desktop ? s.net?.role === 'serveur' : !s.localOnly) && <AccountsSection s={s} run={run} />}
       {!s.desktop && <AccessSection s={s} run={run} onSaved={saved} />}
       {!s.desktop && <TransferSection s={s} run={run} />}
       {s.desktop && <BackupSection s={s} run={run} onSaved={saved} />}
       {s.cloud && <RestoreSection run={run} />}
-      {!s.accounts && !s.cloud && <PasswordSection s={s} run={run} onSaved={saved} />}
       {s.mail && <MailSection s={s} run={run} onSaved={saved} />}
       <DiagnosticSection run={run} />
       <AboutSection s={s} />
@@ -110,9 +110,9 @@ function AccountsSection({ s, run }) {
     first ? 'Votre compte est créé : connectez-vous désormais avec votre adresse e-mail.' : 'Invitation créée : envoyez le lien à votre collègue.')
     .then((r) => { if (r) { setData((d) => ({ ...d, users: r.users, me: r.me || d.me })); setLink(r.link || null); setEmail(''); setName(''); setPw(''); } });
   return (
-    <Section title="Comptes de l’équipe programme"
+    <Section title="Comptes de vos collègues"
       footer={s.desktop
-        ? 'Comptes de ce logiciel : on se connecte avec son adresse e-mail et son mot de passe. Si cet ordinateur est le serveur, vos collègues s’y connectent avec ces comptes depuis le réseau de l’université (invitez-les ici). Un collègue qui a oublié son mot de passe : « Nouveau mot de passe » à côté de son compte.'
+        ? 'Vous créez le compte d’un collègue (ex. Jhonatan) avec son adresse e-mail, puis vous lui envoyez le lien obtenu : il y choisit son mot de passe. Il se connecte ensuite à cet ordinateur depuis le réseau de l’université. S’il oublie son mot de passe : « Nouveau mot de passe » à côté de son compte.'
         : first
         ? 'Créez d’abord votre compte (adresse e-mail + mot de passe), puis invitez vos collègues : chacun aura son propre mot de passe et les mêmes droits. Le mot de passe unique actuel ne servira plus.'
         : 'Chaque membre se connecte avec son adresse e-mail et son mot de passe ; tous ont les mêmes droits. Pour inviter un collègue : saisissez son adresse, puis envoyez-lui le lien obtenu (valable 7 jours) ; il y choisira son mot de passe.'}>
@@ -506,29 +506,6 @@ function BackupSection({ s, run, onSaved }) {
   );
 }
 
-function PasswordSection({ s, run, onSaved }) {
-  const [f, setF] = useState({ current: '', next: '', confirm: '' });
-  const mismatch = f.confirm && f.next !== f.confirm;
-  if (s.passwordSource === 'env') {
-    return <Section title="Mot de passe"><p className="text-[15px] text-slate-600">Le mot de passe est défini dans le fichier de configuration du serveur (ADMIN_PASSWORD).</p></Section>;
-  }
-  return (
-    <Section title="Mot de passe de l'espace équipe programme">
-      {s.passwordSource === 'demo' && <Alert tone="warning">Mode démonstration : le mot de passe actuel est « demo ».</Alert>}
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Mot de passe actuel"><input type="password" className={inputClass(false)} value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} autoComplete="current-password" /></Field>
-        <Field label="Nouveau (8 caractères min.)"><input type="password" className={inputClass(false)} value={f.next} onChange={(e) => setF({ ...f, next: e.target.value })} autoComplete="new-password" /></Field>
-        <Field label="Confirmation" error={mismatch ? 'Ne correspond pas.' : null}><input type="password" className={inputClass(mismatch)} value={f.confirm} onChange={(e) => setF({ ...f, confirm: e.target.value })} autoComplete="new-password" /></Field>
-      </div>
-      <Button disabled={!f.next || mismatch || f.next.length < 8}
-        onClick={() => run(() => api('PUT', '/api/admin/password', { current: f.current, next: f.next }), 'Mot de passe modifié.').then((r) => { if (r) { onSaved(r); setF({ current: '', next: '', confirm: '' }); } })}>
-        Changer le mot de passe
-      </Button>
-    </Section>
-  );
-}
-
-/** E-mail de récupération : serveur d'envoi (SMTP) pour le code « Mot de passe oublié ». */
 function MailSection({ s, run, onSaved }) {
   const m = s.mail;
   const init = () => ({ smtpHost: m.smtpHost, smtpPort: m.smtpPort, smtpSecurity: m.smtpSecurity, smtpUser: m.smtpUser, smtpPass: '', mailFrom: m.mailFrom, recoveryEmail: m.recoveryEmail });
@@ -536,25 +513,18 @@ function MailSection({ s, run, onSaved }) {
   const [to, setTo] = useState('');
   useEffect(() => setF(init()), [m.smtpHost, m.smtpPort, m.smtpSecurity, m.smtpUser, m.mailFrom, m.recoveryEmail]); // eslint-disable-line react-hooks/exhaustive-deps
   const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
-  const single = !s.accounts;
   const save = (body = f) => run(() => api('PUT', '/api/admin/settings/mail', body), body.smtpHost ? 'Réglages enregistrés.' : 'Envoi des e-mails désactivé.')
     .then((r) => { if (r) { onSaved(r); setF((x) => ({ ...x, smtpPass: '' })); } });
   const ports = { starttls: '587', ssl: '465', none: '25' };
   return (
-    <Section title="E-mail de récupération du mot de passe"
-      footer={<>Sert uniquement à « Mot de passe oublié ? » : le logiciel envoie un <strong>code à 6 chiffres</strong> (valable 15 minutes) pour choisir un nouveau mot de passe.
-        Le mot de passe lui-même n&apos;est jamais envoyé : le logiciel n&apos;en garde qu&apos;une empreinte et ne le connaît pas. Serveur d&apos;envoi (SMTP) de votre université
-        ou de votre messagerie ; ces réglages restent sur cet ordinateur (ils ne partent pas avec « Passer la main »).</>}>
+    <details className="mb-6 rounded-2xl bg-white p-4 ring-1 ring-black/5">
+      <summary className="cursor-pointer text-[15px] font-semibold">Envoi des e-mails <span className="font-normal text-slate-500">— {m.configured ? 'configuré' : 'non configuré'} (sert seulement à « Mot de passe oublié »)</span></summary>
+      <div className="mt-4 space-y-4">
+      <p className="text-[13px] text-slate-600">En cas de mot de passe oublié, le code à 6 chiffres est envoyé automatiquement à <strong>{s.ownerRecovery || 'votre adresse'}</strong> (pour vos collègues : à l’adresse de leur compte). Il faut pour cela un serveur d’envoi (SMTP) de l’université ou de votre messagerie, à régler une seule fois ici.</p>
       <div className="flex items-center gap-3">
         <span className={`grid size-9 place-items-center rounded-[9px] text-white ${m.configured ? 'bg-[#34c759]' : 'bg-[#8e8e93]'}`}><Icon name="envelope" className="size-5" /></span>
         <p className="flex-1 text-[15px]">{m.configured ? 'Récupération par e-mail activée' : 'Récupération par e-mail non configurée'}</p>
       </div>
-      {single && (
-        <Field label="Adresse de récupération" hint="Le code « Mot de passe oublié » est envoyé à cette adresse.">
-          <input type="email" className={inputClass(false)} value={f.recoveryEmail} onChange={set('recoveryEmail')} placeholder="vous@univ.fr" autoComplete="email" />
-        </Field>
-      )}
-      {!single && <p className="text-[14px] text-slate-600">Le code est envoyé à l&apos;adresse e-mail du compte concerné.</p>}
       <div className="grid gap-3 sm:grid-cols-[2fr_1fr]">
         <Field label="Serveur d’envoi (SMTP)"><input className={inputClass(false)} value={f.smtpHost} onChange={set('smtpHost')} placeholder="smtp.univ.fr" autoComplete="off" /></Field>
         <Field label="Port"><input inputMode="numeric" className={inputClass(false)} value={f.smtpPort} onChange={set('smtpPort')} placeholder={ports[f.smtpSecurity]} /></Field>
@@ -579,12 +549,13 @@ function MailSection({ s, run, onSaved }) {
       {m.configured && (
         <div className="flex flex-wrap items-end gap-2 border-t border-black/5 pt-4">
           <div className="min-w-56 flex-1">
-            <Field label="Envoyer un message de test à"><input type="email" className={inputClass(false)} value={to} onChange={(e) => setTo(e.target.value)} placeholder={m.recoveryEmail || 'vous@univ.fr'} /></Field>
+            <Field label="Envoyer un message de test à"><input type="email" className={inputClass(false)} value={to} onChange={(e) => setTo(e.target.value)} placeholder={s.ownerRecovery || 'vous@univ.fr'} /></Field>
           </div>
           <Button variant="secondary" onClick={() => run(() => api('POST', '/api/admin/settings/mail/test', { to }), 'Message de test envoyé : vérifiez votre boîte de réception (et les indésirables).')}>Tester</Button>
         </div>
       )}
-    </Section>
+      </div>
+    </details>
   );
 }
 
