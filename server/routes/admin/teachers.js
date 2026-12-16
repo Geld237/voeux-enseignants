@@ -6,6 +6,8 @@ import { z } from 'zod';
 import { db, nowIso } from '../../db/connection.js';
 import { equivalentTD, normalizeDraft, validateSubmission } from '../../../shared/schemas.js';
 import * as R from '../../lib/responses.js';
+import * as P from '../../lib/planner.js';
+import { setSetting } from '../../lib/settings.js';
 import { safeJson } from '../../lib/safe.js';
 import { issueToken } from '../../lib/tokens.js';
 import { campaignOf, conflict, isUnique, parse, splitRows, str } from './common.js';
@@ -15,6 +17,9 @@ const router = Router();
 /* ---------- enseignants ---------- */
 
 export function teacherRows(c) {
+  return withPlacement(c, baseTeacherRows(c));
+}
+function baseTeacherRows(c) {
   const rows = db
     .prepare(
       `SELECT t.id, t.last_name AS lastName, t.first_name AS firstName, t.email, t.contact_email AS contactEmail, t.phone, t.priority, t.status AS knownStatus,
@@ -68,7 +73,24 @@ export function teacherRows(c) {
 
 router.get('/teachers', (_req, res) => {
   const c = campaignOf();
-  res.json({ teachers: teacherRows(c), statuses: c.config.statuses });
+  res.json({ teachers: teacherRows(c), statuses: c.config.statuses, placementManual: placementOf(c).manual });
+});
+
+/* ---------- ordre de placement (emploi du temps) ---------- */
+const placementOf = (c) => P.teacherPlacementOrder(c.id);
+function withPlacement(c, rows) {
+  const order = placementOf(c);
+  const by = new Map(order.rows.map((r) => [r.teacherId, r]));
+  return rows.map((t) => ({ ...t, placementRank: by.get(t.id)?.rank ?? null, placementAuto: by.get(t.id)?.autoRank ?? null, hasAssignments: by.get(t.id)?.hasAssignments ?? false }));
+}
+/** Ordre fixé à la main : la liste complète des enseignants dans l'ordre voulu ; { reset: true } revient à l'ordre automatique. */
+router.put('/teachers/placement-order', (req, res) => {
+  const c = campaignOf();
+  const body = parse(z.object({ order: z.array(z.number().int().positive()).max(2000).optional(), reset: z.boolean().optional() }), req.body, res);
+  if (!body) return;
+  if (body.reset || !body.order?.length) setSetting(`placementOrder:${c.id}`, null);
+  else setSetting(`placementOrder:${c.id}`, JSON.stringify([...new Set(body.order)]));
+  res.json({ teachers: teacherRows(c), placementManual: !body.reset && Boolean(body.order?.length) });
 });
 
 const teacherSchema = z.object({

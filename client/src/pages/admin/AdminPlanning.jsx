@@ -860,7 +860,7 @@ function OrderDialog({ order, onClose }) {
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label="Ordre de placement" className="max-h-[90vh] w-full max-w-4xl space-y-3 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <h2 className="text-[17px] font-semibold">Ordre de placement — {order.level}</h2>
-        <p className="text-[13px] text-slate-500">Le premier de la liste choisit ses créneaux en premier (génération et scénarios). Critères, dans l’ordre :</p>
+        <p className="text-[13px] text-slate-500">Le premier de la liste choisit ses créneaux en premier (génération et scénarios). {order.manual ? 'L’ordre a été modifié à la main dans Enseignants › Suivi des réponses : il s’applique (les CM restent placés d’abord). Sinon, critères dans l’ordre :' : 'Critères, dans l’ordre (modifiable à la main dans Enseignants › Suivi des réponses) :'}</p>
         <ol className="list-decimal space-y-0.5 pl-5 text-[13px] text-slate-700">{order.criteria.map((c) => <li key={c}>{c}</li>)}</ol>
         <table className="w-full text-[13px]">
           <thead><tr className="border-b text-left text-slate-500">

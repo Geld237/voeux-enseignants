@@ -29,14 +29,19 @@ function Levels({ t }) {
   );
 }
 
-function TensionBadge({ t }) {
-  if (t.tension == null) return <span className="text-xs text-slate-400" title="Grille de disponibilités ou heures non renseignées">—</span>;
-  const v = t.tension;
-  const tone = v >= 50 ? 'bg-red-100 text-red-800' : v >= 25 ? 'bg-amber-100 text-amber-900' : 'bg-emerald-50 text-emerald-800';
+/** Rang dans l'ordre de placement, avec ↑ ↓ pour le modifier. */
+function PlacementCell({ t, onMove, onSet, busy }) {
+  if (t.placementRank == null) return <span className="text-xs text-slate-400">—</span>;
+  const moved = t.placementAuto && t.placementAuto !== t.placementRank;
   return (
-    <span className={`inline-flex rounded-full px-2 py-0.5 text-[12px] font-semibold tabular-nums ${tone}`}
-      title={`Calculé sur ${t.tensionBasis === 'répartition' ? 'les heures de la répartition' : 'les heures demandées dans la fiche'}. ${v >= 50 ? 'Très contraint : à placer en premier.' : v >= 25 ? 'Contraint.' : 'Peu contraint.'}`}>
-      {v >= 999 ? 'aucune dispo' : `${v} %`}
+    <span className="inline-flex items-center gap-1">
+      <button type="button" disabled={busy} onClick={onSet}
+        title={`Rang ${t.placementRank}${moved ? ` (automatique : ${t.placementAuto})` : ''}${t.hasAssignments ? '' : ' — aucune affectation dans la répartition'}. Cliquer pour choisir un rang.`}
+        className={`min-w-[2.2rem] rounded-full px-2 py-0.5 text-center text-[12.5px] font-bold tabular-nums ${moved ? 'bg-amber-100 text-amber-900' : t.hasAssignments ? 'bg-blue-100 text-blue-900' : 'bg-slate-100 text-slate-500'}`}>
+        {t.placementRank}
+      </button>
+      <button type="button" disabled={busy} aria-label={`Monter ${t.lastName}`} title="Placer plus tôt" onClick={() => onMove(-1)} className="rounded px-1 text-slate-600 hover:bg-slate-200">↑</button>
+      <button type="button" disabled={busy} aria-label={`Descendre ${t.lastName}`} title="Placer plus tard" onClick={() => onMove(1)} className="rounded px-1 text-slate-600 hover:bg-slate-200">↓</button>
     </span>
   );
 }
@@ -50,7 +55,7 @@ export default function AdminTeachers() {
   const [action, run, clear] = useAction();
   const [filter, setFilter] = useState('all');
   const [query, setQuery] = useState('');
-  const [sortTension, setSortTension] = useState(null);
+  const [sortOrder, setSortOrder] = useState(null); // 'asc' : dans l'ordre de placement ; 'desc' : l'inverse
   const [levelFilter, setLevelFilter] = useState(''); // BUT1 / BUT2 / BUT3 d'après la fiche // 'desc' : les plus contraints d'abord ; 'asc' : l'inverse
   const [panel, setPanel] = useState(() => new URLSearchParams(window.location.search).get('panel')); // 'import' | 'add' | 'excel'
 
@@ -67,11 +72,30 @@ export default function AdminTeachers() {
   const shown = teachers.filter(
     (t) => (filter === 'all' || t.state === filter) && (!levelFilter || (t.levels || []).includes(levelFilter)) && (!q || `${t.lastName} ${t.firstName} ${t.email}`.toLowerCase().includes(q))
   );
-  if (sortTension) {
-    const v = (t) => (t.tension == null ? -1 : t.tension);
-    shown.sort((x, y) => (sortTension === 'desc' ? v(y) - v(x) : (x.tension == null) - (y.tension == null) || v(x) - v(y)));
+  if (sortOrder) {
+    const v = (t) => t.placementRank ?? 1e6;
+    shown.sort((x, y) => (sortOrder === 'asc' ? v(x) - v(y) : v(y) - v(x)));
   }
-  const update = (r) => r?.teachers && setData((d) => ({ ...d, teachers: r.teachers }));
+  const update = (r) => r?.teachers && setData((d) => ({ ...d, teachers: r.teachers, ...(r.placementManual !== undefined ? { placementManual: r.placementManual } : {}) }));
+  // Ordre de placement : la liste complète, modifiée puis enregistrée (elle sert à la génération de l'emploi du temps)
+  const fullOrder = () => [...teachers].sort((x, y) => (x.placementRank ?? 1e6) - (y.placementRank ?? 1e6)).map((t) => t.id);
+  const saveOrder = (order) => run(() => api('PUT', '/api/admin/teachers/placement-order', order ? { order } : { reset: true }), order ? 'Ordre de placement modifié.' : 'Ordre de placement automatique rétabli.').then(update);
+  const moveTeacher = (t, dir) => {
+    const order = fullOrder();
+    const i = order.indexOf(t.id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= order.length) return;
+    [order[i], order[j]] = [order[j], order[i]];
+    saveOrder(order);
+  };
+  const setRank = (t) => {
+    const v = window.prompt(`Rang de ${t.firstName} ${t.lastName} dans l’ordre de placement (1 = placé en premier) :`, String(t.placementRank || ''));
+    const n = Number(v);
+    if (!v || !Number.isInteger(n) || n < 1) return;
+    const order = fullOrder().filter((id) => id !== t.id);
+    order.splice(Math.min(n - 1, order.length), 0, t.id);
+    saveOrder(order);
+  };
 
   /** Message préparé pour cet enseignant (invitation s'il n'a jamais été invité, sinon relance ou accusé de réception). */
   const mailTo = (t) => {
@@ -155,9 +179,10 @@ export default function AdminTeachers() {
 
       {/* Téléphone : cartes */}
       {phone && <div className="space-y-2">
-        <div className="flex items-center gap-2 text-[13px] text-slate-600">Trier par taux de contrainte
-          <Button size="sm" variant={sortTension === 'desc' ? 'primary' : 'secondary'} onClick={() => setSortTension(sortTension === 'desc' ? null : 'desc')} aria-label="Du plus contraint au moins contraint">↓</Button>
-          <Button size="sm" variant={sortTension === 'asc' ? 'primary' : 'secondary'} onClick={() => setSortTension(sortTension === 'asc' ? null : 'asc')} aria-label="Du moins contraint au plus contraint">↑</Button>
+        <div className="flex flex-wrap items-center gap-2 text-[13px] text-slate-600">Trier par ordre de placement
+          <Button size="sm" variant={sortOrder === 'asc' ? 'primary' : 'secondary'} onClick={() => setSortOrder(sortOrder === 'asc' ? null : 'asc')} aria-label="Du premier au dernier">1 → n</Button>
+          <Button size="sm" variant={sortOrder === 'desc' ? 'primary' : 'secondary'} onClick={() => setSortOrder(sortOrder === 'desc' ? null : 'desc')} aria-label="Du dernier au premier">n → 1</Button>
+          {data.placementManual && <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => saveOrder(null)}>Ordre automatique</Button>}
         </div>
         {shown.length === 0 && <Card className="p-5 text-center text-slate-500">Aucun enseignant.</Card>}
         {shown.map((t) => {
@@ -177,7 +202,7 @@ export default function AdminTeachers() {
                 {' '}· {t.invitedAt ? `invité le ${formatDate(t.invitedAt)}` : 'jamais invité'}
               </p>
               {t.levels?.length > 0 && <p className="flex items-center gap-1.5 text-[13px] text-slate-600">Niveaux <Levels t={t} /></p>}
-              <p className="text-[13px] text-slate-600">Taux de contrainte <TensionBadge t={t} /></p>
+              <p className="flex items-center gap-2 text-[13px] text-slate-600">Ordre de placement <PlacementCell t={t} busy={action.busy} onMove={(d) => moveTeacher(t, d)} onSet={() => setRank(t)} /></p>
               <div className="flex flex-wrap gap-2">
                 <Link to={`/admin/fiche/${t.id}`} className="inline-flex h-10 items-center rounded-full bg-blue-900/10 px-3.5 text-[14px] font-semibold text-blue-900">
                   {t.state === 'not_started' ? 'Saisir la fiche' : 'Modifier la fiche'}
@@ -200,12 +225,11 @@ export default function AdminTeachers() {
               <th className="px-4 py-3 font-medium">Enseignant</th>
               <th className="px-3 py-3 font-medium">Fiche</th>
               <th className="px-3 py-3 font-medium">Statut</th>
-              <th className="px-3 py-3 font-medium" title="Heures à faire ÷ heures où l’enseignant est disponible sur les semaines de cours. Plus il est élevé, plus l’enseignant est difficile à placer (il passe en premier dans l’emploi du temps).">
-                <span className="inline-flex items-center gap-1">Taux de contrainte
-                  <button type="button" aria-label="Trier du plus contraint au moins contraint" title="Du plus contraint au moins contraint"
-                    className={`rounded px-1 ${sortTension === 'desc' ? 'bg-blue-900 text-white' : 'hover:bg-slate-200'}`} onClick={() => setSortTension(sortTension === 'desc' ? null : 'desc')}>↓</button>
-                  <button type="button" aria-label="Trier du moins contraint au plus contraint" title="Du moins contraint au plus contraint"
-                    className={`rounded px-1 ${sortTension === 'asc' ? 'bg-blue-900 text-white' : 'hover:bg-slate-200'}`} onClick={() => setSortTension(sortTension === 'asc' ? null : 'asc')}>↑</button>
+              <th className="px-3 py-3 font-medium" title="Ordre dans lequel les enseignants sont placés par la génération de l’emploi du temps (1 = choisit ses créneaux en premier). Calculé automatiquement (contraintes fixes, taux de contrainte, salle rare, charge, continuité, statut, date de remise) ; ↑ ↓ ou un clic sur le rang pour le modifier.">
+                <span className="inline-flex items-center gap-1">Ordre de placement
+                  <button type="button" aria-label="Trier dans l’ordre de placement" title="Trier : 1 en haut"
+                    className={`rounded px-1 ${sortOrder === 'asc' ? 'bg-blue-900 text-white' : 'hover:bg-slate-200'}`} onClick={() => setSortOrder(sortOrder === 'asc' ? null : 'asc')}>1→n</button>
+                  {data.placementManual && <button type="button" disabled={action.busy} className="rounded px-1 text-[11px] font-semibold normal-case text-amber-800 hover:bg-amber-50" title="Revenir à l’ordre calculé automatiquement" onClick={() => saveOrder(null)}>auto</button>}
                 </span>
               </th>
               <th className="px-3 py-3 text-right font-medium">Vœux</th>
@@ -231,7 +255,7 @@ export default function AdminTeachers() {
                     {t.submittedAt && <p className="text-xs text-slate-500">{formatDate(t.submittedAt)}</p>}
                   </td>
                   <td className="px-3 py-2.5 text-xs text-slate-600">{statusLabel[t.teacherStatus] || '—'}</td>
-                  <td className="px-3 py-2.5"><TensionBadge t={t} /></td>
+                  <td className="px-3 py-2.5"><PlacementCell t={t} busy={action.busy} onMove={(d) => moveTeacher(t, d)} onSet={() => setRank(t)} /></td>
                   <td className="px-3 py-2.5 text-right tabular-nums">{t.requestedEqTD ? fmtHours(t.requestedEqTD) : '—'}</td>
                   <td className="px-3 py-2.5 text-right tabular-nums" title={sv.title}>
                     {sv.tone ? <Badge tone="red">{sv.text}</Badge> : sv.text}

@@ -636,3 +636,30 @@ test('2.6.4 : niveaux de BUT de la fiche dans le suivi des réponses', async () 
   assert.ok(t.body.teachers.every((x) => Array.isArray(x.levels)));
   assert.ok(t.body.teachers.flatMap((x) => x.levels).every((l) => /^BUT[1-3]$/.test(l)));
 });
+
+test('2.6.5 : ordre de placement par enseignant, modifiable à la main', async () => {
+  const t = await api('GET', '/api/admin/teachers');
+  assert.equal(t.status, 200);
+  const ranked = t.body.teachers.filter((x) => x.placementRank != null).sort((a, b) => a.placementRank - b.placementRank);
+  assert.ok(ranked.length >= 2);
+  assert.deepEqual(ranked.map((x) => x.placementRank), ranked.map((_, i) => i + 1));
+  assert.equal(t.body.placementManual, false);
+  // on met le dernier enseignant ayant des affectations en tête
+  const withA = ranked.filter((x) => x.hasAssignments);
+  const last = withA[withA.length - 1];
+  const order = [last.id, ...ranked.map((x) => x.id).filter((id) => id !== last.id)];
+  const put = await api('PUT', '/api/admin/teachers/placement-order', { order });
+  assert.equal(put.status, 200, JSON.stringify(put.body));
+  assert.equal(put.body.placementManual, true);
+  assert.equal(put.body.teachers.find((x) => x.id === last.id).placementRank, 1);
+  // la génération place ses enseignements non-CM avant ceux des autres (non-CM)
+  const o = await api('GET', '/api/admin/planning/order?level=BUT1');
+  if (o.body.rows.some((r) => r.teacher.startsWith(last.lastName))) {
+    const firstNonCm = o.body.rows.find((r) => r.fixed !== 'CM');
+    assert.ok(o.body.manual);
+    if (firstNonCm && !o.body.rows.some((r) => r.fixed === 'CM' && r.teacher.startsWith(last.lastName))) assert.ok(firstNonCm.teacher.startsWith(last.lastName), JSON.stringify(o.body.rows.slice(0, 3)));
+  }
+  assert.equal((await api('POST', '/api/admin/planning/generate', { level: 'all' })).status, 200);
+  const reset = await api('PUT', '/api/admin/teachers/placement-order', { reset: true });
+  assert.equal(reset.body.placementManual, false);
+});

@@ -57,7 +57,9 @@ export function loadContext(campaignId) {
   const groups = cfg.groupList;
   const levels = activeSemesters(cfg); // [{ key: 'S1', level: 'BUT1', start }]
   const blocks = loadBlocks(campaignId, groups);
-  return { campaign, cfg, courses, teachers, assignments, drafts, rooms, groups, levels, blocks, submittedAt };
+  // ordre de placement fixé à la main (Enseignants › Suivi des réponses) : liste d'identifiants d'enseignants
+  const manualOrder = safeJson(db.prepare('SELECT value FROM settings WHERE key = ?').get(`placementOrder:${campaignId}`)?.value, null);
+  return { campaign, cfg, courses, teachers, assignments, drafts, rooms, groups, levels, blocks, submittedAt, manualOrder: Array.isArray(manualOrder) ? manualOrder : null };
 }
 
 /* ======================= Créneaux bloqués ======================= */
@@ -775,8 +777,17 @@ function placementPriority(ctx, jobs) {
       date: ctx.submittedAt?.get(t) || '9999',
     });
   }
+  // Ordre manuel : il prime sur les critères automatiques (les CM restent placés d'abord, dans cet ordre)
+  const manual = ctx.manualOrder?.length ? new Map(ctx.manualOrder.map((id, i) => [Number(id), i])) : null;
+  const manualRank = (j) => (manual?.has(j.a.teacherId) ? manual.get(j.a.teacherId) : 1e6);
   const compare = (x, y) => {
     const a = info.get(x); const b = info.get(y);
+    if (manual) {
+      const cm = (x.a.type === 'CM' ? 0 : 1) - (y.a.type === 'CM' ? 0 : 1);
+      if (cm) return cm;
+      const r = manualRank(x) - manualRank(y);
+      if (r) return r;
+    }
     return a.fixed - b.fixed
       || (Math.abs(a.tension - b.tension) > 0.02 ? b.tension - a.tension : 0)
       || a.rare - b.rare
@@ -787,6 +798,50 @@ function placementPriority(ctx, jobs) {
       || b.remaining - a.remaining;
   };
   return { compare, info };
+}
+
+/**
+ * Ordre de placement par enseignant, tous niveaux confondus : l'ordre automatique (critères) et, s'il existe,
+ * l'ordre fixé à la main. Renvoie { manual, rows: [{ teacherId, rank, autoRank, tension, … }] } trié par rang.
+ */
+export function teacherPlacementOrder(campaignId) {
+  const ctx = loadContext(campaignId);
+  const jobs = [];
+  for (const level of ctx.levels) {
+    const weeks = levelWeeks(ctx.cfg, level).map((w) => w.week);
+    for (const a of ctx.assignments.filter((x) => ctx.courses.get(x.courseId)?.semester === level.key)) {
+      const { iv } = wishFor(ctx.drafts.get(a.teacherId) || {}, a);
+      let wk = weeks;
+      if (iv && !iv.anyWeeks && iv.weeks?.length) { const ch = wk.filter((w) => iv.weeks.includes(w)); if (ch.length) wk = ch; }
+      jobs.push({ a, wk, order: weeks, remaining: Number(a.hours) || 0, roomsOk: roomCandidates(ctx, a).list.length > 0 });
+    }
+  }
+  const manualSaved = ctx.manualOrder;
+  ctx.manualOrder = null; // d'abord l'ordre automatique
+  const pr = placementPriority(ctx, jobs);
+  const auto = [...jobs].sort((x, y) => pr.compare(x, y));
+  const autoIds = [];
+  const best = new Map();
+  for (const j of auto) {
+    if (!best.has(j.a.teacherId)) { best.set(j.a.teacherId, pr.info.get(j)); autoIds.push(j.a.teacherId); }
+  }
+  // enseignants sans affectation : après, par ordre alphabétique
+  const rest = [...ctx.teachers.values()].filter((t) => !best.has(t.id))
+    .sort((x, y) => `${x.last_name} ${x.first_name}`.localeCompare(`${y.last_name} ${y.first_name}`)).map((t) => t.id);
+  const autoAll = [...autoIds, ...rest];
+  const final = manualSaved?.length
+    ? [...manualSaved.map(Number).filter((id) => ctx.teachers.has(id)), ...autoAll.filter((id) => !manualSaved.map(Number).includes(id))]
+    : autoAll;
+  const autoRank = new Map(autoAll.map((id, i) => [id, i + 1]));
+  return {
+    manual: Boolean(manualSaved?.length),
+    criteria: PRIORITY_CRITERIA,
+    rows: final.map((id, i) => {
+      const inf = best.get(id);
+      return { teacherId: id, rank: i + 1, autoRank: autoRank.get(id), hasAssignments: Boolean(inf),
+        tension: inf ? Math.round(inf.tension * 100) : null, cm: inf ? inf.fixed === 0 : false };
+    }),
+  };
 }
 
 /** Ordre de placement d'un niveau, pour l'afficher : un enseignant par ligne avec ses indicateurs. */
@@ -815,7 +870,7 @@ export function placementOrder(campaignId, levelKey) {
     rows.push({ rank: rows.length + 1, teacher: tt ? `${tt.last_name} ${tt.first_name}` : '?', first: `${ctx.courses.get(j.a.courseId)?.code} ${j.a.type}`,
       fixed: ['CM', 'Semaines limitées', ''][i.fixed], tension: Math.round(i.tension * 100), rare: !i.rare, charge: i.charge, keep: !i.keep, status: i.status });
   }
-  return { criteria: PRIORITY_CRITERIA, rows };
+  return { criteria: PRIORITY_CRITERIA, rows, manual: Boolean(ctx.manualOrder?.length) };
 }
 
 /* ---------- scénarios ---------- */
