@@ -11,6 +11,11 @@ const router = Router();
 
 /* ---------- export ---------- */
 
+/** Autres enseignants sur un même groupe (« TD1#2 », « TD1#3 ») d'une ressource. */
+const extraParts = (course, type, g) => course.assignments
+  .filter((a) => a.type === type && a.groupName.startsWith(`${g}#`)).map((a) => [type, a.groupName]);
+const partLabel = (g) => { const m = String(g).match(/^(.*)#(\d+)$/); return m ? `${m[1]} (${m[2]}e enseignant)` : g; };
+
 /** Cellule CSV : neutralise les formules (= + - @ en tête, injection dans Excel) puis échappe. */
 const csvCell = (v) => {
   let s = v === null || v === undefined ? '' : String(v);
@@ -43,8 +48,9 @@ router.get('/export-repartition.csv', (_req, res) => {
         ? [...new Set(course.assignments.filter((a) => a.type === 'CM').map((a) => a.groupName || ''))].map((g) => ['CM', g]).concat(
           course.assignments.some((a) => a.type === 'CM') ? [] : [['CM', '']])
         : []),
-      ...(course.pnTd != null || course.assignments.some((a) => a.type === 'TD') ? course.groupsTD.map((g) => ['TD', g]) : []),
-      ...(course.pnTp != null || course.assignments.some((a) => a.type === 'TP') ? course.groupsTP.map((g) => ['TP', g]) : []),
+      // un groupe, puis ses éventuels autres enseignants (« TD1#2 » : SAÉ à plusieurs sur un groupe)
+      ...(course.pnTd != null || course.assignments.some((a) => a.type === 'TD') ? course.groupsTD.flatMap((g) => [['TD', g], ...extraParts(course, 'TD', g)]) : []),
+      ...(course.pnTp != null || course.assignments.some((a) => a.type === 'TP') ? course.groupsTP.flatMap((g) => [['TP', g], ...extraParts(course, 'TP', g)]) : []),
       ...course.orphanAssignments.map((a) => [a.type, a.groupName]),
     ];
     for (const [type, group] of slots) {
@@ -53,8 +59,8 @@ router.get('/export-repartition.csv', (_req, res) => {
       const pn = { CM: course.pnCm, TD: course.pnTd, TP: course.pnTp }[type];
       lines.push([
         course.semester, course.parcours || 'Tronc commun', course.code, course.apogee, course.title, type,
-        group ? (type === 'CM' ? group.split(',').join('+') : group) : 'Promotion',
-        group ? (type === 'CM' ? group.split(',').reduce((n, g) => n + (sizes.get(`${course.semester}/${g}`) || 0), 0) : sizes.get(`${course.semester}/${group}`) ?? '') : '', t ? `${t.last_name} ${t.first_name}` : 'À affecter', t?.email || '',
+        group ? (type === 'CM' ? group.split(',').join('+') : partLabel(group)) : 'Promotion',
+        group ? (type === 'CM' ? group.split(',').reduce((n, g) => n + (sizes.get(`${course.semester}/${g}`) || 0), 0) : sizes.get(`${course.semester}/${group.replace(/#\d+$/, '')}`) ?? '') : '', t ? `${t.last_name} ${t.first_name}` : 'À affecter', t?.email || '',
         a ? frNum(a.hours) : '', frNum(pn), !a ? 'non affecté' : course.orphanAssignments.includes(a) ? 'groupe supprimé' : 'affecté',
       ]);
     }

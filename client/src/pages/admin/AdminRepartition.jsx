@@ -227,6 +227,8 @@ function CourseDetail({ course, data, run, onCourse, onCourses, onDeleted }) {
   const [editing, setEditing] = useState(false);
   // CM pour une partie des groupes, pas encore affecté (affiché en attendant le choix de l'enseignant)
   const [pendingCm, setPendingCm] = useState([]);
+  // Autres enseignants sur un même groupe de TD / TP (SAÉ à plusieurs) : « TD1#2 », pas encore affectés
+  const [pendingParts, setPendingParts] = useState([]); // [{ type, group }]
   const candidates = new Map(); // teacherId → ce qu'il a demandé
   for (const w of course.wishes) {
     const list = candidates.get(w.teacherId) || [];
@@ -236,10 +238,19 @@ function CourseDetail({ course, data, run, onCourse, onCourses, onDeleted }) {
   const cmAssigned = [...new Set(course.assignments.filter((a) => a.type === 'CM').map((a) => a.groupName || ''))];
   const cmSections = [...new Set([...(cmAssigned.length ? cmAssigned : ['']), ...pendingCm.filter((p) => !cmAssigned.includes(p))])];
   const showCm = course.need.CM !== null || course.wishes.some((w) => w.type === 'CM') || cmAssigned.length > 0;
+  // Chaque groupe, suivi de ses autres enseignants (« TD1#2 ») déjà affectés ou ajoutés à l'écran
+  const withParts = (type, list) => list.flatMap((g) => [g, ...[...new Set([
+    ...course.assignments.filter((a) => a.type === type && a.groupName.startsWith(`${g}#`)).map((a) => a.groupName),
+    ...pendingParts.filter((p) => p.type === type && p.group.startsWith(`${g}#`)).map((p) => p.group),
+  ])].sort()]);
+  const addPart = (type, g) => {
+    const used = withParts(type, [g]).map((x) => Number(String(x).match(/#(\d+)$/)?.[1] || 1));
+    setPendingParts((p) => [...p, { type, group: `${g}#${Math.max(...used, 1) + 1}` }]);
+  };
   const rows = [
     ['CM', showCm ? cmSections : [], course.pnCm],
-    ['TD', course.groupsTD, course.pnTd],
-    ['TP', course.groupsTP, course.pnTp],
+    ['TD', withParts('TD', course.groupsTD), course.pnTd],
+    ['TP', withParts('TP', course.groupsTP), course.pnTp],
   ];
 
   return (
@@ -303,12 +314,15 @@ function CourseDetail({ course, data, run, onCourse, onCourses, onDeleted }) {
         <div className="space-y-3">
           {rows.map(([type, groups, pn]) => groups.length > 0 && (
             <div key={type} className="space-y-1.5">
-              <p className="text-xs font-semibold text-slate-500 uppercase">{type}{pn != null ? ` · ${fmtHours(pn)} par ${type === 'CM' ? 'public' : 'groupe'}` : ''}</p>
+              <p className="text-xs font-semibold text-slate-500 uppercase">{type}{pn != null ? ` · ${fmtHours(pn)} par ${type === 'CM' ? 'public' : 'groupe'}` : ''}
+                {type !== 'CM' && <span className="font-normal normal-case"> — « + » à côté d’un groupe : un autre enseignant sur ce groupe{/^SAE/i.test(course.code) ? ' (SAÉ à plusieurs)' : ''}</span>}</p>
               <div className="grid gap-2 sm:grid-cols-2 2xl:grid-cols-3">
                 {groups.map((g) => (
                   <AssignmentCell key={g || 'promo'} course={course} type={type} group={g} pn={pn} data={data} candidates={candidates} run={run} onCourse={onCourse}
                     onPendingChange={type === 'CM' ? (from, to) => setPendingCm((p) => [...new Set(p.map((x) => (x === from ? to : x)))]) : undefined}
-                    onPendingRemove={type === 'CM' && pendingCm.includes(g) ? () => setPendingCm((p) => p.filter((x) => x !== g)) : undefined} />
+                    onPendingRemove={type === 'CM' && pendingCm.includes(g) ? () => setPendingCm((p) => p.filter((x) => x !== g))
+                      : type !== 'CM' && pendingParts.some((p) => p.type === type && p.group === g) ? () => setPendingParts((p) => p.filter((x) => !(x.type === type && x.group === g))) : undefined}
+                    onAddPart={type !== 'CM' && !/#\d+$/.test(g) ? () => addPart(type, g) : undefined} />
                 ))}
               </div>
               {type === 'CM' && (
@@ -343,7 +357,7 @@ function CourseDetail({ course, data, run, onCourse, onCourses, onDeleted }) {
   );
 }
 
-function AssignmentCell({ course, type, group, pn, data, candidates, run, onCourse, onPendingChange, onPendingRemove }) {
+function AssignmentCell({ course, type, group, pn, data, candidates, run, onCourse, onPendingChange, onPendingRemove, onAddPart }) {
   const current = course.assignments.find((a) => a.type === type && a.groupName === group);
   const [editGroups, setEditGroups] = useState(false);
   // « TD1,TD2#2 » : public TD1+TD2, 2e enseignant de ce CM
@@ -351,7 +365,8 @@ function AssignmentCell({ course, type, group, pn, data, candidates, run, onCour
   const cmNth = (g) => Number(String(g || '').match(/#(\d+)$/)?.[1] || 1);
   const cmLabel = (g) => `${cmAud(g) ? cmAud(g).split(',').join('+') : course.parcours ? `Parcours ${course.parcours}` : 'Promotion'}${cmNth(g) > 1 ? ` · ${cmNth(g)}e ens.` : ''}`;
   // Heures du CM déjà prises par les autres enseignants du même public (pour proposer le reste)
-  const otherParts = type === 'CM' ? course.assignments.filter((a) => a.type === 'CM' && a.groupName !== group && cmAud(a.groupName) === cmAud(group)) : [];
+  // (aussi pour un groupe de TD / TP assuré à plusieurs, ex. SAÉ : « TD1 », « TD1#2 »)
+  const otherParts = course.assignments.filter((a) => a.type === type && a.groupName !== group && cmAud(a.groupName) === cmAud(group));
   const rest = pn != null ? Math.max(0, pn - otherParts.reduce((n, a) => n + (a.hours || 0), 0)) : null;
   // Groupes d'un CM : enregistrés si le CM est affecté, sinon gardés à l'écran en attendant l'enseignant
   const setCmGroups = (list) => {
@@ -361,7 +376,7 @@ function AssignmentCell({ course, type, group, pn, data, candidates, run, onCour
     if (current) run(() => api('PUT', '/api/admin/assignments/cm-groups', { courseId: course.id, from: group, to }), 'Groupes du CM enregistrés.').then((r) => r && onCourse(r.course));
   };
   const wantedBy = (teacherId) =>
-    (candidates.get(teacherId) || []).some((w) => w.type === type && (type === 'CM' || !w.groups.length || w.groups.includes(group)));
+    (candidates.get(teacherId) || []).some((w) => w.type === type && (type === 'CM' || !w.groups.length || w.groups.includes(cmAud(group))));
   const asked = data.teachers.filter((t) => wantedBy(t.id));
   const others = data.teachers.filter((t) => !wantedBy(t.id));
   const assign = (teacherId, hours, perWeek) =>
@@ -407,7 +422,19 @@ function AssignmentCell({ course, type, group, pn, data, candidates, run, onCour
             </div>
           )}
         </span>
-      ) : <span className="w-20 shrink-0 text-sm font-medium">{group}</span>}
+      ) : (
+        <span className="flex w-20 shrink-0 items-center gap-1 text-sm font-medium" title={cmNth(group) > 1 ? `${cmNth(group)}e enseignant sur le groupe ${cmAud(group)} (mêmes étudiants : séances jamais en même temps)` : undefined}>
+          <span className="truncate">{cmAud(group)}{cmNth(group) > 1 && <span className="text-[11px] font-normal text-slate-500"> · {cmNth(group)}e</span>}</span>
+          {onAddPart && (
+            <button type="button" onClick={onAddPart} aria-label={`Ajouter un enseignant sur ${group}`}
+              title="Ajouter un autre enseignant sur ce groupe (SAÉ à plusieurs, cours partagé) : chacun ses heures"
+              className="rounded px-1 text-[13px] font-bold text-blue-800 hover:bg-blue-50">+</button>
+          )}
+          {onPendingRemove && cmNth(group) > 1 && !current && (
+            <button type="button" onClick={onPendingRemove} aria-label="Retirer cette ligne" title="Retirer cette ligne" className="rounded px-1 text-[13px] text-red-700 hover:bg-red-50">×</button>
+          )}
+        </span>
+      )}
       <select aria-label={`Enseignant ${type} ${group || 'promotion'}`} className="min-w-0 flex-1 rounded-md border-0 bg-white py-1.5 pr-7 pl-2 text-sm ring-1 ring-inset ring-slate-300 focus:ring-2 focus:ring-blue-700"
         value={current?.teacherId ?? ''} onChange={(e) => assign(e.target.value ? Number(e.target.value) : null)}>
         <option value="">— Non affecté —</option>

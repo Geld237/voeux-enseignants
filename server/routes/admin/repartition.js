@@ -53,7 +53,8 @@ export function repartition(c) {
     const assigned = { CM: 0, TD: 0, TP: 0 };
     for (const a of assignments) assigned[a.type] += a.hours;
     const known = new Set(scope.map((g) => g.name));
-    const orphanAssignments = assignments.filter((a) => a.type !== 'CM' && !known.has(a.groupName));
+    // « TD1#2 » : un 2e enseignant sur le groupe TD1 (SAÉ à plusieurs) — pas un groupe disparu
+    const orphanAssignments = assignments.filter((a) => a.type !== 'CM' && !known.has(cmAudience(a.groupName)));
     return { ...course, groupsTD: td.map((g) => g.name), groupsTP: tp.map((g) => g.name), need, requested, assigned, wishes, assignments, orphanAssignments };
   });
 }

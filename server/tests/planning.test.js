@@ -663,3 +663,29 @@ test('2.6.5 : ordre de placement par enseignant, modifiable à la main', async (
   const reset = await api('PUT', '/api/admin/teachers/placement-order', { reset: true });
   assert.equal(reset.body.placementManual, false);
 });
+
+test('2.6.8 : plusieurs enseignants sur un même groupe de TD (SAÉ à plusieurs)', async () => {
+  const course = db.prepare("SELECT c.* FROM courses c WHERE c.semester = 'S1' AND c.code LIKE 'SAE%' LIMIT 1").get()
+    || db.prepare("SELECT c.* FROM courses c WHERE c.semester = 'S1' LIMIT 1").get();
+  const [t1, t2] = db.prepare('SELECT id FROM teachers LIMIT 2').all();
+  const g = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' LIMIT 1").get()?.name || 'TD1';
+  for (const [gn, t, h] of [[g, t1.id, 6], [`${g}#2`, t2.id, 4]]) {
+    const r = await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TD', groupName: gn, teacherId: t, hours: h });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    assert.equal(r.body.course.orphanAssignments.length, 0, 'TD1#2 n’est pas un groupe disparu');
+  }
+  const gen = await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  assert.equal(gen.status, 200);
+  const pl = db.prepare(`SELECT p.week, p.day, p.slot, a.group_name FROM placements p JOIN assignments a ON a.id = p.assignment_id
+                         WHERE a.course_id = ? AND a.type = 'TD' AND a.group_name IN (?, ?)`).all(course.id, g, `${g}#2`);
+  assert.ok(pl.some((x) => x.group_name === `${g}#2`), 'le 2e enseignant est placé');
+  const toM = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  for (const a of pl) for (const b of pl) {
+    if (a === b || a.week !== b.week || a.day !== b.day) continue;
+    assert.ok(toM(a.slot.slice(6)) <= toM(b.slot.slice(0, 5)) || toM(b.slot.slice(6)) <= toM(a.slot.slice(0, 5)), 'mêmes étudiants : pas en même temps');
+  }
+  const v = await api('GET', '/api/admin/planning?level=BUT1');
+  assert.ok(v.body.sessions.filter((s) => s.code === course.code && s.type === 'TD').every((s) => !String(s.group).includes('#')));
+  const x = await fetch(`${base}/api/admin/export-repartition.csv`, { headers: { cookie } }).catch(() => null);
+  if (x && x.status === 200) assert.match(await x.text(), /2e enseignant/);
+});

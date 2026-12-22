@@ -44,7 +44,8 @@ export function loadContext(campaignId) {
   const teachers = new Map(db.prepare('SELECT id, last_name, first_name, email, status FROM teachers').all().map((t) => [t.id, t]));
   // CM assuré à plusieurs (« TD1,TD2#2 ») : même public, un enseignant par affectation → public sans le « #n ».
   const assignments = db.prepare('SELECT id, course_id AS courseId, type, group_name AS groupName, teacher_id AS teacherId, hours, per_week AS perWeek, sync_group AS syncGroup FROM assignments WHERE campaign_id = ?').all(campaignId)
-    .map((a) => (a.type === 'CM' ? { ...a, part: cmPart(a.groupName), groupName: cmAudience(a.groupName) } : a));
+    // « #2 » : 2e enseignant sur le même public (CM partagé, SAÉ à plusieurs sur un groupe) : mêmes étudiants
+    .map((a) => ({ ...a, part: cmPart(a.groupName), groupName: cmAudience(a.groupName) }));
   const drafts = new Map();
   const submittedAt = new Map();
   for (const r of db.prepare('SELECT teacher_id, data, submitted_at FROM responses WHERE campaign_id = ?').all(campaignId)) {
