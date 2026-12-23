@@ -116,11 +116,19 @@ export default function AdminCalendar() {
           <p className="text-sm text-slate-500">Respectées par la génération automatique et par les trois scénarios ; signalées en rouge si une séance déplacée à la main ne les respecte pas.</p>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Pause déjeuner minimale (entre 11h30 et 14h)" hint="Pour les étudiants ; 0 = pas de règle">
+          <Field label="Pause déjeuner minimale" hint="Pour les étudiants ; 0 = pas de règle">
             <Select value={form.timetable.lunchMin} onChange={(v) => set({ timetable: { ...form.timetable, lunchMin: v } })}
               options={[0, 30, 45, 60, 75, 90, 105, 120].map((m) => ({ value: m, label: m ? (m % 60 ? `${Math.floor(m / 60) ? `${Math.floor(m / 60)} h ` : ''}${m % 60} min` : `${m / 60} h`) : 'Pas de règle' }))} />
           </Field>
-          <Field label="Heures de cours maximum par jour" hint="Par groupe d’étudiants et par enseignant ; 0 = pas de limite">
+          <Field label="Pause déjeuner : à partir de" hint="Début de la fenêtre où doit tenir la pause">
+            <Select value={form.timetable.lunchFrom || '11:30'} onChange={(v) => set({ timetable: { ...form.timetable, lunchFrom: v } })}
+              options={['11:00', '11:15', '11:30', '11:45', '12:00', '12:30'].map((t) => ({ value: t, label: t.replace(':', 'h') }))} />
+          </Field>
+          <Field label="Pause déjeuner : jusqu’à" hint="Fin de la fenêtre où doit tenir la pause">
+            <Select value={form.timetable.lunchTo || '14:00'} onChange={(v) => set({ timetable: { ...form.timetable, lunchTo: v } })}
+              options={['13:00', '13:30', '14:00', '14:30', '15:00'].map((t) => ({ value: t, label: t.replace(':', 'h') }))} />
+          </Field>
+          <Field label="Heures de cours maximum par jour" hint="Seulement le temps des séances programmées, pauses non comptées ; par groupe d’étudiants et par enseignant ; 0 = pas de limite">
             <Select value={form.timetable.maxDailyHours} onChange={(v) => set({ timetable: { ...form.timetable, maxDailyHours: v } })}
               options={[0, 4, 5, 6, 7, 8, 9, 10].map((h) => ({ value: h, label: h ? `${h} h` : 'Pas de limite' }))} />
           </Field>

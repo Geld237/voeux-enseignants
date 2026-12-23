@@ -537,7 +537,9 @@ async function installUpdate() {
       });
     }
   } catch {
-    if (updateState.status !== 'ready') { shell.openExternal(RELEASES_URL); return; }
+    // vérification impossible (hors ligne…) : on installe quand même la version déjà téléchargée
+    if (!downloaded) { shell.openExternal(RELEASES_URL); return; }
+    sendUpdateState({ status: 'ready', version: downloaded });
   }
   setImmediate(() => {
     try {

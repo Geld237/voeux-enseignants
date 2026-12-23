@@ -545,7 +545,8 @@ export const withCmPart = (audience, part) => (part > 1 ? `${audience}#${part}` 
  * Règles de l'emploi du temps (Calendrier → « Règles de l'emploi du temps »), avec leurs valeurs par défaut :
  * pause déjeuner minimale (entre 11h30 et 14h) pour les étudiants et les enseignants, heures de cours maximum par jour.
  */
-export const TIMETABLE_DEFAULTS = { lunchMin: 60, maxDailyHours: 8, teacherLunch: true, useRooms: true, roomMode: 'all' };
+// lunchFrom / lunchTo : fenêtre où doit se trouver la pause déjeuner (réglable, 11h30-14h par défaut)
+export const TIMETABLE_DEFAULTS = { lunchMin: 60, lunchFrom: '11:30', lunchTo: '14:00', maxDailyHours: 8, teacherLunch: true, useRooms: true, roomMode: 'all' };
 /**
  * Salles à la génération (roomMode) :
  *  - 'all'       : tous les besoins de salle des fiches (capacité, équipements, salles préférées) ;

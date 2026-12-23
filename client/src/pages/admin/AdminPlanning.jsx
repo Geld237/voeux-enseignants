@@ -403,7 +403,7 @@ export default function AdminPlanning() {
         )}
         {data.rules && (
           <Link to="../calendrier#regles-edt" className="text-[12px] text-slate-500 hover:underline" title="Modifier les règles (Calendrier › Règles de l’emploi du temps)">
-            Règles : pause déjeuner {data.rules.lunchMin ? `≥ ${fmtH(data.rules.lunchMin / 60)}` : 'libre'} · {data.rules.maxDailyHours ? `${data.rules.maxDailyHours} h de cours max par jour` : 'pas de maximum par jour'} — modifier
+            Règles : pause déjeuner {data.rules.lunchMin ? `≥ ${fmtH(data.rules.lunchMin / 60)} entre ${(data.rules.lunchFrom || '11:30').replace(':', 'h')} et ${(data.rules.lunchTo || '14:00').replace(':', 'h')}` : 'libre'} · {data.rules.maxDailyHours ? `${data.rules.maxDailyHours} h de cours max par jour (hors pauses)` : 'pas de maximum par jour'} — modifier
           </Link>
         )}
         {data.total > 0 && (
@@ -549,7 +549,7 @@ export default function AdminPlanning() {
                         {Array.from({ length: rows }, (_, i) => (
                           (top + i * STEP) % 30 === 0 && <div key={i} className={`absolute inset-x-0 border-t ${(top + i * STEP) % 60 === 0 ? 'border-slate-200' : 'border-dashed border-slate-100'}`} style={{ top: i * ROW }} />
                         ))}
-                        {[11 * 60 + 30].map((m) => <div key={m} className="pointer-events-none absolute inset-x-0 bg-amber-50/60" style={{ top: ((m - top) / STEP) * ROW, height: (150 / STEP) * ROW }} title="Fenêtre du déjeuner" />)}
+                        {(data.rules?.lunchMin === 0 ? [] : [toMin(data.rules?.lunchFrom || '11:30')]).map((m) => <div key={m} className="pointer-events-none absolute inset-x-0 bg-amber-50/60" style={{ top: ((m - top) / STEP) * ROW, height: ((toMin(data.rules?.lunchTo || '14:00') - m) / STEP) * ROW }} title="Fenêtre du déjeuner" />)}
                         {data.room?.busy.filter((b) => b.day === d.key).map((b) => {
                           const sp = span(b.slot);
                           return <div key={b.slot} className="pointer-events-none absolute inset-x-0 rounded-sm border border-slate-300 bg-[repeating-linear-gradient(45deg,#e2e8f0_0_4px,transparent_4px_9px)]"
@@ -896,7 +896,7 @@ function OrderDialog({ order, onClose }) {
           <thead><tr className="border-b text-left text-slate-500">
             <th className="py-1 pr-2">#</th><th className="pr-2">Enseignant</th><th className="pr-2">Contrainte fixe</th>
             <th className="pr-2" title="Heures à placer ÷ heures disponibles">Taux de contrainte</th><th className="pr-2">Salle rare</th>
-            <th className="pr-2">Charge</th><th className="pr-2">Continuité</th><th>Statut</th>
+            <th className="pr-2">Charge</th><th>Statut</th>
           </tr></thead>
           <tbody>{order.rows.map((r) => (
             <tr key={r.rank} className="border-b border-slate-100">
@@ -906,7 +906,6 @@ function OrderDialog({ order, onClose }) {
               <td className={`pr-2 ${r.tension >= 50 ? 'font-semibold text-red-700' : r.tension >= 25 ? 'text-amber-700' : ''}`}>{r.tension} %</td>
               <td className="pr-2">{r.rare ? 'Oui' : ''}</td>
               <td className="pr-2">{fmtH(r.charge)}</td>
-              <td className="pr-2">{r.keep ? 'Oui' : ''}</td>
               <td>{STATUS[r.status]}</td>
             </tr>
           ))}</tbody>

@@ -57,7 +57,7 @@ export default function AdminTeachers() {
   const [query, setQuery] = useState('');
   // Tri par colonne (croissant / décroissant) et colonnes affichées, gardés d'une fois sur l'autre
   const [sort, setSort] = useState(() => { try { return JSON.parse(localStorage.getItem('teachers:sort')) || null; } catch { return null; } });
-  const [hiddenCols, setHiddenCols] = useState(() => { try { return JSON.parse(localStorage.getItem('teachers:hidden')) || []; } catch { return []; } });
+  const [hiddenCols, setHiddenCols] = useState(() => { try { const v = JSON.parse(localStorage.getItem('teachers:hidden')); return Array.isArray(v) ? v : []; } catch { return []; } });
   const setSortKeep = (v) => { setSort(v); try { localStorage.setItem('teachers:sort', JSON.stringify(v)); } catch { /* stockage indisponible */ } };
   const toggleCol = (k) => { const v = hiddenCols.includes(k) ? hiddenCols.filter((x) => x !== k) : [...hiddenCols, k]; setHiddenCols(v); try { localStorage.setItem('teachers:hidden', JSON.stringify(v)); } catch { /* idem */ } };
   const show = (k) => !hiddenCols.includes(k);
@@ -276,18 +276,17 @@ export default function AdminTeachers() {
         <table className="w-full text-sm">
           <thead className="text-left text-[12px] text-slate-500 uppercase">
             <tr className="border-b border-black/5">
-              {show('name') && <Th k="name" label="Enseignant" />}
-              {show('state') && <Th k="state" label="Fiche" />}
-              {show('status') && <Th k="status" label="Statut" />}
-              {show('order') && (
-                <Th k="order" label="Ordre de placement" title="Ordre dans lequel les enseignants sont placés par la génération de l’emploi du temps (1 = choisit ses créneaux en premier). ↑ ↓ ou un clic sur le rang pour le modifier.">
-                  {data.placementManual && <button type="button" disabled={action.busy} className="rounded px-1 text-[11px] font-semibold normal-case text-amber-800 hover:bg-amber-50" title="Revenir à l’ordre calculé automatiquement" onClick={() => saveOrder(null)}>auto</button>}
-                </Th>
-              )}
-              {show('wishes') && <Th k="wishes" label="Vœux" right />}
-              {show('assigned') && <Th k="assigned" label="Affecté / service" right />}
-              {show('levels') && <Th k="levels" label="Niveaux" title="Niveaux de BUT où l’enseignant intervient d’après sa fiche de vœux" />}
-              {show('invited') && <Th k="invited" label="Invité le" />}
+              {show('name') && Th({ k: "name",  label: "Enseignant" })}
+              {show('state') && Th({ k: "state",  label: "Fiche" })}
+              {show('status') && Th({ k: "status",  label: "Statut" })}
+              {show('order') && Th({
+                k: 'order', label: 'Ordre de placement', title: 'Ordre dans lequel les enseignants sont placés par la génération de l’emploi du temps (1 = choisit ses créneaux en premier). ↑ ↓ ou un clic sur le rang pour le modifier.',
+                children: data.placementManual && <button type="button" disabled={action.busy} className="rounded px-1 text-[11px] font-semibold normal-case text-amber-800 hover:bg-amber-50" title="Revenir à l’ordre calculé automatiquement" onClick={() => saveOrder(null)}>auto</button>,
+              })}
+              {show('wishes') && Th({ k: "wishes",  label: "Vœux", right: true })}
+              {show('assigned') && Th({ k: "assigned",  label: "Affecté / service", right: true })}
+              {show('levels') && Th({ k: "levels",  label: "Niveaux",  title: "Niveaux de BUT où l’enseignant intervient d’après sa fiche de vœux" })}
+              {show('invited') && Th({ k: "invited",  label: "Invité le" })}
               <th className="px-3 py-3" />
             </tr>
           </thead>

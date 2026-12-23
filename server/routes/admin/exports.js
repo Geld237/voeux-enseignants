@@ -15,6 +15,14 @@ const router = Router();
 const extraParts = (course, type, g) => course.assignments
   .filter((a) => a.type === type && a.groupName.startsWith(`${g}#`)).map((a) => [type, a.groupName]);
 const partLabel = (g) => { const m = String(g).match(/^(.*)#(\d+)$/); return m ? `${m[1]} (${m[2]}e enseignant)` : g; };
+const audienceOf = (g) => String(g || '').replace(/#\d+$/, '');
+/** Libellé du public : « TD1+TD2 », « Promotion », avec « (2e enseignant) » pour un CM ou un groupe partagé. */
+const cmPartLabel = (type, g) => {
+  const nth = String(g || '').match(/#(\d+)$/)?.[1];
+  const aud = audienceOf(g);
+  const base = aud ? (type === 'CM' ? aud.split(',').join('+') : aud) : 'Promotion';
+  return nth ? `${base} (${nth}e enseignant)` : base;
+};
 
 /** Cellule CSV : neutralise les formules (= + - @ en tête, injection dans Excel) puis échappe. */
 const csvCell = (v) => {
@@ -59,8 +67,8 @@ router.get('/export-repartition.csv', (_req, res) => {
       const pn = { CM: course.pnCm, TD: course.pnTd, TP: course.pnTp }[type];
       lines.push([
         course.semester, course.parcours || 'Tronc commun', course.code, course.apogee, course.title, type,
-        group ? (type === 'CM' ? group.split(',').join('+') : partLabel(group)) : 'Promotion',
-        group ? (type === 'CM' ? group.split(',').reduce((n, g) => n + (sizes.get(`${course.semester}/${g}`) || 0), 0) : sizes.get(`${course.semester}/${group.replace(/#\d+$/, '')}`) ?? '') : '', t ? `${t.last_name} ${t.first_name}` : 'À affecter', t?.email || '',
+        cmPartLabel(type, group),
+        audienceOf(group) ? (type === 'CM' ? audienceOf(group).split(',').reduce((n, g) => n + (sizes.get(`${course.semester}/${g}`) || 0), 0) : sizes.get(`${course.semester}/${audienceOf(group)}`) ?? '') : '', t ? `${t.last_name} ${t.first_name}` : 'À affecter', t?.email || '',
         a ? frNum(a.hours) : '', frNum(pn), !a ? 'non affecté' : course.orphanAssignments.includes(a) ? 'groupe supprimé' : 'affecté',
       ]);
     }
@@ -94,7 +102,7 @@ router.get('/export.csv', (_req, res) => {
           iv.type === 'CM' ? 'promotion' : iv.groups.length ? iv.groups.join(' ') : `${iv.anyGroups} au choix`,
           frNum(iv.hoursPerGroup), frNum(iv.sessionLength), Math.ceil(iv.hoursPerGroup / iv.sessionLength - 1e-9),
           iv.anyWeeks ? 'indifférent' : formatWeeks(iv.weeks, c.config), (w.preferredRooms || []).join(' '),
-          mine.map((a) => a.group_name || 'promotion').join(' '), frNum(mine.reduce((s, a) => s + a.hours, 0) || ''),
+          mine.map((a) => (a.group_name ? partLabel(a.group_name).replace(/^#(\d+)$/, 'promotion ($1e enseignant)') : 'promotion')).join(' '), frNum(mine.reduce((s, a) => s + a.hours, 0) || ''),
         ]);
       }
     }

@@ -242,7 +242,7 @@ function CourseDetail({ course, data, run, onCourse, onCourses, onDeleted }) {
   const withParts = (type, list) => list.flatMap((g) => [g, ...[...new Set([
     ...course.assignments.filter((a) => a.type === type && a.groupName.startsWith(`${g}#`)).map((a) => a.groupName),
     ...pendingParts.filter((p) => p.type === type && p.group.startsWith(`${g}#`)).map((p) => p.group),
-  ])].sort()]);
+  ])].sort((x, y) => Number(x.split('#')[1]) - Number(y.split('#')[1]))]);
   const addPart = (type, g) => {
     const used = withParts(type, [g]).map((x) => Number(String(x).match(/#(\d+)$/)?.[1] || 1));
     setPendingParts((p) => [...p, { type, group: `${g}#${Math.max(...used, 1) + 1}` }]);

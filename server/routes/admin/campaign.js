@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { db } from '../../db/connection.js';
 import * as R from '../../lib/responses.js';
 import { WEEK_KINDS } from '../../../shared/calendar.js';
+import { TIMETABLE_DEFAULTS } from '../../../shared/schemas.js';
 import { campaignOf, conflict, parse, str } from './common.js';
 import { remapResponsesTo } from '../../db/seed.js';
 
@@ -50,6 +51,8 @@ const campaignSchema = z.object({
   // Règles de l'emploi du temps (pause déjeuner minimale, heures de cours max par jour) — voir TIMETABLE_DEFAULTS
   timetable: z.object({
     lunchMin: z.number().int().min(0).max(150),
+    lunchFrom: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
+    lunchTo: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(),
     maxDailyHours: z.number().min(0).max(12),
     teacherLunch: z.boolean().default(true),
     useRooms: z.boolean().default(true), // false : les salles sont trouvées ailleurs, pas d'attribution ni de contrôle
@@ -70,6 +73,11 @@ router.put('/campaign', (req, res) => {
   const nums = data.weeks.map((w) => w.week);
   if (new Set(nums).size !== nums.length) return conflict(res, 'Une même semaine apparaît deux fois : le calendrier doit couvrir moins d’un an.');
   if (data.closesAt <= data.opensAt) return conflict(res, 'La date de clôture doit être après la date d’ouverture.');
+  if (data.timetable) {
+    const tt = { ...TIMETABLE_DEFAULTS, ...data.timetable };
+    const m = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+    if (m(tt.lunchTo) - m(tt.lunchFrom) < (tt.lunchMin || 0)) return conflict(res, 'La fenêtre du déjeuner est plus courte que la pause minimale demandée.');
+  }
   if (data.publicHolidays.some((h) => h.to && h.to < h.date)) return conflict(res, 'Période sans cours : la date de fin est avant la date de début.');
   data.publicHolidays = data.publicHolidays.map(({ to, ...h }) => (to && to > h.date ? { ...h, to } : h)); // « au » = « du » : un seul jour
   if (new Set(data.publicHolidays.map((h) => `${h.date}|${(h.levels || []).join(',')}`)).size !== data.publicHolidays.length) return conflict(res, 'Un même jour (ou début de période) est déclaré deux fois pour les mêmes niveaux.');

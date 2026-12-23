@@ -543,13 +543,13 @@ test('2.6 : règles réglables — pause déjeuner ≥ 1 h et 8 h de cours max p
   const bad = await api('PUT', '/api/admin/campaign', { ...base, timetable: { lunchMin: 60, maxDailyHours: 20 } });
   assert.equal(bad.status, 422);
   const v = await api('GET', '/api/admin/planning?level=BUT1');
-  assert.deepEqual(v.body.rules, { lunchMin: 60, maxDailyHours: 8, teacherLunch: true, useRooms: true, roomMode: 'all' });
+  assert.deepEqual(v.body.rules, { lunchMin: 60, lunchFrom: '11:30', lunchTo: '14:00', maxDailyHours: 8, teacherLunch: true, useRooms: true, roomMode: 'all' });
 });
 
 test('2.6.1 : ordre de placement (contraintes fixes, taux de contrainte, salle rare, charge, continuité, statut, date)', async () => {
   const r = await api('GET', '/api/admin/planning/order?level=BUT1');
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.equal(r.body.criteria.length, 7);
+  assert.equal(r.body.criteria.length, 5);
   assert.ok(r.body.rows.length > 0);
   assert.deepEqual(r.body.rows.map((x) => x.rank), r.body.rows.map((_, i) => i + 1));
   const cm = r.body.rows.findIndex((x) => x.fixed === 'CM');
@@ -719,4 +719,66 @@ test('2.6.9 : trois modes de salles et verrouillage par niveau', async () => {
   r = await api('POST', '/api/admin/planning/lock-level', { level: 'BUT1', locked: false });
   assert.equal(r.body.locked, 0);
   assert.equal((await api('PUT', '/api/admin/planning/room-mode', { roomMode: 'xx' })).status, 422);
+});
+
+test('2.6.10 : fenêtre du déjeuner réglable (dès 11h), ordre de placement sans continuité ni date', async () => {
+  const cur = await api('GET', '/api/admin/campaign');
+  const c = cur.body.campaign || cur.body;
+  const cfg = c.config;
+  const base = { label: c.label, opensAt: c.opensAt, closesAt: c.closesAt, weeks: cfg.weeks, slots: cfg.slots, saeFromWeek: cfg.saeFromWeek ?? null, publicHolidays: cfg.publicHolidays || [] };
+  const tt = { lunchMin: 60, lunchFrom: '11:00', lunchTo: '13:30', maxDailyHours: 8, teacherLunch: true, useRooms: true, roomMode: 'all' };
+  assert.equal((await api('PUT', '/api/admin/campaign', { ...base, timetable: tt })).status, 200);
+  assert.equal((await api('PUT', '/api/admin/campaign', { ...base, timetable: { ...tt, lunchFrom: '13:00', lunchTo: '13:30' } })).status, 409);
+  const v = await api('GET', '/api/admin/planning?level=BUT1');
+  assert.equal(v.body.rules.lunchFrom, '11:00');
+  await api('POST', '/api/admin/planning/generate', { level: 'all' });
+  const toM = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const rows = db.prepare(`SELECT p.week, p.day, p.slot, p.kind, a.teacher_id FROM placements p JOIN assignments a ON a.id = p.assignment_id`).all();
+  const byT = new Map();
+  for (const r of rows.filter((x) => x.kind !== 'eval')) {
+    const k = `${r.teacher_id}|${r.week}|${r.day}`;
+    if (!byT.has(k)) byT.set(k, []);
+    byT.get(k).push({ start: toM(r.slot.slice(0, 5)), end: toM(r.slot.slice(6)) });
+  }
+  for (const [k, iv] of byT) {
+    if (!iv.some((x) => x.start < 810 && x.end > 660)) continue;
+    let cursor = 660; let best = 0;
+    for (const x of [...iv].sort((p, q) => p.start - q.start)) { if (x.end <= 660 || x.start >= 810) continue; best = Math.max(best, Math.max(660, x.start) - cursor); cursor = Math.max(cursor, Math.min(810, x.end)); }
+    best = Math.max(best, 810 - cursor);
+    assert.ok(best >= 60, `${k} : pause de ${best} min entre 11h et 13h30`);
+    assert.ok(iv.reduce((s, x) => s + x.end - x.start, 0) <= 480, `${k} : plus de 8 h de cours`);
+  }
+  const o = await api('GET', '/api/admin/planning/order?level=BUT1');
+  assert.equal(o.body.criteria.length, 5);
+  assert.ok(!o.body.criteria.some((x) => /Continuité|Date de remise/.test(x)));
+  assert.equal((await api('PUT', '/api/admin/campaign', { ...base, timetable: { ...tt, lunchFrom: '11:30', lunchTo: '14:00' } })).status, 200);
+});
+
+test('2.6.10 (vérification) : un groupe renommé ou supprimé emporte ses autres enseignants, exports sans « #2 »', async () => {
+  const course = db.prepare("SELECT * FROM courses WHERE semester = 'S1' LIMIT 1").get();
+  const [t1, t2] = db.prepare('SELECT id FROM teachers LIMIT 2').all();
+  const g = db.prepare("SELECT * FROM groups WHERE semester = 'S1' AND type = 'TD' ORDER BY id DESC LIMIT 1").get();
+  for (const [gn, t] of [[g.name, t1.id], [`${g.name}#2`, t2.id]]) {
+    await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TD', groupName: gn, teacherId: t, hours: 4 });
+  }
+  const csv = await (await fetch(`${base}/api/admin/export-repartition.csv`, { headers: { cookie } })).text();
+  assert.ok(!/;#\d+;|[A-Za-z0-9]#\d+;/.test(csv), 'pas de « #2 » brut dans l’export');
+  const imp = await api('GET', `/api/admin/groups/${g.id}/impact`);
+  assert.equal(imp.status, 200);
+  assert.ok(imp.body.assignments >= 2);
+  const r = await api('PUT', `/api/admin/groups/${g.id}`, { semester: g.semester, name: `${g.name}X`, type: 'TD', parcours: g.parcours, size: g.size });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  {
+    const names = db.prepare('SELECT group_name FROM assignments WHERE course_id = ? AND type = ?').all(course.id, 'TD').map((x) => x.group_name);
+    assert.ok(names.includes(`${g.name}X#2`) && !names.includes(`${g.name}#2`), JSON.stringify(names));
+  }
+  const del = await api('DELETE', `/api/admin/groups/${g.id}`);
+  assert.equal(del.status, 200);
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM assignments WHERE group_name LIKE ?').get(`${g.name}X%`).n, 0, 'parts supprimées avec le groupe');
+  const cur = await api('GET', '/api/admin/campaign');
+  const c = cur.body.campaign || cur.body;
+  const cfg = c.config;
+  const base2 = { label: c.label, opensAt: c.opensAt, closesAt: c.closesAt, weeks: cfg.weeks, slots: cfg.slots, saeFromWeek: cfg.saeFromWeek ?? null, publicHolidays: cfg.publicHolidays || [] };
+  assert.equal((await api('PUT', '/api/admin/campaign', { ...base2, timetable: { lunchMin: 60, maxDailyHours: 8, lunchFrom: '13:45' } })).status, 409);
+  assert.equal((await api('PUT', '/api/admin/campaign', { ...base2, timetable: { lunchMin: 60, maxDailyHours: 8, lunchFrom: '99:99', lunchTo: '99:99' } })).status, 422);
 });

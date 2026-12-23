@@ -95,9 +95,9 @@ router.delete('/groups/:id', (req, res) => {
   let removed = 0;
   db.transaction(() => {
     removed = db.prepare(
-      `DELETE FROM assignments WHERE campaign_id = ? AND group_name = ?
+      `DELETE FROM assignments WHERE campaign_id = ? AND (group_name = ? OR group_name GLOB ?)
          AND course_id IN (SELECT id FROM courses WHERE campaign_id = ? AND semester = ?)`
-    ).run(c.id, g.name, c.id, g.semester).changes;
+    ).run(c.id, g.name, `${globSafe(g.name)}#[0-9]*`, c.id, g.semester).changes; // avec ses autres enseignants (« TD1#2 »)
     // sous-groupes d'un TP supprimé : supprimés aussi (avant le TP) ; ils disparaissent des groupes de langue
     const gone = [g.name];
     if (g.type === 'TP' && !g.kind) {
@@ -121,9 +121,9 @@ router.get('/groups/:id/impact', (req, res) => {
   const g = db.prepare('SELECT * FROM groups WHERE id = ? AND campaign_id = ?').get(Number(req.params.id), c.id);
   if (!g) return res.status(404).json({ error: 'not_found' });
   const assignments = db.prepare(
-    `SELECT COUNT(*) n FROM assignments WHERE campaign_id = ? AND group_name = ?
+    `SELECT COUNT(*) n FROM assignments WHERE campaign_id = ? AND (group_name = ? OR group_name GLOB ?)
        AND course_id IN (SELECT id FROM courses WHERE campaign_id = ? AND semester = ?)`
-  ).get(c.id, g.name, c.id, g.semester).n;
+  ).get(c.id, g.name, `${globSafe(g.name)}#[0-9]*`, c.id, g.semester).n;
   const tps = db.prepare('SELECT COUNT(*) n FROM groups WHERE parent_id = ?').get(g.id).n;
   res.json({ assignments, tps });
 });
@@ -184,6 +184,9 @@ router.post('/groups/generate', (req, res) => {
   res.json({ created, skipped, groups: R.getGroups(c.id) });
 });
 
+/** Nom de groupe utilisable dans un motif GLOB (les caractères spéciaux sont échappés entre crochets). */
+const globSafe = (s) => String(s).replace(/[*?[\]]/g, (ch) => `[${ch}]`);
+
 function renameGroupEverywhere(campaignId, semester, oldName, newName) {
   // CM sur une partie des groupes (« TD1,TD2 ») et membres des groupes de langue
   // (« TD1,TD2#2 » : 2e enseignant du même CM, suffixe gardé)
@@ -200,6 +203,11 @@ function renameGroupEverywhere(campaignId, semester, oldName, newName) {
     `UPDATE assignments SET group_name = ? WHERE campaign_id = ? AND group_name = ?
        AND course_id IN (SELECT id FROM courses WHERE campaign_id = ? AND semester = ?)`
   ).run(newName, campaignId, oldName, campaignId, semester);
+  // autres enseignants du même groupe (« TD1#2 » → « TDX#2 »), et CM sur ce seul groupe
+  for (const a of db.prepare(`SELECT id, group_name FROM assignments WHERE campaign_id = ? AND group_name GLOB ?
+                                 AND course_id IN (SELECT id FROM courses WHERE campaign_id = ? AND semester = ?)`).all(campaignId, `${globSafe(oldName)}#[0-9]*`, campaignId, semester)) {
+    db.prepare('UPDATE assignments SET group_name = ? WHERE id = ?').run(newName + a.group_name.slice(oldName.length), a.id);
+  }
   const courseIds = new Set(db.prepare('SELECT id FROM courses WHERE campaign_id = ? AND semester = ?').all(campaignId, semester).map((x) => x.id));
   for (const r of db.prepare('SELECT id, data FROM responses WHERE campaign_id = ?').all(campaignId)) {
     const d = safeJson(r.data, {}, 'fiche enseignant') || {};

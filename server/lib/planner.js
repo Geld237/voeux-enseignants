@@ -296,10 +296,14 @@ function buildState(ctx, placements) {
 
 /* ---------- règles d'une séance candidate ---------- */
 
-/** Plus grand temps libre (minutes) dans la fenêtre du déjeuner 11h30-14h, compte tenu des cours de la journée. */
+/** Fenêtre du déjeuner réglée (Calendrier › Règles de l'emploi du temps), en minutes : { W0, W1 }. */
+let LUNCH_WINDOW = { W0: 11 * 60 + 30, W1: 14 * 60 };
+const lunchWindowOf = (rules) => ({ W0: toMin(rules.lunchFrom || '11:30'), W1: toMin(rules.lunchTo || '14:00') });
+const lunchLabel = () => `entre ${hh(LUNCH_WINDOW.W0)} et ${hh(LUNCH_WINDOW.W1)}`;
+const hh = (m) => `${Math.floor(m / 60)}h${m % 60 ? String(m % 60).padStart(2, '0') : ''}`;
+/** Plus grand temps libre (minutes) dans la fenêtre du déjeuner, compte tenu des cours de la journée. */
 function lunchGap(intervals) {
-  const W0 = 11 * 60 + 30;
-  const W1 = 14 * 60;
+  const { W0, W1 } = LUNCH_WINDOW;
   let cursor = W0;
   let best = 0;
   for (const x of [...intervals].sort((p, q) => p.start - q.start)) {
@@ -311,11 +315,12 @@ function lunchGap(intervals) {
 }
 /** Pause déjeuner minimale par défaut (réglable : Calendrier → Règles de l'emploi du temps). */
 export const LUNCH_MIN = 60;
-/** Pause des étudiants : dès que la journée touche la plage 11h30-14h, au moins `lunchMin` minutes libres (réglage, 1 h par défaut). */
+/** Pause des étudiants : dès que la journée touche la fenêtre du déjeuner (11h30-14h par défaut), au moins `lunchMin` minutes libres (réglage, 1 h par défaut). */
 export function studentLunchNeeded(intervals, lunchMin = LUNCH_MIN) {
-  const touches = intervals.some((x) => x.start < 14 * 60 && x.end > 11 * 60 + 30);
+  const touches = intervals.some((x) => x.start < LUNCH_WINDOW.W1 && x.end > LUNCH_WINDOW.W0);
   return touches ? lunchMin : 0;
 }
+// Heures de cours de la journée : seulement le temps des séances (les pauses et les trous ne comptent pas)
 const dayMinutes = (intervals) => intervals.reduce((s, x) => s + (x.end - x.start), 0);
 
 /**
@@ -379,11 +384,12 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {})
     add('quarterBreak', 'L’enseignant a demandé une pause entre deux cours.');
   }
   const rules = timetableRules(cfg);
+  LUNCH_WINDOW = lunchWindowOf(rules);
   const asked = org.lunch && org.lunch !== 'none' ? Number(org.lunch) : 0;
   // pause déjeuner de l'enseignant : celle du réglage (pour tous), ou plus si sa fiche le demande
-  const ruleLunch = rules.teacherLunch && rules.lunchMin && [...today, cand].some((x) => x.start < 14 * 60 && x.end > 11 * 60 + 30) ? rules.lunchMin : 0;
-  if (ruleLunch && lunchGap([...today, cand]) < ruleLunch) add('lunchRule', `L’enseignant n’aurait pas ${ruleLunch} min de pause déjeuner (entre 11h30 et 14h).`);
-  else if (asked > ruleLunch && lunchGap([...today, cand]) < asked) add('teacherLunch', `L’enseignant a demandé ${asked} min de pause déjeuner (entre 11h30 et 14h).`);
+  const ruleLunch = rules.teacherLunch && rules.lunchMin && [...today, cand].some((x) => x.start < LUNCH_WINDOW.W1 && x.end > LUNCH_WINDOW.W0) ? rules.lunchMin : 0;
+  if (ruleLunch && lunchGap([...today, cand]) < ruleLunch) add('lunchRule', `L’enseignant n’aurait pas ${ruleLunch} min de pause déjeuner (${lunchLabel()}).`);
+  else if (asked > ruleLunch && lunchGap([...today, cand]) < asked) add('teacherLunch', `L’enseignant a demandé ${asked} min de pause déjeuner (${lunchLabel()}).`);
   // heures de cours maximum par jour (réglage) : enseignant
   const maxDay = rules.maxDailyHours ? rules.maxDailyHours * 60 : 0;
   if (maxDay && !isEval && dayMinutes([...today.filter((x) => !x.eval), cand]) > maxDay) add('maxDaily', `Plus de ${rules.maxDailyHours} h de cours dans la journée pour l’enseignant.`);
@@ -737,14 +743,12 @@ export const PRIORITY_CRITERIA = [
   'Taux de contrainte de l’enseignant : heures à placer ÷ heures disponibles dans la semaine',
   'Salle rare (informatique, hybride, grande salle) ou peu de salles adaptées',
   'Charge : volume total de l’enseignant dans la répartition',
-  'Continuité : « garder l’organisation de l’an dernier » coché dans la fiche',
   'Statut : titulaires, puis contractuels et ATER, puis doctorants et vacataires',
-  'Date de remise de la fiche',
 ];
 
 /**
  * Ordre dans lequel les enseignements sont placés (le premier choisit ses créneaux en premier).
- * Critères, dans l'ordre : contraintes fixes, taux de contrainte, salle rare, charge, continuité, statut, date de remise.
+ * Critères, dans l'ordre : contraintes fixes, taux de contrainte, salle rare, charge, statut.
  */
 function placementPriority(ctx, jobs) {
   const slotH = (() => {
@@ -800,9 +804,7 @@ function placementPriority(ctx, jobs) {
       || (Math.abs(a.tension - b.tension) > 0.02 ? b.tension - a.tension : 0)
       || a.rare - b.rare
       || b.charge - a.charge
-      || a.keep - b.keep
       || a.status - b.status
-      || (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)
       || b.remaining - a.remaining;
   };
   return { compare, info };
