@@ -371,9 +371,39 @@ export default function AdminPlanning() {
         <Button variant="ghost" size="sm" disabled={action.busy} onClick={() => compare('all')}>3 scénarios, tous niveaux</Button>
         <Button variant="ghost" size="sm" disabled={action.busy} title="Dans quel ordre les enseignants sont placés, et pourquoi"
           onClick={() => run(() => api('GET', `/api/admin/planning/order?level=${encodeURIComponent(data.level)}`), null).then((r) => r && setOrder({ level: data.level, ...r }))}>Ordre de placement</Button>
+        {data.rules && !data.room && (
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5 text-[13px] text-slate-700" title="S’applique à la prochaine génération (et aux scénarios). Les séances verrouillées gardent leur salle.">
+              Salles :
+              <select aria-label="Salles à la génération" className="rounded-lg px-2 py-1 text-[13px] ring-1 ring-slate-300" value={data.rules.roomMode || 'all'} disabled={action.busy}
+                onChange={(e) => run(() => api('PUT', '/api/admin/planning/room-mode', { roomMode: e.target.value }), 'Mode de salles enregistré : il s’applique à la prochaine génération.')
+                  .then((r) => r && setData((d) => ({ ...d, rules: r.rules })))}>
+                <option value="all">selon les vœux</option>
+                <option value="essential">CM en amphi + informatique</option>
+                <option value="none">sans salle pour tous</option>
+              </select>
+            </label>
+            {data.lockStats && (
+              <>
+                <Button size="sm" variant="secondary" disabled={action.busy || !data.lockStats.total || data.lockStats.locked === data.lockStats.total}
+                  title="Verrouille toutes les séances de ce niveau : elles ne bougeront plus aux prochaines générations (on construit niveau par niveau)"
+                  onClick={() => run(() => api('POST', '/api/admin/planning/lock-level', { level: data.level, locked: true }), `${data.level} verrouillé : passez au niveau suivant.`).then((r) => r && setData((d) => ({ ...d, lockStats: r, sessions: d.sessions.map((s) => ({ ...s, locked: true })) })))}>
+                  🔒 Verrouiller {data.level}{data.lockStats.total ? ` (${data.lockStats.locked}/${data.lockStats.total})` : ''}
+                </Button>
+                {data.lockStats.locked > 0 && (
+                  <Button size="sm" variant="ghost" disabled={action.busy}
+                    onClick={() => window.confirm(`Déverrouiller toutes les séances de ${data.level} ? Elles pourront être déplacées par la prochaine génération.`)
+                      && run(() => api('POST', '/api/admin/planning/lock-level', { level: data.level, locked: false }), `${data.level} déverrouillé.`).then((r) => r && setData((d) => ({ ...d, lockStats: r, sessions: d.sessions.map((s) => ({ ...s, locked: false })) })))}>
+                    Déverrouiller
+                  </Button>
+                )}
+              </>
+            )}
+          </span>
+        )}
         {data.rules && (
           <Link to="../calendrier#regles-edt" className="text-[12px] text-slate-500 hover:underline" title="Modifier les règles (Calendrier › Règles de l’emploi du temps)">
-            Règles : pause déjeuner {data.rules.lunchMin ? `≥ ${fmtH(data.rules.lunchMin / 60)}` : 'libre'} · {data.rules.maxDailyHours ? `${data.rules.maxDailyHours} h de cours max par jour` : 'pas de maximum par jour'} · {data.rules.useRooms === false ? 'salles non prises en compte' : 'salles prises en compte'} — modifier
+            Règles : pause déjeuner {data.rules.lunchMin ? `≥ ${fmtH(data.rules.lunchMin / 60)}` : 'libre'} · {data.rules.maxDailyHours ? `${data.rules.maxDailyHours} h de cours max par jour` : 'pas de maximum par jour'} — modifier
           </Link>
         )}
         {data.total > 0 && (
@@ -571,7 +601,7 @@ export default function AdminPlanning() {
                                   <div className="truncate text-[13px] font-bold">{s.code} · {data.room && !s.group.startsWith(s.semester) ? `${s.semester} ` : ''}{s.group}</div>
                                   <div className="line-clamp-2 opacity-85">{s.title}</div>
                                   <div className="truncate font-medium">{s.teacher}</div>
-                                  <div className="truncate opacity-75">{s.online ? '💻 en ligne' : s.room ? `📍 ${s.room}` : (data.rules?.useRooms === false ? 'salle à trouver' : 'sans salle')}</div>
+                                  <div className="truncate opacity-75">{s.online ? '💻 en ligne' : s.room ? `📍 ${s.room}` : (data.rules?.roomMode === 'all' ? 'sans salle' : 'salle à trouver')}</div>
                                 </>
                               )}
                               <div onPointerDown={(e) => startDrag(e, s, 'bottom')} className="absolute inset-x-0 bottom-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 group-hover:bg-black/10" />

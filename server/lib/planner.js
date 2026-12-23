@@ -446,13 +446,20 @@ export function isOnline(ctx, a) {
   return (wishFor(ctx.drafts.get(a.teacherId), a).wish?.rooms || []).includes('online');
 }
 /** Pas de salle à chercher : cours en ligne, ou réglage « ne pas tenir compte des salles ». */
-const noRoomNeeded = (ctx, a) => timetableRules(ctx.cfg).useRooms === false || isOnline(ctx, a);
+const noRoomNeeded = (ctx, a) => {
+  const mode = timetableRules(ctx.cfg).roomMode;
+  if (mode === 'none' || isOnline(ctx, a)) return true;
+  if (mode === 'essential') return !(a.type === 'CM' || (wishFor(ctx.drafts.get(a.teacherId), a).wish?.rooms || []).includes('computer'));
+  return false;
+};
 
 function roomCandidates(ctx, a) {
   const course = ctx.courses.get(a.courseId);
   const { wish } = wishFor(ctx.drafts.get(a.teacherId), a);
   if (noRoomNeeded(ctx, a)) return { size: audienceSizeOf(a, course, ctx.groups), list: [], none: true };
-  const needs = (wish?.rooms || []).map((r) => NEED_FEATURE[r]).filter(Boolean);
+  // « CM en amphi et informatique » : un CM ne demande que la capacité (donc un amphi), les autres seulement l'informatique
+  const essential = timetableRules(ctx.cfg).roomMode === 'essential';
+  const needs = (wish?.rooms || []).filter((r) => !essential || (a.type !== 'CM' && r === 'computer')).map((r) => NEED_FEATURE[r]).filter(Boolean);
   const size = audienceSizeOf(a, course, ctx.groups);
   return {
     size,

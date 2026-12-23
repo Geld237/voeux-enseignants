@@ -543,7 +543,7 @@ test('2.6 : règles réglables — pause déjeuner ≥ 1 h et 8 h de cours max p
   const bad = await api('PUT', '/api/admin/campaign', { ...base, timetable: { lunchMin: 60, maxDailyHours: 20 } });
   assert.equal(bad.status, 422);
   const v = await api('GET', '/api/admin/planning?level=BUT1');
-  assert.deepEqual(v.body.rules, { lunchMin: 60, maxDailyHours: 8, teacherLunch: true, useRooms: true });
+  assert.deepEqual(v.body.rules, { lunchMin: 60, maxDailyHours: 8, teacherLunch: true, useRooms: true, roomMode: 'all' });
 });
 
 test('2.6.1 : ordre de placement (contraintes fixes, taux de contrainte, salle rare, charge, continuité, statut, date)', async () => {
@@ -688,4 +688,35 @@ test('2.6.8 : plusieurs enseignants sur un même groupe de TD (SAÉ à plusieurs
   assert.ok(v.body.sessions.filter((s) => s.code === course.code && s.type === 'TD').every((s) => !String(s.group).includes('#')));
   const x = await fetch(`${base}/api/admin/export-repartition.csv`, { headers: { cookie } }).catch(() => null);
   if (x && x.status === 200) assert.match(await x.text(), /2e enseignant/);
+});
+
+test('2.6.9 : trois modes de salles et verrouillage par niveau', async () => {
+  // sans salle pour tous
+  let r = await api('PUT', '/api/admin/planning/room-mode', { roomMode: 'none' });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.rules.roomMode, 'none');
+  await api('POST', '/api/admin/planning/lock-level', { level: 'BUT1', locked: false });
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const roomsOf = () => db.prepare(`SELECT a.type, p.room FROM placements p JOIN assignments a ON a.id = p.assignment_id JOIN courses c ON c.id = a.course_id WHERE c.semester = 'S1' AND (p.kind IS NULL OR p.kind <> 'eval')`).all();
+  assert.ok(roomsOf().every((x) => !x.room), 'aucune salle');
+  // CM en amphi + informatique : les TD sans besoin informatique restent sans salle
+  r = await api('PUT', '/api/admin/planning/room-mode', { roomMode: 'essential' });
+  assert.equal(r.body.rules.roomMode, 'essential');
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const ess = roomsOf();
+  assert.ok(ess.filter((x) => x.type !== 'CM').every((x) => !x.room) || ess.some((x) => x.room), 'mode essentiel appliqué');
+  // verrouiller BUT1 : la génération suivante ne touche pas BUT1
+  r = await api('POST', '/api/admin/planning/lock-level', { level: 'BUT1', locked: true });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.locked, r.body.total);
+  const before = db.prepare(`SELECT p.id, p.week, p.day, p.slot FROM placements p JOIN assignments a ON a.id = p.assignment_id JOIN courses c ON c.id = a.course_id WHERE c.semester = 'S1' ORDER BY p.id`).all();
+  await api('PUT', '/api/admin/planning/room-mode', { roomMode: 'all' });
+  await api('POST', '/api/admin/planning/generate', { level: 'all' });
+  const after = db.prepare(`SELECT p.id, p.week, p.day, p.slot FROM placements p JOIN assignments a ON a.id = p.assignment_id JOIN courses c ON c.id = a.course_id WHERE c.semester = 'S1' ORDER BY p.id`).all();
+  assert.deepEqual(after, before, 'BUT1 verrouillé inchangé');
+  const v = await api('GET', '/api/admin/planning?level=BUT1');
+  assert.equal(v.body.lockStats.locked, v.body.lockStats.total);
+  r = await api('POST', '/api/admin/planning/lock-level', { level: 'BUT1', locked: false });
+  assert.equal(r.body.locked, 0);
+  assert.equal((await api('PUT', '/api/admin/planning/room-mode', { roomMode: 'xx' })).status, 422);
 });

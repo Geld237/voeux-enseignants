@@ -66,6 +66,7 @@ router.get('/planning', (req, res) => {
     // Pour chaque séance, les groupes du filtre dont elle concerne des étudiants.
     ...(() => { const au = audienceOf(ctx, level, sessions); return { audience: au.bySession, assignmentGroups: au.byAssignment }; })(),
     rules: timetableRules(ctx.cfg),
+    lockStats: lockStats(c.id, ctx.assignments.filter((a) => ctx.courses.get(a.courseId)?.semester === level.key).map((a) => a.id)),
   });
 });
 
@@ -181,6 +182,34 @@ router.post('/planning/generate', (req, res) => {
     res.status(422).json({ error: 'invalid', message: e.message });
   }
 });
+
+/** Salles à la génération (ROOM_MODES) : réglé depuis l'emploi du temps, s'applique au prochain calcul. */
+router.put('/planning/room-mode', (req, res) => {
+  const c = campaignOf();
+  const mode = String(req.body?.roomMode || '');
+  if (!['all', 'essential', 'none'].includes(mode)) return res.status(422).json({ error: 'invalid', message: 'Mode de salles inconnu.' });
+  const cfg = { ...c.config, timetable: { ...(c.config.timetable || {}), roomMode: mode, useRooms: mode !== 'none' } };
+  db.prepare('UPDATE campaigns SET config = ? WHERE id = ?').run(JSON.stringify(cfg), c.id);
+  res.json({ rules: timetableRules(cfg) });
+});
+
+/** Verrouille (ou déverrouille) toutes les séances d'un niveau : on construit l'emploi du temps niveau par niveau. */
+router.post('/planning/lock-level', (req, res) => {
+  const c = campaignOf();
+  const ctx = P.loadContext(c.id);
+  const level = ctx.levels.find((l) => l.level === req.body?.level || l.key === req.body?.level);
+  if (!level) return res.status(422).json({ error: 'invalid', message: 'Niveau inconnu.' });
+  const ids = ctx.assignments.filter((a) => ctx.courses.get(a.courseId)?.semester === level.key).map((a) => a.id);
+  const on = req.body?.locked !== false ? 1 : 0;
+  const upd = db.prepare('UPDATE placements SET locked = ? WHERE campaign_id = ? AND assignment_id = ?');
+  db.transaction(() => ids.forEach((id) => upd.run(on, c.id, id)))();
+  res.json(lockStats(c.id, ids));
+});
+function lockStats(campaignId, ids) {
+  if (!ids.length) return { locked: 0, total: 0 };
+  const r = db.prepare(`SELECT COUNT(*) total, COALESCE(SUM(locked), 0) locked FROM placements WHERE campaign_id = ? AND assignment_id IN (${ids.map(() => '?').join(',')})`).get(campaignId, ...ids);
+  return { locked: r.locked, total: r.total };
+}
 
 /** Ordre de placement d'un niveau (qui choisit ses créneaux en premier, et pourquoi). */
 router.get('/planning/order', (req, res) => {

@@ -545,8 +545,24 @@ export const withCmPart = (audience, part) => (part > 1 ? `${audience}#${part}` 
  * Règles de l'emploi du temps (Calendrier → « Règles de l'emploi du temps »), avec leurs valeurs par défaut :
  * pause déjeuner minimale (entre 11h30 et 14h) pour les étudiants et les enseignants, heures de cours maximum par jour.
  */
-export const TIMETABLE_DEFAULTS = { lunchMin: 60, maxDailyHours: 8, teacherLunch: true, useRooms: true };
-export const timetableRules = (cfg) => ({ ...TIMETABLE_DEFAULTS, ...(cfg?.timetable || {}) });
+export const TIMETABLE_DEFAULTS = { lunchMin: 60, maxDailyHours: 8, teacherLunch: true, useRooms: true, roomMode: 'all' };
+/**
+ * Salles à la génération (roomMode) :
+ *  - 'all'       : tous les besoins de salle des fiches (capacité, équipements, salles préférées) ;
+ *  - 'essential' : seulement les CM en amphi et les cours en salle informatique ; les autres sans salle ;
+ *  - 'none'      : personne n'a de salle (trouvées ailleurs, ou tout en ligne), quels que soient les vœux.
+ */
+export const ROOM_MODES = {
+  all: 'Selon les vœux de salle des fiches',
+  essential: 'CM en amphi et cours d’informatique en salle seulement',
+  none: 'Sans salle pour tous (salles trouvées ailleurs ou en ligne)',
+};
+export const timetableRules = (cfg) => {
+  const r = { ...TIMETABLE_DEFAULTS, ...(cfg?.timetable || {}) };
+  if (!cfg?.timetable?.roomMode && cfg?.timetable?.useRooms === false) r.roomMode = 'none'; // ancien réglage
+  r.useRooms = r.roomMode !== 'none';
+  return r;
+};
 
 /**
  * Jour férié ou période sans cours (« du … au … ») qui touche cette date (AAAA-MM-JJ) pour ce niveau.

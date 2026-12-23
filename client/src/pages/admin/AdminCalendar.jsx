@@ -8,7 +8,7 @@ import { useEffect, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { api } from '../../api.js';
 import { WEEK_KINDS, buildWeeks } from '@shared/calendar.js';
-import { DEFAULT_SLOTS, TIMETABLE_DEFAULTS } from '@shared/schemas.js';
+import { DEFAULT_SLOTS, ROOM_MODES, TIMETABLE_DEFAULTS } from '@shared/schemas.js';
 import { geaWeeks, weeksLookLike } from '@shared/calendarGea.js';
 import { Alert, Button, Card, Field, Segmented, Select, inputClass } from '../../components/ui.jsx';
 import { Feedback, Loading, PageTitle, useAction } from './common.jsx';
@@ -130,9 +130,12 @@ export default function AdminCalendar() {
           La pause déjeuner minimale s’applique aussi aux enseignants
         </label>
         <label className="flex items-start gap-2 text-[14px] text-slate-700">
-          <input type="checkbox" className="mt-1" checked={form.timetable.useRooms !== false} onChange={(e) => set({ timetable: { ...form.timetable, useRooms: e.target.checked } })} />
-          <span>Tenir compte des salles (disponibilité, capacité, équipements)
-            <span className="block text-[12px] text-slate-500">Décochez si les salles sont trouvées ailleurs : l’emploi du temps est alors construit sans attribuer de salle ni vérifier leur occupation. Les cours en ligne n’ont jamais besoin de salle.</span>
+          <span className="w-full">Salles à la génération
+            <select className="mt-1 block w-full rounded-lg px-2 py-1.5 ring-1 ring-slate-300" value={form.timetable.roomMode || (form.timetable.useRooms === false ? 'none' : 'all')}
+              onChange={(e) => set({ timetable: { ...form.timetable, roomMode: e.target.value, useRooms: e.target.value !== 'none' } })}>
+              {Object.entries(ROOM_MODES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+            </select>
+            <span className="block text-[12px] text-slate-500">Se change aussi depuis l’emploi du temps. Les cours en ligne n’ont jamais besoin de salle. Astuce : générer un niveau, le verrouiller, puis passer au suivant.</span>
           </span>
         </label>
       </Card>

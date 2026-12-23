@@ -53,6 +53,7 @@ const campaignSchema = z.object({
     maxDailyHours: z.number().min(0).max(12),
     teacherLunch: z.boolean().default(true),
     useRooms: z.boolean().default(true), // false : les salles sont trouvées ailleurs, pas d'attribution ni de contrôle
+    roomMode: z.enum(['all', 'essential', 'none']).optional(), // voir ROOM_MODES
   }).optional(),
   parity: z.enum(['odd', 'even']).optional(),
   levels: z.array(z.object({
