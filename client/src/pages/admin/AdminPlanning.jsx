@@ -885,18 +885,19 @@ function WeekStrip({ weeks, current, onGo }) {
 
 /** Ordre de placement : critères appliqués et classement des enseignants du niveau. */
 function OrderDialog({ order, onClose }) {
-  const STATUS = ['Titulaire', 'Contractuel / ATER', 'Vacataire / doctorant'];
+  const STATUS = ['Vacataire / doctorant', 'Contractuel / ATER', 'Titulaire'];
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-label="Ordre de placement" className="max-h-[90vh] w-full max-w-4xl space-y-3 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <h2 className="text-[17px] font-semibold">Ordre de placement — {order.level}</h2>
-        <p className="text-[13px] text-slate-500">Le premier de la liste choisit ses créneaux en premier (génération et scénarios). {order.manual ? 'L’ordre a été modifié à la main dans Enseignants › Suivi des réponses : il s’applique (les CM restent placés d’abord). Sinon, critères dans l’ordre :' : 'Critères, dans l’ordre (modifiable à la main dans Enseignants › Suivi des réponses) :'}</p>
+        <p className="text-[13px] text-slate-500">Le premier de la liste choisit ses créneaux en premier (génération et scénarios). {order.levelOrder?.length ? `« Générer tous les niveaux » traite ${order.levelOrder.join(', puis ')} (ordre de départ en stage). ` : ''}{order.manual ? `L’ordre de ${order.level} a été modifié à la main dans Enseignants › Suivi des réponses : il s’applique (les CM restent placés d’abord). Sinon, critères dans l’ordre :` : 'Critères, dans l’ordre (modifiable à la main par niveau dans Enseignants › Suivi des réponses) :'}</p>
         <ol className="list-decimal space-y-0.5 pl-5 text-[13px] text-slate-700">{order.criteria.map((c) => <li key={c}>{c}</li>)}</ol>
         <table className="w-full text-[13px]">
           <thead><tr className="border-b text-left text-slate-500">
             <th className="py-1 pr-2">#</th><th className="pr-2">Enseignant</th><th className="pr-2">Contrainte fixe</th>
             <th className="pr-2" title="Heures à placer ÷ heures disponibles">Taux de contrainte</th><th className="pr-2">Salle rare</th>
-            <th className="pr-2">Charge</th><th>Statut</th>
+            <th className="pr-2" title="Groupes du même enseignant sur la ressource">Groupes</th><th className="pr-2">Type</th>
+            <th className="pr-2">Charge</th><th>Catégorie</th>
           </tr></thead>
           <tbody>{order.rows.map((r) => (
             <tr key={r.rank} className="border-b border-slate-100">
@@ -905,6 +906,8 @@ function OrderDialog({ order, onClose }) {
               <td className="pr-2">{r.fixed}</td>
               <td className={`pr-2 ${r.tension >= 50 ? 'font-semibold text-red-700' : r.tension >= 25 ? 'text-amber-700' : ''}`}>{r.tension} %</td>
               <td className="pr-2">{r.rare ? 'Oui' : ''}</td>
+              <td className="pr-2 tabular-nums">{r.groups || ''}</td>
+              <td className="pr-2">{r.kind}</td>
               <td className="pr-2">{fmtH(r.charge)}</td>
               <td>{STATUS[r.status]}</td>
             </tr>

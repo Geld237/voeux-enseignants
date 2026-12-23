@@ -66,7 +66,13 @@ export default function AdminTeachers() {
   const [levelFilter, setLevelFilter] = useState(''); // BUT1 / BUT2 / BUT3 d'après la fiche // 'desc' : les plus contraints d'abord ; 'asc' : l'inverse
   const [panel, setPanel] = useState(() => new URLSearchParams(window.location.search).get('panel')); // 'import' | 'add' | 'excel'
 
-  const teachers = data?.teachers || [];
+  // Ordre de placement : un classement par niveau (BUT3, BUT2, BUT1 : ordre de départ en stage)
+  const placementLevels = data?.placementLevels || [];
+  const [placeLevelPick, setPlaceLevel] = useState('');
+  const placeLevel = placementLevels.includes(placeLevelPick) ? placeLevelPick : placementLevels[0] || '';
+  const teachers = (data?.teachers || []).map((t) => ({ ...t, placementRank: t.placement?.[placeLevel]?.rank ?? null,
+    placementAuto: t.placement?.[placeLevel]?.auto ?? null, hasAssignments: t.placement?.[placeLevel]?.has ?? false }));
+  const manualHere = Boolean(data?.placementManual?.[placeLevel]);
   const counts = useMemo(() => {
     const c = { submitted: 0, draft: 0, not_started: 0 };
     for (const t of teachers) c[t.state] += 1;
@@ -82,7 +88,8 @@ export default function AdminTeachers() {
   const update = (r) => r?.teachers && setData((d) => ({ ...d, teachers: r.teachers, ...(r.placementManual !== undefined ? { placementManual: r.placementManual } : {}) }));
   // Ordre de placement : la liste complète, modifiée puis enregistrée (elle sert à la génération de l'emploi du temps)
   const fullOrder = () => [...teachers].sort((x, y) => (x.placementRank ?? 1e6) - (y.placementRank ?? 1e6)).map((t) => t.id);
-  const saveOrder = (order) => run(() => api('PUT', '/api/admin/teachers/placement-order', order ? { order } : { reset: true }), order ? 'Ordre de placement modifié.' : 'Ordre de placement automatique rétabli.').then(update);
+  const saveOrder = (order) => run(() => api('PUT', '/api/admin/teachers/placement-order', order ? { level: placeLevel, order } : { level: placeLevel, reset: true }),
+    order ? `Ordre de placement ${placeLevel} modifié.` : `Ordre de placement automatique rétabli pour ${placeLevel}.`).then(update);
   const moveTeacher = (t, dir) => {
     const order = fullOrder();
     const i = order.indexOf(t.id);
@@ -92,7 +99,7 @@ export default function AdminTeachers() {
     saveOrder(order);
   };
   const setRank = (t) => {
-    const v = window.prompt(`Rang de ${t.firstName} ${t.lastName} dans l’ordre de placement (1 = placé en premier) :`, String(t.placementRank || ''));
+    const v = window.prompt(`Rang de ${t.firstName} ${t.lastName} dans l’ordre de placement ${placeLevel} (1 = placé en premier) :`, String(t.placementRank || ''));
     const n = Number(v);
     if (!v || !Number.isInteger(n) || n < 1) return;
     const order = fullOrder().filter((id) => id !== t.id);
@@ -211,10 +218,15 @@ export default function AdminTeachers() {
 
       {/* Téléphone : cartes */}
       {phone && <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2 text-[13px] text-slate-600">Ordre de placement
+          {placementLevels.map((l) => (
+            <Button key={l} size="sm" variant={placeLevel === l ? 'primary' : 'secondary'} onClick={() => setPlaceLevel(l)}>{l}</Button>
+          ))}
+        </div>
         <div className="flex flex-wrap items-center gap-2 text-[13px] text-slate-600">Trier par ordre de placement
           <Button size="sm" variant={sortOrder === 'asc' ? 'primary' : 'secondary'} onClick={() => setSortOrder(sortOrder === 'asc' ? null : 'asc')} aria-label="Du premier au dernier">1 → n</Button>
           <Button size="sm" variant={sortOrder === 'desc' ? 'primary' : 'secondary'} onClick={() => setSortOrder(sortOrder === 'desc' ? null : 'desc')} aria-label="Du dernier au premier">n → 1</Button>
-          {data.placementManual && <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => saveOrder(null)}>Ordre automatique</Button>}
+          {manualHere && <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => saveOrder(null)}>Ordre automatique</Button>}
         </div>
         {shown.length === 0 && <Card className="p-5 text-center text-slate-500">Aucun enseignant.</Card>}
         {shown.map((t) => {
@@ -260,6 +272,17 @@ export default function AdminTeachers() {
               {hiddenCols.length > 0 && <button type="button" className="mt-1 text-[12px] font-semibold text-blue-900" onClick={() => { setHiddenCols([]); try { localStorage.removeItem('teachers:hidden'); } catch { /* idem */ } }}>Tout afficher</button>}
             </div>
           </details>
+          {placementLevels.length > 0 && (
+            <span className="inline-flex items-center gap-1" title="Chaque niveau a son ordre de placement. Les niveaux sont générés dans cet ordre : BUT3, puis BUT2, puis BUT1 (départ en stage).">
+              Ordre de placement :
+              {placementLevels.map((l) => (
+                <button key={l} type="button" onClick={() => setPlaceLevel(l)}
+                  className={`rounded-full px-2.5 py-0.5 text-[12.5px] font-semibold ${placeLevel === l ? 'bg-blue-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>
+                  {l}{data.placementManual?.[l] ? ' ✎' : ''}
+                </button>
+              ))}
+            </span>
+          )}
           <span>Tri :</span>
           <select className="rounded-lg px-2 py-1 ring-1 ring-slate-300" value={sort?.key || ''} onChange={(e) => setSortKeep(e.target.value ? { key: e.target.value, dir: sort?.dir || 'asc' } : null)}>
             <option value="">aucun</option>
@@ -281,7 +304,7 @@ export default function AdminTeachers() {
               {show('status') && Th({ k: "status",  label: "Statut" })}
               {show('order') && Th({
                 k: 'order', label: 'Ordre de placement', title: 'Ordre dans lequel les enseignants sont placés par la génération de l’emploi du temps (1 = choisit ses créneaux en premier). ↑ ↓ ou un clic sur le rang pour le modifier.',
-                children: data.placementManual && <button type="button" disabled={action.busy} className="rounded px-1 text-[11px] font-semibold normal-case text-amber-800 hover:bg-amber-50" title="Revenir à l’ordre calculé automatiquement" onClick={() => saveOrder(null)}>auto</button>,
+                children: manualHere && <button type="button" disabled={action.busy} className="rounded px-1 text-[11px] font-semibold normal-case text-amber-800 hover:bg-amber-50" title="Revenir à l’ordre calculé automatiquement" onClick={() => saveOrder(null)}>auto</button>,
               })}
               {show('wishes') && Th({ k: "wishes",  label: "Vœux", right: true })}
               {show('assigned') && Th({ k: "assigned",  label: "Affecté / service", right: true })}

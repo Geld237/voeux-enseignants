@@ -107,7 +107,7 @@ test('génère BUT1 sans conflit enseignant / groupe / salle, puis exporte', asy
 test('génération de tous les niveaux d’un coup', async () => {
   const r = await api('POST', '/api/admin/planning/generate', { level: 'all' });
   assert.equal(r.status, 200);
-  assert.deepEqual(Object.keys(r.body.byLevel), ['BUT1', 'BUT2', 'BUT3']);
+  assert.deepEqual(Object.keys(r.body.byLevel), ['BUT3', 'BUT2', 'BUT1']); // ordre de départ en stage
   assert.ok(r.body.placed >= 0);
   assert.ok(db.prepare('SELECT COUNT(*) AS n FROM placements').get().n >= 20);
 });
@@ -549,7 +549,7 @@ test('2.6 : règles réglables — pause déjeuner ≥ 1 h et 8 h de cours max p
 test('2.6.1 : ordre de placement (contraintes fixes, taux de contrainte, salle rare, charge, continuité, statut, date)', async () => {
   const r = await api('GET', '/api/admin/planning/order?level=BUT1');
   assert.equal(r.status, 200, JSON.stringify(r.body));
-  assert.equal(r.body.criteria.length, 5);
+  assert.equal(r.body.criteria.length, 7);
   assert.ok(r.body.rows.length > 0);
   assert.deepEqual(r.body.rows.map((x) => x.rank), r.body.rows.map((_, i) => i + 1));
   const cm = r.body.rows.findIndex((x) => x.fixed === 'CM');
@@ -637,31 +637,36 @@ test('2.6.4 : niveaux de BUT de la fiche dans le suivi des réponses', async () 
   assert.ok(t.body.teachers.flatMap((x) => x.levels).every((l) => /^BUT[1-3]$/.test(l)));
 });
 
-test('2.6.5 : ordre de placement par enseignant, modifiable à la main', async () => {
+test('2.6.11 : ordre de placement par niveau, modifiable à la main ; niveaux générés BUT3 → BUT1', async () => {
   const t = await api('GET', '/api/admin/teachers');
   assert.equal(t.status, 200);
-  const ranked = t.body.teachers.filter((x) => x.placementRank != null).sort((a, b) => a.placementRank - b.placementRank);
-  assert.ok(ranked.length >= 2);
-  assert.deepEqual(ranked.map((x) => x.placementRank), ranked.map((_, i) => i + 1));
-  assert.equal(t.body.placementManual, false);
-  // on met le dernier enseignant ayant des affectations en tête
-  const withA = ranked.filter((x) => x.hasAssignments);
+  const levels = t.body.placementLevels;
+  assert.ok(levels.length >= 1);
+  const nums = levels.map((l) => Number(l.replace(/\D/g, '')));
+  assert.deepEqual(nums, [...nums].sort((a, b) => b - a), 'BUT3, puis BUT2, puis BUT1');
+  const L = levels.includes('BUT1') ? 'BUT1' : levels[0];
+  const rank = (x) => x.placement[L].rank;
+  const ranked = t.body.teachers.filter((x) => rank(x) != null).sort((a, b) => rank(a) - rank(b));
+  assert.deepEqual(ranked.map(rank), ranked.map((_, i) => i + 1));
+  assert.equal(t.body.placementManual[L], false);
+  const withA = ranked.filter((x) => x.placement[L].has);
   const last = withA[withA.length - 1];
   const order = [last.id, ...ranked.map((x) => x.id).filter((id) => id !== last.id)];
-  const put = await api('PUT', '/api/admin/teachers/placement-order', { order });
+  assert.equal((await api('PUT', '/api/admin/teachers/placement-order', { order })).status, 422, 'niveau obligatoire');
+  const put = await api('PUT', '/api/admin/teachers/placement-order', { level: L, order });
   assert.equal(put.status, 200, JSON.stringify(put.body));
-  assert.equal(put.body.placementManual, true);
-  assert.equal(put.body.teachers.find((x) => x.id === last.id).placementRank, 1);
-  // la génération place ses enseignements non-CM avant ceux des autres (non-CM)
-  const o = await api('GET', '/api/admin/planning/order?level=BUT1');
-  if (o.body.rows.some((r) => r.teacher.startsWith(last.lastName))) {
-    const firstNonCm = o.body.rows.find((r) => r.fixed !== 'CM');
-    assert.ok(o.body.manual);
-    if (firstNonCm && !o.body.rows.some((r) => r.fixed === 'CM' && r.teacher.startsWith(last.lastName))) assert.ok(firstNonCm.teacher.startsWith(last.lastName), JSON.stringify(o.body.rows.slice(0, 3)));
+  assert.equal(put.body.placementManual[L], true);
+  assert.equal(put.body.teachers.find((x) => x.id === last.id).placement[L].rank, 1);
+  for (const other of levels.filter((l) => l !== L)) assert.equal(put.body.placementManual[other], false, 'les autres niveaux gardent leur ordre automatique');
+  const o = await api('GET', `/api/admin/planning/order?level=${L}`);
+  assert.ok(o.body.manual);
+  assert.equal(o.body.criteria.length, 7);
+  if (o.body.rows.some((r) => r.teacher.startsWith(last.lastName)) && !o.body.rows.some((r) => r.fixed === 'CM' && r.teacher.startsWith(last.lastName))) {
+    assert.ok(o.body.rows.find((r) => r.fixed !== 'CM').teacher.startsWith(last.lastName), JSON.stringify(o.body.rows.slice(0, 3)));
   }
   assert.equal((await api('POST', '/api/admin/planning/generate', { level: 'all' })).status, 200);
-  const reset = await api('PUT', '/api/admin/teachers/placement-order', { reset: true });
-  assert.equal(reset.body.placementManual, false);
+  const reset = await api('PUT', '/api/admin/teachers/placement-order', { level: L, reset: true });
+  assert.equal(reset.body.placementManual[L], false);
 });
 
 test('2.6.8 : plusieurs enseignants sur un même groupe de TD (SAÉ à plusieurs)', async () => {
@@ -749,7 +754,7 @@ test('2.6.10 : fenêtre du déjeuner réglable (dès 11h), ordre de placement sa
     assert.ok(iv.reduce((s, x) => s + x.end - x.start, 0) <= 480, `${k} : plus de 8 h de cours`);
   }
   const o = await api('GET', '/api/admin/planning/order?level=BUT1');
-  assert.equal(o.body.criteria.length, 5);
+  assert.equal(o.body.criteria.length, 7);
   assert.ok(!o.body.criteria.some((x) => /Continuité|Date de remise/.test(x)));
   assert.equal((await api('PUT', '/api/admin/campaign', { ...base, timetable: { ...tt, lunchFrom: '11:30', lunchTo: '14:00' } })).status, 200);
 });

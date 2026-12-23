@@ -152,7 +152,8 @@ function generateAll(campaignId, scenario) {
   const ctx = P.loadContext(campaignId);
   db.prepare('DELETE FROM placements WHERE campaign_id = ? AND locked = 0').run(campaignId);
   const broken = new Map();
-  for (const l of ctx.levels) {
+  // par ordre de départ en stage : BUT3, puis BUT2, puis BUT1 (chaque niveau tient compte des précédents)
+  for (const l of P.levelGenerationOrder(ctx.levels)) {
     const r = P.generate(campaignId, l.level, scenario);
     out.placed += r.placed;
     out.unplaced.push(...r.unplaced);

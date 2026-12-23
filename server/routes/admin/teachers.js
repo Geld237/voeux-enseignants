@@ -7,7 +7,7 @@ import { db, nowIso } from '../../db/connection.js';
 import { equivalentTD, normalizeDraft, validateSubmission } from '../../../shared/schemas.js';
 import * as R from '../../lib/responses.js';
 import * as P from '../../lib/planner.js';
-import { setSetting } from '../../lib/settings.js';
+import { getSetting, setSetting } from '../../lib/settings.js';
 import { safeJson } from '../../lib/safe.js';
 import { issueToken } from '../../lib/tokens.js';
 import { campaignOf, conflict, isUnique, parse, splitRows, str } from './common.js';
@@ -73,24 +73,45 @@ function baseTeacherRows(c) {
 
 router.get('/teachers', (_req, res) => {
   const c = campaignOf();
-  res.json({ teachers: teacherRows(c), statuses: c.config.statuses, placementManual: placementOf(c).manual });
+  res.json({ teachers: teacherRows(c), statuses: c.config.statuses, placementManual: placementManual(c), placementLevels: placementLevels(c) });
 });
 
-/* ---------- ordre de placement (emploi du temps) ---------- */
-const placementOf = (c) => P.teacherPlacementOrder(c.id);
+/* ---------- ordre de placement (emploi du temps), par niveau ---------- */
+/** Niveaux de la campagne dans l'ordre de génération (BUT3, BUT2, BUT1 : départ en stage). */
+const placementLevels = (c) => P.levelGenerationOrder(P.loadContext(c.id).levels).map((l) => l.level);
 function withPlacement(c, rows) {
-  const order = placementOf(c);
-  const by = new Map(order.rows.map((r) => [r.teacherId, r]));
-  return rows.map((t) => ({ ...t, placementRank: by.get(t.id)?.rank ?? null, placementAuto: by.get(t.id)?.autoRank ?? null, hasAssignments: by.get(t.id)?.hasAssignments ?? false }));
+  const levels = placementLevels(c);
+  const orders = Object.fromEntries(levels.map((l) => [l, P.teacherPlacementOrder(c.id, l)]));
+  const by = Object.fromEntries(levels.map((l) => [l, new Map(orders[l].rows.map((r) => [r.teacherId, r]))]));
+  return rows.map((t) => ({
+    ...t,
+    // { BUT3: { rank, auto, has }, … } : rang de l'enseignant dans l'ordre de chaque niveau
+    placement: Object.fromEntries(levels.map((l) => {
+      const r = by[l].get(t.id);
+      return [l, { rank: r?.rank ?? null, auto: r?.autoRank ?? null, has: r?.hasAssignments ?? false }];
+    })),
+  }));
 }
-/** Ordre fixé à la main : la liste complète des enseignants dans l'ordre voulu ; { reset: true } revient à l'ordre automatique. */
+const placementManual = (c) => Object.fromEntries(placementLevels(c).map((l) => [l, P.teacherPlacementOrder(c.id, l).manual]));
+/**
+ * Ordre fixé à la main pour un niveau : la liste complète des enseignants dans l'ordre voulu ; { reset: true } revient à
+ * l'ordre automatique de ce niveau. L'ancien ordre commun à tous les niveaux est recopié dans chaque niveau puis retiré.
+ */
 router.put('/teachers/placement-order', (req, res) => {
   const c = campaignOf();
-  const body = parse(z.object({ order: z.array(z.number().int().positive()).max(2000).optional(), reset: z.boolean().optional() }), req.body, res);
+  const body = parse(z.object({ level: z.string().max(12).optional(), order: z.array(z.number().int().positive()).max(2000).optional(), reset: z.boolean().optional() }), req.body, res);
   if (!body) return;
-  if (body.reset || !body.order?.length) setSetting(`placementOrder:${c.id}`, null);
-  else setSetting(`placementOrder:${c.id}`, JSON.stringify([...new Set(body.order)]));
-  res.json({ teachers: teacherRows(c), placementManual: !body.reset && Boolean(body.order?.length) });
+  const levels = placementLevels(c);
+  const level = body.level && levels.includes(body.level) ? body.level : null;
+  if (!level) return res.status(422).json({ error: 'invalid', message: 'Niveau inconnu.' });
+  const legacy = getSetting(`placementOrder:${c.id}`);
+  if (legacy) {
+    for (const l of levels) if (!getSetting(`placementOrder:${c.id}:${l}`)) setSetting(`placementOrder:${c.id}:${l}`, legacy);
+    setSetting(`placementOrder:${c.id}`, null);
+  }
+  if (body.reset || !body.order?.length) setSetting(`placementOrder:${c.id}:${level}`, null);
+  else setSetting(`placementOrder:${c.id}:${level}`, JSON.stringify([...new Set(body.order)]));
+  res.json({ teachers: teacherRows(c), placementManual: placementManual(c), placementLevels: levels });
 });
 
 const teacherSchema = z.object({

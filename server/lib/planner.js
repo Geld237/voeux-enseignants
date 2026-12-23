@@ -60,7 +60,13 @@ export function loadContext(campaignId) {
   const blocks = loadBlocks(campaignId, groups);
   // ordre de placement fixé à la main (Enseignants › Suivi des réponses) : liste d'identifiants d'enseignants
   const manualOrder = safeJson(db.prepare('SELECT value FROM settings WHERE key = ?').get(`placementOrder:${campaignId}`)?.value, null);
-  return { campaign, cfg, courses, teachers, assignments, drafts, rooms, groups, levels, blocks, submittedAt, manualOrder: Array.isArray(manualOrder) ? manualOrder : null };
+  // ordre manuel propre à un niveau (« placementOrder:<campagne>:BUT2 ») ; l'ancien ordre global sert de repli
+  const manualOrders = {};
+  for (const r of db.prepare('SELECT key, value FROM settings WHERE key LIKE ?').all(`placementOrder:${campaignId}:%`)) {
+    const v = safeJson(r.value, null);
+    if (Array.isArray(v) && v.length) manualOrders[r.key.split(':').pop()] = v;
+  }
+  return { campaign, cfg, courses, teachers, assignments, drafts, rooms, groups, levels, blocks, submittedAt, manualOrder: Array.isArray(manualOrder) ? manualOrder : null, manualOrders };
 }
 
 /* ======================= Créneaux bloqués ======================= */
@@ -607,7 +613,7 @@ export function generate(campaignId, levelKey, scenario = null) {
     lead.partners = rest.map((j) => ({ job: j, done: 0 }));
     for (const j of rest) followers.add(j);
   }
-  const priority = placementPriority(ctx, jobs);
+  const priority = placementPriority(ctx, jobs, level.level);
   jobs.sort((x, y) => priority.compare(x, y));
 
   db.transaction(() => {
@@ -736,21 +742,25 @@ export function generate(campaignId, levelKey, scenario = null) {
 /* ---------- ordre de placement ---------- */
 
 /** Statuts : titulaires (service statutaire à faire dans le département) avant contractuels, puis vacataires. */
-const STATUS_RANK = { ec: 0, second_degre: 0, ater: 1, contractuel: 1, doctorant: 2, vacataire: 2 };
+const STATUS_RANK = { vacataire: 0, doctorant: 0, ater: 1, contractuel: 1, ec: 2, second_degre: 2 };
 const RARE_ROOMS = ['computer', 'hybrid', 'large'];
 export const PRIORITY_CRITERIA = [
   'Contraintes fixes : les CM d’abord (toute la promotion), puis les enseignements limités à quelques semaines (semaines choisies, absences, « disponible à partir de »)',
-  'Taux de contrainte de l’enseignant : heures à placer ÷ heures disponibles dans la semaine',
+  'Taux de contrainte de l’enseignant : heures à placer ÷ heures disponibles (disponibilité rapportée à la charge)',
+  'Nombre de groupes par intervenant sur la ressource : un enseignant seul sur beaucoup de groupes d’abord',
+  'Type d’enseignement : ressources du tronc commun, puis de parcours, puis SAÉ (après les ressources)',
   'Salle rare (informatique, hybride, grande salle) ou peu de salles adaptées',
+  'Catégorie : vacataires et doctorants (créneaux imposés par un autre employeur), puis contractuels et ATER, puis titulaires',
   'Charge : volume total de l’enseignant dans la répartition',
-  'Statut : titulaires, puis contractuels et ATER, puis doctorants et vacataires',
 ];
+/** Niveaux générés d'abord : par ordre de départ en stage (BUT3, puis BUT2, puis BUT1). */
+export const levelGenerationOrder = (levels) => [...levels].sort((x, y) => Number(String(y.level).replace(/\D/g, '')) - Number(String(x.level).replace(/\D/g, '')));
 
 /**
  * Ordre dans lequel les enseignements sont placés (le premier choisit ses créneaux en premier).
  * Critères, dans l'ordre : contraintes fixes, taux de contrainte, salle rare, charge, statut.
  */
-function placementPriority(ctx, jobs) {
+function placementPriority(ctx, jobs, levelName = null) {
   const slotH = (() => {
     const sl = ctx.cfg.slots || [];
     if (!sl.length) return 1.5;
@@ -767,6 +777,13 @@ function placementPriority(ctx, jobs) {
     for (const w of j.wk) weeksOf.get(j.a.teacherId).add(w);
   }
   const allWeeks = Math.max(1, ...jobs.map((j) => j.order.length || 0));
+  // groupes du même enseignant sur la même ressource (et le même type)
+  const groupsOn = new Map();
+  for (const a of ctx.assignments) {
+    if (a.type === 'CM') continue;
+    const k = `${a.teacherId}|${a.courseId}|${a.type}`;
+    groupsOn.set(k, (groupsOn.get(k) || 0) + 1);
+  }
   const info = new Map();
   for (const j of jobs) {
     const t = j.a.teacherId;
@@ -782,15 +799,16 @@ function placementPriority(ctx, jobs) {
     info.set(j, {
       fixed: j.a.type === 'CM' ? 0 : limitedWeeks ? 1 : 2,
       tension,
+      groups: j.a.type === 'CM' ? 0 : groupsOn.get(`${t}|${j.a.courseId}|${j.a.type}`) || 1,
+      kind: /^SA[EÉ]/i.test(ctx.courses.get(j.a.courseId)?.code || '') ? 2 : ctx.courses.get(j.a.courseId)?.parcours ? 1 : 0,
       rare: rare ? 0 : 1,
       charge: charge.get(t) || 0,
-      keep: draft.organisation?.keepLastYear ? 0 : 1,
-      status: STATUS_RANK[status] ?? 2,
-      date: ctx.submittedAt?.get(t) || '9999',
+      status: STATUS_RANK[status] ?? 1,
     });
   }
   // Ordre manuel : il prime sur les critères automatiques (les CM restent placés d'abord, dans cet ordre)
-  const manual = ctx.manualOrder?.length ? new Map(ctx.manualOrder.map((id, i) => [Number(id), i])) : null;
+  const list = (levelName && ctx.manualOrders?.[levelName]) || ctx.manualOrder;
+  const manual = list?.length ? new Map(list.map((id, i) => [Number(id), i])) : null;
   const manualRank = (j) => (manual?.has(j.a.teacherId) ? manual.get(j.a.teacherId) : 1e6);
   const compare = (x, y) => {
     const a = info.get(x); const b = info.get(y);
@@ -802,9 +820,11 @@ function placementPriority(ctx, jobs) {
     }
     return a.fixed - b.fixed
       || (Math.abs(a.tension - b.tension) > 0.02 ? b.tension - a.tension : 0)
+      || b.groups - a.groups
+      || a.kind - b.kind
       || a.rare - b.rare
-      || b.charge - a.charge
       || a.status - b.status
+      || b.charge - a.charge
       || b.remaining - a.remaining;
   };
   return { compare, info };
@@ -814,10 +834,10 @@ function placementPriority(ctx, jobs) {
  * Ordre de placement par enseignant, tous niveaux confondus : l'ordre automatique (critères) et, s'il existe,
  * l'ordre fixé à la main. Renvoie { manual, rows: [{ teacherId, rank, autoRank, tension, … }] } trié par rang.
  */
-export function teacherPlacementOrder(campaignId) {
+export function teacherPlacementOrder(campaignId, levelName = null) {
   const ctx = loadContext(campaignId);
   const jobs = [];
-  for (const level of ctx.levels) {
+  for (const level of ctx.levels.filter((l) => !levelName || l.level === levelName)) {
     const weeks = levelWeeks(ctx.cfg, level).map((w) => w.week);
     for (const a of ctx.assignments.filter((x) => ctx.courses.get(x.courseId)?.semester === level.key)) {
       const { iv } = wishFor(ctx.drafts.get(a.teacherId) || {}, a);
@@ -826,9 +846,10 @@ export function teacherPlacementOrder(campaignId) {
       jobs.push({ a, wk, order: weeks, remaining: Number(a.hours) || 0, roomsOk: roomCandidates(ctx, a).list.length > 0 });
     }
   }
-  const manualSaved = ctx.manualOrder;
+  const manualSaved = (levelName && ctx.manualOrders?.[levelName]) || ctx.manualOrder;
   ctx.manualOrder = null; // d'abord l'ordre automatique
-  const pr = placementPriority(ctx, jobs);
+  ctx.manualOrders = {};
+  const pr = placementPriority(ctx, jobs, levelName);
   const auto = [...jobs].sort((x, y) => pr.compare(x, y));
   const autoIds = [];
   const best = new Map();
@@ -867,7 +888,7 @@ export function placementOrder(campaignId, levelKey) {
     if (iv && !iv.anyWeeks && iv.weeks?.length) { const ch = wk.filter((w) => iv.weeks.includes(w)); if (ch.length) wk = ch; }
     return { a, wk, order: weeks, remaining: Number(a.hours) || 0, roomsOk: roomCandidates(ctx, a).list.length > 0 };
   });
-  const pr = placementPriority(ctx, jobs);
+  const pr = placementPriority(ctx, jobs, level.level);
   jobs.sort((x, y) => pr.compare(x, y));
   const seen = new Set();
   const rows = [];
@@ -878,9 +899,11 @@ export function placementOrder(campaignId, levelKey) {
     const i = pr.info.get(j);
     const tt = ctx.teachers.get(t);
     rows.push({ rank: rows.length + 1, teacher: tt ? `${tt.last_name} ${tt.first_name}` : '?', first: `${ctx.courses.get(j.a.courseId)?.code} ${j.a.type}`,
-      fixed: ['CM', 'Semaines limitées', ''][i.fixed], tension: Math.round(i.tension * 100), rare: !i.rare, charge: i.charge, keep: !i.keep, status: i.status });
+      fixed: ['CM', 'Semaines limitées', ''][i.fixed], tension: Math.round(i.tension * 100), groups: i.groups, kind: ['Tronc commun', 'Parcours', 'SAÉ'][i.kind],
+      rare: !i.rare, charge: i.charge, status: i.status });
   }
-  return { criteria: PRIORITY_CRITERIA, rows, manual: Boolean(ctx.manualOrder?.length) };
+  return { criteria: PRIORITY_CRITERIA, rows, manual: Boolean(ctx.manualOrders?.[level.level]?.length || ctx.manualOrder?.length),
+    levelOrder: levelGenerationOrder(ctx.levels).map((l) => l.level) };
 }
 
 /* ---------- scénarios ---------- */
