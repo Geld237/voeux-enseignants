@@ -312,10 +312,18 @@ router.put('/planning/sessions/:id', (req, res) => {
 });
 
 /** Suggestions de créneaux pour un enseignement incomplet (semaine affichée). */
+/** Autres créneaux possibles pour une séance placée (sa semaine) : enseignant, étudiants, souhaits de la fiche. */
+router.get('/planning/sessions/:id/options', (req, res) => {
+  const ctx = P.loadContext(campaignOf().id);
+  const r = P.slotOptions(ctx, Number(req.params.id), { ignoreWishes: req.query.wishes === '0' });
+  if (!r) return res.status(404).json({ error: 'not_found' });
+  res.json(r);
+});
+
 router.get('/planning/suggest', (req, res) => {
   const c = campaignOf();
   const ctx = P.loadContext(c.id);
-  res.json({ suggestions: P.suggest(ctx, Number(req.query.assignmentId), Number(req.query.week), 6) });
+  res.json({ suggestions: P.suggest(ctx, Number(req.query.assignmentId), Number(req.query.week), 8, { ignoreWishes: req.query.wishes === '0' }) });
 });
 
 /**

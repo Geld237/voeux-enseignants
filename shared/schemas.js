@@ -102,6 +102,7 @@ export const organisationSchema = z.object({
   earliestStart: z.string().max(5).nullable().default(null), // "09:00"
   latestEnd: z.string().max(5).nullable().default(null), // "16:30"
   maxSameGroup: z.number().min(1).max(8).nullable().default(null),
+  maxHoursPerDay: z.number().min(1).max(10).nullable().default(null), // heures de cours au maximum par jour (enseignant)
   lunch: z.enum(['none', '30', '45', '60']).nullable().default(null),
   quarterBreak: z.enum(['yes', 'no', 'any']).nullable().default(null),
   keepLastYear: z.boolean().default(false),

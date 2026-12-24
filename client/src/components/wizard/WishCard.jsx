@@ -257,6 +257,9 @@ function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange
           {iv.type !== 'CM' && g > 0 ? ` par groupe × ${g} groupe${g > 1 ? 's' : ''}` : ''}
           {' '}= <strong>{fmtH(interventionHours(iv))}</strong>
           {!iv.anyWeeks && iv.weeks.length > 0 && ` sur ${iv.weeks.length} semaine${iv.weeks.length > 1 ? 's' : ''}`}
+          {/* heures par semaine et par groupe : utile quand plusieurs intervenants se partagent la matière */}
+          {['weekly', 'twice', 'block'].includes(iv.rhythm) && ` — soit ${fmtH(iv.sessionLength * (iv.rhythm === 'weekly' ? 1 : 2))} par semaine${iv.type !== 'CM' ? ' et par groupe' : ''}`}
+          {iv.rhythm === 'biweekly' && ` — soit ${fmtH(iv.sessionLength)} toutes les deux semaines${iv.type !== 'CM' ? ' par groupe' : ''}`}
         </p>
       )}
 

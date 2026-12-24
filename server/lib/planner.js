@@ -16,7 +16,7 @@
  */
 import { db } from '../db/connection.js';
 import * as R from './responses.js';
-import { normalizeDraft, slotKey, cmAudience, cmPart, timetableRules } from '../../shared/schemas.js';
+import { normalizeDraft, slotKey, cmAudience, cmPart, timetableRules, fmtH } from '../../shared/schemas.js';
 import { safeJson } from './safe.js';
 import { hpResolver } from './hpMap.js';
 import { activeSemesters, weekOutside } from '../../shared/levels.js';
@@ -418,6 +418,8 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {})
   // heures de cours maximum par jour (réglage) : enseignant
   const maxDay = rules.maxDailyHours ? rules.maxDailyHours * 60 : 0;
   if (maxDay && !isEval && dayMinutes([...today.filter((x) => !x.eval), cand]) > maxDay) add('maxDaily', `Plus de ${rules.maxDailyHours} h de cours dans la journée pour l’enseignant.`);
+  // heures de cours maximum par jour demandées dans la fiche de l'enseignant
+  if (org.maxHoursPerDay && !isEval && dayMinutes([...today.filter((x) => !x.eval), cand]) > org.maxHoursPerDay * 60) add('maxHoursDay', `L’enseignant a demandé ${fmtH(org.maxHoursPerDay)} de cours au maximum par jour.`);
   if (org.maxSameGroup) {
     const same = [...today, cand].filter((x) => [...x.atoms].some((t) => cand.atoms.has(t))).sort((p, q) => p.start - q.start);
     let chainStart = start;
@@ -1111,11 +1113,12 @@ export const RULE_LABELS = {
   studentLunch: 'Pause déjeuner des étudiants raccourcie',
   noRoom: 'Séances sans salle (toutes les salles adaptées sont prises)',
   spacing: 'Même matière deux fois dans la semaine sans 2 jours d’écart (ex. lundi et jeudi)',
+  maxHoursDay: 'Plus d’heures dans la journée que le maximum demandé par l’enseignant',
 };
 export const SCENARIOS = [
   { id: 'fiches', title: 'Scénario 1 — Fiches respectées', text: 'Toutes les règles et tous les souhaits des fiches sont respectés ; ce qui ne rentre pas reste à placer.', relax: [], extraPerWeek: 0 },
   { id: 'rythme', title: 'Scénario 2 — Rythme assoupli', text: 'Tout est d’abord placé en respectant les fiches ; seulement pour ce qui ne rentre pas : jusqu’à 2 séances par semaine, semaines choisies et « une semaine sur deux » assouplis. Les horaires et préférences des enseignants restent respectés : le moins d’entorses possible.', relax: ['perWeek'], extraPerWeek: 1, freeWeeks: true, freeRhythm: true },
-  { id: 'maximum', title: 'Scénario 3 — Placement maximal', text: 'Tout est d’abord placé en respectant les fiches ; seulement pour ce qui reste : jusqu’à 3 séances par semaine, et les préférences d’organisation des enseignants (jours de présence, pauses demandées en plus, horaires de début et de fin, 8h00) deviennent souples. La pause déjeuner minimale et le maximum d’heures par jour (règles de l’emploi du temps), les créneaux « impossible », les blocages, les jours fériés et les absences restent toujours respectés.', relax: ['perWeek', 'maxDays', 'quarterBreak', 'teacherLunch', 'maxSameGroup', 'earliest', 'latest', 'early', 'noRoom', 'spacing'], extraPerWeek: 2, freeWeeks: true, freeRhythm: true },
+  { id: 'maximum', title: 'Scénario 3 — Placement maximal', text: 'Tout est d’abord placé en respectant les fiches ; seulement pour ce qui reste : jusqu’à 3 séances par semaine, et les préférences d’organisation des enseignants (jours de présence, heures par jour, pauses demandées en plus, horaires de début et de fin, 8h00) deviennent souples. La pause déjeuner minimale et le maximum d’heures par jour (règles de l’emploi du temps), les créneaux « impossible », les blocages, les jours fériés et les absences restent toujours respectés.', relax: ['perWeek', 'maxDays', 'quarterBreak', 'teacherLunch', 'maxSameGroup', 'earliest', 'latest', 'early', 'noRoom', 'spacing', 'maxHoursDay'], extraPerWeek: 2, freeWeeks: true, freeRhythm: true },
 ];
 
 const WHY_LABELS = {
@@ -1124,7 +1127,7 @@ const WHY_LABELS = {
   absent: 'enseignant absent (dates d’indisponibilité de la fiche)', weeks: 'hors des semaines choisies dans la fiche ou avant sa date de disponibilité', maxDays: 'nombre maximum de jours de présence atteint',
   earliest: 'heure de début demandée', latest: 'heure de fin demandée', early: '8h00 non accepté', late: 'fin de journée',
   quarterBreak: 'pause entre deux cours', teacherLunch: 'pause déjeuner de l’enseignant', maxSameGroup: 'heures d’affilée avec le même groupe',
-  studentLunch: 'pause déjeuner des étudiants', lunchRule: 'pause déjeuner de l’enseignant (réglage)', spacing: 'même matière sans 2 jours d’écart dans la semaine', maxDaily: 'heures de cours maximum par jour (réglage)', perWeek: 'déjà une séance cette semaine', roomPlanning: 'salle occupée', roomSize: 'salle trop petite',
+  studentLunch: 'pause déjeuner des étudiants', lunchRule: 'pause déjeuner de l’enseignant (réglage)', spacing: 'même matière sans 2 jours d’écart dans la semaine', maxDaily: 'heures de cours maximum par jour (réglage)', maxHoursDay: 'heures par jour demandées par l’enseignant', perWeek: 'déjà une séance cette semaine', roomPlanning: 'salle occupée', roomSize: 'salle trop petite',
 };
 /**
  * Explique pourquoi une affectation non placée n'a pas pu aller dans les semaines de cours où elle n'a aucune séance :
@@ -1313,15 +1316,71 @@ export function conflictsMany(ctx, placements) {
   return out;
 }
 
+/**
+ * Souhaits de la fiche de l'enseignant, que l'on peut choisir d'ignorer dans les suggestions (placement à la main) :
+ * créneaux « impossible », horaires de début et de fin, 8h00, jours de présence, heures par jour, pauses demandées.
+ * Les règles de l'emploi du temps (occupation, blocages, jours fériés, absences, pause déjeuner minimale…) restent.
+ */
+export const WISH_CODES = ['unavailable', 'earliest', 'latest', 'early', 'maxDays', 'maxHoursDay', 'quarterBreak', 'teacherLunch', 'maxSameGroup'];
+
 /** Suggestions de créneaux pour une séance d'un enseignement incomplet, sur une semaine. */
-export function suggest(ctx, assignmentId, week, limit = 6) {
+export function suggest(ctx, assignmentId, week, limit = 6, { ignoreWishes = false } = {}) {
   const a = ctx.assignments.find((x) => x.id === assignmentId);
   if (!a) return [];
   const st = fullState(ctx);
   const plan = sessionPlan(ctx, a);
   const left = Math.max(0, a.hours - (st.hours.get(a.id) || 0));
   const minutes = Math.min(plan.minutes, Math.max(STEP, Math.ceil((left * 60) / STEP) * STEP));
-  return candidates(ctx, st, a, week, minutes, { limit }).map((c) => ({ ...c, slot: spanOf(c.start, minutes) }));
+  ctx.relax = ignoreWishes ? new Set(WISH_CODES) : null;
+  try {
+    return candidates(ctx, st, a, week, minutes, { limit }).map((c) => ({ ...c, slot: spanOf(c.start, minutes) }));
+  } finally { ctx.relax = null; }
+}
+
+/**
+ * Autres créneaux possibles pour une séance déjà placée, sur sa semaine (toutes les demi-heures) : pour chaque départ,
+ * ce qu'en disent l'enseignant (libre, déjà en cours, « impossible » ou absent), les étudiants (libres ou déjà en cours),
+ * la fiche (souhaité, possible, à éviter, impossible) et les autres règles. ignoreWishes : les souhaits de la fiche
+ * ne bloquent pas (la couleur « souhaité » reste affichée).
+ */
+export function slotOptions(ctx, placementId, { ignoreWishes = false } = {}) {
+  const p = db.prepare('SELECT * FROM placements WHERE id = ?').get(placementId);
+  if (!p) return null;
+  const st = fullState(ctx);
+  const a = st.byId.get(p.assignment_id);
+  if (!a) return null;
+  const { cfg } = ctx;
+  const draft = ctx.drafts.get(a.teacherId) || {};
+  const minutes = toMin(slotEnd(p.slot)) - toMin(slotStart(p.slot));
+  const { first, last } = dayWindow(cfg);
+  const rooms = roomCandidates(ctx, a);
+  const wk = cfg.weeks.find((x) => x.week === p.week);
+  const busyKey = (key, d, start, end) => units(start, end).some((m) => {
+    const pid = st.busy.get(`${key}|${p.week}|${d}|${m}`);
+    return pid !== undefined && pid !== p.id;
+  });
+  const out = [];
+  ctx.relax = ignoreWishes ? new Set(WISH_CODES) : null;
+  try {
+    for (const [di, dd] of cfg.days.entries()) {
+      const d = dd.key;
+      const date = wk ? dateOf(wk.monday, di) : null;
+      const absent = date && (draft.exceptions || []).some((e) => e.from && date >= e.from && date <= (e.to || e.from));
+      for (let start = Math.ceil(Math.min(first, 8 * 60) / 30) * 30; start + minutes <= last; start += 30) {
+        const end = start + minutes;
+        if (d === p.day && start === toMin(slotStart(p.slot))) continue; // la place actuelle
+        const wish = availability(cfg, draft, d, start, end);
+        const teacher = busyKey(`T${a.teacherId}`, d, start, end) ? 'busy' : absent || wish === 'unavailable' ? 'unavailable' : 'free';
+        const students = st.atomsOf(a).some((x) => busyKey(`G${x}`, d, start, end)) ? 'busy' : 'free';
+        let room = p.room && !rooms.none ? p.room : null;
+        if (room && units(start, end).some((m) => { const pid = st.busy.get(`R${room}|${p.week}|${d}|${m}`); return pid !== undefined && pid !== p.id; })) room = null;
+        if (!room && rooms.list.length) room = freeRoom(ctx, st, rooms.list, p.week, d, start, end);
+        const problems = check(ctx, st, a, p.week, d, start, end, room, { ignorePid: p.id });
+        out.push({ day: d, start, end, slot: spanOf(start, minutes), teacher, students, wish, room, ok: problems.length === 0, problems });
+      }
+    }
+  } finally { ctx.relax = null; }
+  return { week: p.week, minutes, options: out };
 }
 
 /** Décompte : heures placées par enseignant et par enseignement, pour un niveau (ou tous). */

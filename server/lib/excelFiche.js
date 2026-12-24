@@ -202,6 +202,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
     ['Durée maximale d’affilée avec un même groupe (h)', o.maxSameGroup || ''],
     ['Pause déjeuner', o.lunch ? lunchLabel[o.lunch] : '', list(ref('J'))],
     ['Quart d’heure de pause entre deux cours nécessaire', o.quarterBreak === 'yes' ? 'Oui' : o.quarterBreak === 'no' ? 'Non' : '', list(ref('H'))],
+    ['Heures de cours maximum par jour (h)', o.maxHoursPerDay || ''],
     ['Autres précisions', draft?.comment || ''],
   ].forEach(([label, value, validation], i) => {
     O.getCell(i + 1, 1).value = label;
@@ -505,7 +506,12 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
     const lunchBy = { 'pas necessaire': 'none', '30 min': '45', '45 min': '45', '1 h': '60', '1h': '60' };
     // « Autres précisions » : 8e ligne (9e dans les fiches qui avaient encore « Reprendre l'organisation de l'an dernier »)
     let commentRow = 8;
-    for (let r = 1; r <= 12; r += 1) if (norm(text(O.getCell(r, 1))).startsWith('autres precisions')) commentRow = r;
+    let maxHoursRow = 0; // ligne ajoutée en 2.6.15 (absente des fiches plus anciennes)
+    for (let r = 1; r <= 12; r += 1) {
+      if (norm(text(O.getCell(r, 1))).startsWith('autres precisions')) commentRow = r;
+      if (norm(text(O.getCell(r, 1))).startsWith('heures de cours maximum par jour')) maxHoursRow = r;
+    }
+    const mh = maxHoursRow ? num(v(maxHoursRow)) : 0;
     draft.organisation = {
       maxDays: md >= 1 && md <= 5 ? md : null,
       sameHalfDay: yes(2),
@@ -514,6 +520,7 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
       maxSameGroup: num(v(5)) >= 1 && num(v(5)) <= 8 ? num(v(5)) : null,
       lunch: lunchBy[norm(v(6))] || null,
       quarterBreak: yes(7) ? 'yes' : norm(v(7)) === 'non' ? 'no' : null,
+      maxHoursPerDay: mh >= 1 && mh <= 10 ? mh : null,
       keepLastYear: false,
     };
     draft.comment = v(commentRow);

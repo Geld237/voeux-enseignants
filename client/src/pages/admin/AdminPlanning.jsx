@@ -31,6 +31,22 @@ const hhmm = (m) => `${String(Math.floor(m / 60)).padStart(2, '0')}h${String(m %
 const span = (slot) => ({ start: toMin(slot.slice(0, 5)), end: toMin(slot.slice(6, 11)) });
 const slotOf = (start, end) => `${hhmm(start).replace('h', ':')}-${hhmm(end).replace('h', ':')}`;
 
+const ddmm = (iso, i) => { const d = new Date(`${iso}T00:00:00`); d.setDate(d.getDate() + i); return d.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' }); };
+/**
+ * Autres créneaux d'une séance sélectionnée : une couleur par situation.
+ * Enseignant (fiche, cours déjà placés), étudiants (cours déjà placés), souhaits de la fiche.
+ */
+const OPTION_STYLE = {
+  ideal: { short: 'Idéal (souhaité)', cls: 'bg-emerald-500/40 border-emerald-700', label: 'Idéal : enseignant et étudiants libres, créneau souhaité dans la fiche' },
+  ok: { short: 'Possible', cls: 'bg-emerald-200/45 border-emerald-500', label: 'Possible : enseignant et étudiants libres, toutes les règles respectées' },
+  rules: { short: 'Libres, une règle à revoir', cls: 'bg-yellow-200/35 border-yellow-500', label: 'Enseignant et étudiants libres, mais une règle n’est pas respectée (voir l’infobulle)' },
+  students: { short: 'Étudiants pris', cls: 'bg-orange-200/35 border-orange-500', label: 'Enseignant disponible, mais les étudiants ont déjà cours' },
+  teacher: { short: 'Enseignant indisponible', cls: 'bg-violet-200/35 border-violet-500', label: 'Étudiants libres, mais l’enseignant n’est pas disponible (déjà en cours, « impossible » ou absent)' },
+};
+const optionKind = (o) => (o.teacher === 'free' && o.students === 'free' ? (o.ok ? (o.wish === 'preferred' ? 'ideal' : 'ok') : 'rules')
+  : o.teacher === 'free' ? 'students' : o.students === 'free' ? 'teacher' : null);
+const WISH_LABEL = { preferred: 'souhaité', possible: 'possible', avoid: 'à éviter', unavailable: 'impossible' };
+
 /** Répartit les séances qui se chevauchent sur des colonnes côte à côte. */
 function lanes(items) {
   const sorted = [...items].sort((a, b) => a.start - b.start || b.end - a.end);
@@ -76,6 +92,13 @@ export default function AdminPlanning() {
   const [scenarios, setScenarios] = useState(null); // { level, list } : trois propositions à comparer
   const [order, setOrder] = useState(null); // ordre de placement du niveau affiché
   const [remoteNote, setRemoteNote] = useState(null); // « Mis à jour par … »
+  // Suggestions et autres créneaux : en tenant compte des vœux de la fiche, ou sans
+  const [wishMode, setWishModeState] = useState(() => localStorage.getItem('planning:wishes') || 'respect');
+  const setWishMode = (v) => { localStorage.setItem('planning:wishes', v); setWishModeState(v); };
+  const [showOptions, setShowOptionsState] = useState(() => localStorage.getItem('planning:options') !== '0');
+  const setShowOptions = (v) => { localStorage.setItem('planning:options', v ? '1' : '0'); setShowOptionsState(v); };
+  const [options, setOptions] = useState(null); // { id, list } : autres créneaux de la séance sélectionnée
+  const [sharedOpen, setSharedOpen] = useState(false); // « À placer » : cours communs à toute la promotion
   const menuAt = useRef(0);
   const phone = useIsPhone();
   const [day, setDay] = useState('MON');
@@ -127,6 +150,16 @@ export default function AdminPlanning() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
+
+  const selKey = selected ? `${selected.id}|${data?.sessions.find((x) => x.id === selected.id)?.slot}|${data?.sessions.find((x) => x.id === selected.id)?.day}|${data?.week}|${data?.total}` : '';
+  useEffect(() => {
+    if (!selected || !showOptions) { setOptions(null); return undefined; }
+    let gone = false;
+    api('GET', `/api/admin/planning/sessions/${selected.id}/options${wishMode === 'ignore' ? '?wishes=0' : ''}`)
+      .then((r) => { if (!gone) setOptions({ id: selected.id, list: r.options }); })
+      .catch(() => { if (!gone) setOptions(null); });
+    return () => { gone = true; };
+  }, [selKey, showOptions, wishMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!data) return <Loading error={error} />;
 
@@ -196,6 +229,23 @@ export default function AdminPlanning() {
   const matchesA = (a) => !filter || (filter.startsWith('t:') ? String(a.teacherId) === filter.slice(2) : inTab(a.group, data.assignmentGroups?.[a.assignmentId]));
   const wIdx = data.weeks.findIndex((w) => w.week === data.week);
   const goWeek = (w) => { setSelected(null); setSuggest(null); load(data.level, w); };
+  // Liens dans les séances : un clic sur l'enseignant, le groupe ou la salle affiche son emploi du temps
+  const goTeacher = (s) => { setSelected(null); setSuggest(null); setFilter(`t:${s.teacherId}`); if (data.room) load(data.level, data.week, null); };
+  const goGroup = (s) => {
+    setSelected(null); setSuggest(null);
+    const lvl = data.levels.find((l) => l.key === s.semester)?.level || data.level;
+    const tab = (data.groups || []).some((g) => g.name === s.group) || lvl !== data.level;
+    setFilter(s.type === 'CM' && !tab ? '' : `g:${s.group}`);
+    if (data.room || lvl !== data.level) load(lvl, data.week, null);
+  };
+  const goRoom = (s) => { if (!s.room) return; setSelected(null); setSuggest(null); setFilter(''); load(data.level, data.week, s.room); };
+  const weekMonday = data.weeks.find((w) => w.week === data.week)?.monday;
+  const dayDate = (key) => { const i = data.days.findIndex((d) => d.key === key); return weekMonday && i >= 0 ? ddmm(weekMonday, i) : ''; };
+  // « À placer » dans un onglet (parcours, TD…) : d'abord les cours de cet onglet, puis ceux communs à toute la promotion
+  const missingHere = data.missing.filter(matchesA);
+  const missingOwn = tabNames ? missingHere.filter((m) => tabNames.has(m.group)) : missingHere;
+  const missingShared = tabNames ? missingHere.filter((m) => !tabNames.has(m.group)) : [];
+  const selectedNow = selected ? data.sessions.find((x) => x.id === selected.id) : null;
   const teacherOptions = [...new Map(data.tally.teachers.map((t) => [t.teacherId, t.teacher])).entries()];
   const groupOptions = [...new Set(data.tally.assignments.map((a) => a.group))].sort();
   // Portée de l'impression / de l'export « toutes les semaines » : ce qui est affiché (salle, enseignant, groupe ou niveau)
@@ -345,7 +395,7 @@ export default function AdminPlanning() {
   const openSuggest = async (item) => {
     setSuggest({ item, list: null });
     try {
-      const r = await api('GET', `/api/admin/planning/suggest?assignmentId=${item.assignmentId}&week=${data.week}`);
+      const r = await api('GET', `/api/admin/planning/suggest?assignmentId=${item.assignmentId}&week=${data.week}${wishMode === 'ignore' ? '&wishes=0' : ''}`);
       setSuggest({ item, list: r.suggestions });
     } catch (e) {
       setSuggest(null);
@@ -514,13 +564,20 @@ export default function AdminPlanning() {
                 <button type="button" className="ml-auto font-semibold text-blue-900" onClick={() => load(data.level, null, null)}>Revenir au niveau {data.level}</button>
               </div>
             )}
-            {phone && <Segmented name="Jour" value={day} onChange={setDay} options={data.days.map((d) => ({ value: d.key, label: d.label.slice(0, 3) }))} />}
+            {phone && <Segmented name="Jour" value={day} onChange={setDay} options={data.days.map((d) => ({ value: d.key, label: `${d.label.slice(0, 3)} ${dayDate(d.key)}` }))} />}
 
+            {selectedNow && showOptions && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-blue-50/60 px-3 py-1.5 text-[12px] text-slate-700 print:hidden">
+                <span className="font-semibold text-blue-900">Autres créneaux pour {selectedNow.code} {selectedNow.type} {selectedNow.group} — cliquez sur une case pour y déplacer la séance{wishMode === 'ignore' ? ' (vœux de la fiche ignorés)' : ''} :</span>
+                {Object.entries(OPTION_STYLE).map(([k, o]) => <span key={k} className="inline-flex items-center gap-1" title={o.label}><span className={`size-3 rounded-sm border-l-4 ${o.cls}`} />{o.short}</span>)}
+                {!options && <span className="text-slate-500">Calcul…</span>}
+              </div>
+            )}
             <div className="overflow-x-auto">
               <div ref={gridRef} className={`relative select-none ${phone ? '' : 'min-w-[900px]'}`}>
                 <div className="grid border-b border-slate-200 pb-1" style={{ gridTemplateColumns: `56px repeat(${days.length}, 1fr)` }}>
                   <div />
-                  {days.map((d) => <div key={d.key} className="text-center text-[13px] font-semibold text-slate-600">{d.label}</div>)}
+                  {days.map((d) => <div key={d.key} className="text-center text-[13px] font-semibold text-slate-600">{d.label} <span className="font-normal tabular-nums text-slate-500">{dayDate(d.key)}</span></div>)}
                 </div>
                 <div className="relative grid" style={{ gridTemplateColumns: `56px repeat(${days.length}, 1fr)`, height: rows * ROW }}>
                   <div className="relative">
@@ -573,6 +630,20 @@ export default function AdminPlanning() {
                             <span className="absolute -top-5 left-0 rounded bg-blue-600 px-1.5 text-[11px] font-semibold text-white">{hhmm(sel.start)} – {hhmm(sel.end)}</span>
                           </div>
                         )}
+                        {options && selectedNow && options.id === selectedNow.id && options.list.filter((o) => o.day === d.key).map((o) => {
+                          const k = optionKind(o);
+                          if (!k) return null;
+                          return (
+                            <button key={`o${o.start}`} type="button" aria-label={`Déplacer ici : ${hhmm(o.start)}–${hhmm(o.end)}`}
+                              className={`absolute inset-x-1 rounded-sm border-l-4 text-left text-[10.5px] font-semibold leading-none text-slate-800 hover:z-30 hover:ring-2 hover:ring-blue-700 ${OPTION_STYLE[k].cls}`}
+                              style={{ top: ((o.start - top) / STEP) * ROW + 1, height: (30 / STEP) * ROW - 2 }}
+                              title={`Déplacer ${selectedNow.code} ${selectedNow.type} ${selectedNow.group} ici : ${dayDate(o.day) ? `${data.days.find((x) => x.key === o.day)?.label} ${dayDate(o.day)} ` : ''}${hhmm(o.start)}–${hhmm(o.end)}\n${OPTION_STYLE[k].label}\nFiche : ${WISH_LABEL[o.wish] || o.wish}${o.room ? ` · salle ${o.room}` : ''}${o.problems.length ? `\n⚠ ${o.problems.join('\n⚠ ')}` : ''}`}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => { e.stopPropagation(); const s0 = selectedNow; update(s0, { day: o.day, slot: o.slot, ...(o.room !== s0.room && o.room ? { room: o.room } : {}) }, 'Déplacer quand même'); }}>
+                              {(k === 'ideal' || k === 'ok') && <span className="px-1">{hhmm(o.start)}</span>}
+                            </button>
+                          );
+                        })}
                         {dayItems.map((s) => {
                           const l = lay.get(s.id);
                           const st = styleOf(s);
@@ -598,10 +669,10 @@ export default function AdminPlanning() {
                                     <span className="truncate">{bad ? '⚠ ' : ''}{s.locked ? '🔒 ' : ''}{hhmm(s.start)}–{hhmm(s.end)}</span>
                                     <span className="shrink-0 rounded bg-white/70 px-1 text-[10.5px]">{s.kind === 'eval' ? 'Éval' : s.type}{s.sync ? ' ∥' : ''}</span>
                                   </div>
-                                  <div className="truncate text-[13px] font-bold">{s.code} · {data.room && !s.group.startsWith(s.semester) ? `${s.semester} ` : ''}{s.group}</div>
+                                  <div className="truncate text-[13px] font-bold">{s.code} · <TileLink title={`Emploi du temps du groupe ${s.group}`} onGo={() => goGroup(s)}>{data.room && !s.group.startsWith(s.semester) ? `${s.semester} ` : ''}{s.group}</TileLink></div>
                                   <div className="line-clamp-2 opacity-85">{s.title}</div>
-                                  <div className="truncate font-medium">{s.teacher}</div>
-                                  <div className="truncate opacity-75">{s.online ? '💻 en ligne' : s.room ? `📍 ${s.room}` : (data.rules?.roomMode === 'all' ? 'sans salle' : 'salle à trouver')}</div>
+                                  <div className="truncate font-medium"><TileLink title={`Emploi du temps de ${s.teacher}`} onGo={() => goTeacher(s)}>{s.teacher}</TileLink></div>
+                                  <div className="truncate opacity-75">{s.online ? '💻 en ligne' : s.room ? <TileLink title={`Occupation de la salle ${s.room}`} onGo={() => goRoom(s)}>📍 {s.room}</TileLink> : (data.rules?.roomMode === 'all' ? 'sans salle' : 'salle à trouver')}</div>
                                 </>
                               )}
                               <div onPointerDown={(e) => startDrag(e, s, 'bottom')} className="absolute inset-x-0 bottom-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 group-hover:bg-black/10" />
@@ -621,21 +692,33 @@ export default function AdminPlanning() {
               {data.evals > 0 && !data.room && <span>· {data.evals} évaluation(s) placée(s) pour {data.level}</span>}
             </div>
             <WeekStrip weeks={data.weeks} current={data.week} onGo={goWeek} />
-            {selected && <SessionPanel s={data.sessions.find((x) => x.id === selected.id) || selected} rooms={data.rooms} onClose={() => setSelected(null)}
-              onUpdate={(body, label) => update(selected, body, label)} />}
+            {selected && <SessionPanel s={selectedNow || selected} rooms={data.rooms} onClose={() => setSelected(null)}
+              onUpdate={(body, label) => update(selected, body, label)} onGoTeacher={goTeacher} onGoGroup={goGroup} onGoRoom={goRoom}
+              showOptions={showOptions} setShowOptions={setShowOptions} options={options?.id === selected.id ? options.list : null} />}
           </Card>
         )}
 
         <div className="space-y-4">
-          {data.missing.filter(matchesA).length > 0 && (
+          <Card className="space-y-2 p-4 print:hidden">
+            <h3 className="font-semibold">Suggestions et autres créneaux</h3>
+            <Segmented name="Vœux" value={wishMode} onChange={setWishMode}
+              options={[{ value: 'respect', label: 'Selon les vœux' }, { value: 'ignore', label: 'Sans les vœux' }]} />
+            <p className="text-[12px] text-slate-500">
+              {wishMode === 'respect' ? 'Seuls les créneaux qui respectent la fiche de l’enseignant (créneaux impossibles, horaires, jours, heures par jour, pauses) sont proposés.'
+                : 'La fiche de l’enseignant ne bloque plus les propositions. Les cours déjà placés, les blocages, les jours fériés, les absences et la pause déjeuner minimale restent respectés.'}
+            </p>
+            <label className="flex items-center gap-1.5 text-[13px]"><input type="checkbox" checked={showOptions} onChange={(e) => setShowOptions(e.target.checked)} /> Colorer les autres créneaux quand je clique sur une séance</label>
+          </Card>
+          {missingHere.length > 0 && (
             <Card className="space-y-2 p-4">
-              <h3 className="font-semibold">À placer ({data.missing.filter(matchesA).length}){filter ? <span className="font-normal text-slate-500"> · {filterLabel(filter, teacherOptions)}</span> : ''}</h3>
+              <h3 className="font-semibold">À placer ({missingOwn.length}){filter ? <span className="font-normal text-slate-500"> · {filterLabel(filter, teacherOptions)}</span> : ''}</h3>
+              {missingOwn.length === 0 && <p className="text-[13px] text-slate-500">Tout ce qui est propre à cet onglet est placé.</p>}
               <ul className="space-y-2 text-[13px]">
-                {data.missing.filter(matchesA).map((m) => {
+                {[...missingOwn, ...(sharedOpen ? missingShared : [])].map((m, i) => {
                   const why = unplaced?.find((u) => u.assignmentId === m.assignmentId)?.reason;
                   const open = suggest?.item.assignmentId === m.assignmentId;
                   return (
-                    <li key={m.assignmentId} className="rounded-lg bg-slate-50 p-2">
+                    <li key={m.assignmentId} className={`rounded-lg bg-slate-50 p-2 ${i === missingOwn.length ? 'mt-3' : ''}`}>
                       <div className="flex items-center gap-1.5">
                         <span className={`size-2 rounded-full ${(TYPE_STYLE[m.type] || TYPE_STYLE.TD).dot}`} />
                         <span className="font-semibold">{m.code} {m.type} {m.group}</span>
@@ -661,6 +744,11 @@ export default function AdminPlanning() {
                   );
                 })}
               </ul>
+              {missingShared.length > 0 && (
+                <button type="button" className="text-[13px] font-semibold text-blue-900" onClick={() => setSharedOpen((v) => !v)}>
+                  {sharedOpen ? '▾' : '▸'} Cours communs à toute la promotion ({missingShared.length}) — {sharedOpen ? 'masquer' : 'afficher'}
+                </button>
+              )}
             </Card>
           )}
           <Tally tally={filterTally(data.tally, matchesA)} filter={filter} setFilter={setFilter} label={filter ? filterLabel(filter, teacherOptions) : ''} />
@@ -673,7 +761,7 @@ export default function AdminPlanning() {
       {blockDialog && <BlockDialog init={blockDialog} data={data} onClose={() => { setBlockDialog(null); setSel(null); }}
         onSaved={(msg) => { setBlockDialog(null); setSel(null); run(() => Promise.resolve(), msg); load(); }} />}
 
-      {menu && <ContextMenu menu={menu} data={data} filter={filter} teachers={teacherOptions} onClose={() => { setMenu(null); setSel(null); }}
+      {menu && <ContextMenu menu={menu} data={data} filter={filter} teachers={teacherOptions} missingOwn={missingOwn} missingShared={missingShared} onClose={() => { setMenu(null); setSel(null); }}
         actions={{
           move: (s, week) => update(s, { week }, 'Déplacer quand même'),
           block: (range, scope, ref, refLabel) => { setSel(range); setBlockDialog({ ...range, scope, ref, refLabel }); },
@@ -707,7 +795,7 @@ export default function AdminPlanning() {
  *  - sur une plage vide (ou sélectionnée en glissant) : bloquer le créneau (promotion, groupe, enseignant, salle), placer un cours ;
  *  - sur un créneau bloqué : modifier, débloquer cette semaine, supprimer.
  */
-function ContextMenu({ menu, data, filter, teachers, actions, onClose }) {
+function ContextMenu({ menu, data, filter, teachers, missingOwn, missingShared, actions, onClose }) {
   const s = menu.session ? { ...menu.session, ...span(menu.session.slot) } : null;
   const dayLabel = (k) => data.days.find((d) => d.key === k)?.label;
   const range = s ? { day: s.day, start: s.start, end: s.end } : { day: menu.day, start: menu.start, end: menu.end };
@@ -759,8 +847,11 @@ function ContextMenu({ menu, data, filter, teachers, actions, onClose }) {
     items = [
       { header: `${dayLabel(range.day)} ${hhmm(range.start)} – ${hhmm(range.end)}` },
       { label: 'Bloquer ce créneau', sub: blockItems() },
-      { label: 'Placer un cours ici', disabled: !data.missing.length, hint: data.missing.length ? String(data.missing.length) : 'tout est placé',
-        sub: data.missing.map((m) => ({ label: `${m.code} ${m.type} ${m.group} · ${m.teacher}`, onClick: () => actions.place(m, range.day, range.start, menu.range && range.end - range.start > STEP ? range.end : null) })) },
+      // seulement ce qui concerne l'onglet affiché (ex. parcours GEMA : ses CM, TD et TP) ; les cours communs à part
+      { label: 'Placer un cours ici', disabled: !missingOwn.length && !missingShared.length, hint: missingOwn.length || missingShared.length ? String(missingOwn.length) : 'tout est placé',
+        sub: [...missingOwn.map((m) => ({ label: `${m.code} ${m.type} ${m.group} · ${m.teacher}`, onClick: () => actions.place(m, range.day, range.start, menu.range && range.end - range.start > STEP ? range.end : null) })),
+          ...(missingShared.length ? [{ label: `Cours communs à toute la promotion`, hint: String(missingShared.length),
+            sub: missingShared.map((m) => ({ label: `${m.code} ${m.type} ${m.group} · ${m.teacher}`, onClick: () => actions.place(m, range.day, range.start, menu.range && range.end - range.start > STEP ? range.end : null) })) }] : [])] },
     ];
   }
   // Molette au-dessus du menu : fait défiler la liste survolée, jamais la page (qui fermerait le menu).
@@ -1160,18 +1251,33 @@ function Tally({ tally, filter, setFilter, label }) {
   );
 }
 
-function SessionPanel({ s, rooms, onClose, onUpdate }) {
+/** Lien dans une séance de la grille : ne déclenche pas le glisser-déposer. */
+function TileLink({ children, title, onGo }) {
+  return (
+    <span role="link" tabIndex={0} title={title} className="cursor-pointer underline-offset-2 hover:underline"
+      onPointerDown={(e) => e.stopPropagation()}
+      onClick={(e) => { e.stopPropagation(); onGo(); }}
+      onKeyDown={(e) => { if (e.key === 'Enter') { e.stopPropagation(); onGo(); } }}>{children}</span>
+  );
+}
+
+function SessionPanel({ s, rooms, onClose, onUpdate, onGoTeacher, onGoGroup, onGoRoom, showOptions, setShowOptions, options }) {
   const t = span(s.slot);
+  const counts = (options || []).reduce((m, o) => { const k = optionKind(o); if (k) m[k] = (m[k] || 0) + 1; return m; }, {});
+  const link = 'font-semibold text-blue-900 hover:underline';
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 p-3 text-[13px]">
       <div className="min-w-0 grow">
         <div className="font-semibold">{s.code} — {s.title}</div>
-        <div className="text-slate-600">{s.type} · {s.group} · {s.teacher} · {hhmm(t.start)}–{hhmm(t.end)}</div>
+        <div className="text-slate-600">{s.type} · <button type="button" className={link} onClick={() => onGoGroup(s)}>{s.group}</button> · <button type="button" className={link} onClick={() => onGoTeacher(s)}>{s.teacher}</button>
+          {s.room ? <> · <button type="button" className={link} onClick={() => onGoRoom(s)}>{s.room}</button></> : ''} · {hhmm(t.start)}–{hhmm(t.end)}</div>
+        {showOptions && options && <div className="mt-0.5 text-[12px] text-slate-600">Autres créneaux cette semaine : {counts.ideal || 0} idéal(s), {counts.ok || 0} possible(s), {counts.rules || 0} avec une règle à revoir — en couleur sur la grille.</div>}
         {s.conflicts.length > 0 && <ul className="mt-1 list-disc pl-5 text-red-800">{s.conflicts.map((m) => <li key={m}>{m}</li>)}</ul>}
       </div>
       <Select className="max-w-44" value={s.room || ''} onChange={(v) => onUpdate({ room: v || null }, 'Changer de salle quand même')}
         options={[{ value: '', label: 'Sans salle' }, ...rooms.map((r) => ({ value: r, label: r }))]} />
       <Button size="sm" variant="secondary" onClick={() => onUpdate({ locked: !s.locked })}>{s.locked ? 'Déverrouiller' : 'Verrouiller'}</Button>
+      <Button size="sm" variant="secondary" onClick={() => setShowOptions(!showOptions)}>{showOptions ? 'Masquer les autres créneaux' : 'Voir les autres créneaux'}</Button>
       <Button size="sm" variant="ghost" onClick={onClose}>Fermer</Button>
     </div>
   );

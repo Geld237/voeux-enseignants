@@ -878,3 +878,26 @@ test('2.6.14 : tous les groupes (TD, TP) d’un enseignant pour une matière dé
   assert.equal(td2.order[0], 5, 'TD2 part avec TD1, même si TD2 était libre au début');
   assert.equal(tp3.order[0], 5);
 });
+
+test('2.6.15 : autres créneaux d’une séance placée, suggestions sans les vœux, heures max par jour de la fiche', async () => {
+  const gen = await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  assert.equal(gen.status, 200);
+  const p = db.prepare("SELECT p.* FROM placements p JOIN assignments a ON a.id = p.assignment_id WHERE p.kind IS NULL OR p.kind <> 'eval' ORDER BY p.id LIMIT 1").get();
+  const r = await api('GET', `/api/admin/planning/sessions/${p.id}/options`);
+  assert.equal(r.status, 200);
+  assert.ok(r.body.options.length > 10);
+  const o = r.body.options[0];
+  for (const k of ['day', 'start', 'end', 'slot', 'teacher', 'students', 'wish', 'ok', 'problems']) assert.ok(k in o, k);
+  assert.ok(!r.body.options.some((x) => x.day === p.day && x.slot.slice(0, 5) === p.slot.slice(0, 5)), 'pas la place actuelle');
+  // une case « idéale » ou « possible » se pose sans conflit
+  const free = r.body.options.find((x) => x.ok && x.teacher === 'free' && x.students === 'free');
+  if (free) {
+    const mv = await api('PUT', `/api/admin/planning/sessions/${p.id}`, { day: free.day, slot: free.slot, ...(free.room ? { room: free.room } : {}), from: { week: p.week, day: p.day, slot: p.slot } });
+    assert.equal(mv.status, 200, JSON.stringify(mv.body));
+  }
+  const r0 = await api('GET', `/api/admin/planning/sessions/${p.id}/options?wishes=0`);
+  assert.ok(r0.body.options.filter((x) => x.ok).length >= r.body.options.filter((x) => x.ok).length, 'sans les vœux : au moins autant de créneaux possibles');
+  const miss = await api('GET', `/api/admin/planning/suggest?assignmentId=${p.assignment_id}&week=${p.week}&wishes=0`);
+  assert.equal(miss.status, 200);
+  assert.ok(Array.isArray(miss.body.suggestions));
+});

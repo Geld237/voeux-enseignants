@@ -19,6 +19,7 @@ export default function StepReview({ draft, config, courses, teacher, validation
     o.sameHalfDay && 'Groupes regroupés sur une même demi-journée',
     o.earliestStart && `Arrivée au plus tôt à ${o.earliestStart.replace(':', 'h').replace(/^0/, '')}`,
     o.latestEnd && `Fin au plus tard à ${o.latestEnd.replace(':', 'h').replace(/^0/, '')}`,
+    o.maxHoursPerDay && `${fmtH(o.maxHoursPerDay)} de cours maximum par jour`,
     o.maxSameGroup && `${fmtH(o.maxSameGroup)} maximum d'affilée avec un même groupe`,
     o.lunch && `Pause déjeuner : ${LUNCH[o.lunch]}`,
     o.quarterBreak && `Quart d'heure entre deux cours : ${o.quarterBreak === 'yes' ? 'nécessaire' : 'pas nécessaire'}`,

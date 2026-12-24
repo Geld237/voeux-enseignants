@@ -40,6 +40,10 @@ export default function StepOrganisation({ draft, update, readOnly, showErrors }
               options={[{ value: null, label: 'Indifférent' }, ...withCurrent(END, o.latestEnd).map((t) => ({ value: t, label: hhmm(t) }))]} />
           </Field>
         </div>
+        <Field label="Heures de cours au maximum par jour" hint="Toutes matières et tous groupes confondus, pauses non comprises.">
+          <Segmented value={o.maxHoursPerDay ?? null} disabled={readOnly} onChange={(v) => set({ maxHoursPerDay: v })} name="Heures par jour"
+            options={[{ value: null, label: 'Indifférent' }, ...[3, 4, 5, 6, 7].map((n) => ({ value: n, label: `${n} h` }))]} />
+        </Field>
         <Field label="Durée maximale d'affilée avec un même groupe">
           <Segmented value={o.maxSameGroup} disabled={readOnly} onChange={(v) => set({ maxSameGroup: v })} name="Durée maximale"
             options={[{ value: null, label: 'Indifférent' }, { value: 1.5, label: '1h30' }, { value: 2, label: '2 h' }, { value: 3, label: '3 h' }, { value: 4, label: '4 h' }]} />
