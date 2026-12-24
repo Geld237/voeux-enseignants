@@ -866,3 +866,15 @@ test('2.6.13 : départs échelonnés — un cours commencé a lieu toutes les se
   assert.ok(block(jobs[3]).every((w) => w >= 5), 'les semaines de l’enseignant (2e période) sont respectées');
   assert.equal(jobs[0].order.length, 8, 'les autres semaines restent en secours');
 });
+
+test('2.6.14 : tous les groupes (TD, TP) d’un enseignant pour une matière démarrent la même semaine', async () => {
+  const { staggerStarts } = await import('../lib/planner.js');
+  const wk = [1, 2, 3, 4, 5, 6, 7, 8];
+  const job = (id, courseId, teacherId, g, need, weeks = wk) => ({ id, g, a: { courseId, teacherId }, wk: weeks, order: weeks, needWeeks: need, plan: { rhythm: 'weekly', perWeek: 1, minutes: 120 } });
+  const other = job(1, 9, 9, 'TD1', 4); // TD1 déjà chargé au début
+  const td1 = job(2, 1, 5, 'TD1', 4); const td2 = job(3, 1, 5, 'TD2', 4); const tp3 = job(4, 1, 5, 'TP3', 3);
+  staggerStarts([other, td1, td2, tp3], (j) => [j.g]);
+  assert.equal(td1.order[0], 5, 'TD1 commence après l’autre cours');
+  assert.equal(td2.order[0], 5, 'TD2 part avec TD1, même si TD2 était libre au début');
+  assert.equal(tp3.order[0], 5);
+});

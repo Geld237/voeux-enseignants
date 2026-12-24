@@ -576,32 +576,52 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
  * mais tous les cours ne commencent pas la 1re semaine. Pour chaque cours (dans l'ordre de placement), la semaine de
  * départ est celle, parmi les semaines possibles de l'enseignant, où ses groupes sont le moins chargés sur la durée du cours
  * — à charge égale, la plus tôt. Les autres semaines restent en secours (d'abord celles d'après, puis celles d'avant).
+ * Les groupes d'un même enseignant pour une même matière partent ensemble.
  */
 export function staggerStarts(jobs, atomsOf) {
   const load = new Map(); // `${atome}|${semaine}` → heures prévues
   const get = (k) => load.get(k) || 0;
+  const perH = (job) => Math.max(1, job.plan.perWeek) * (job.plan.minutes / 60);
+  const addLoad = (job, ws) => { for (const w of ws) for (const x of atomsOf(job)) load.set(`${x}|${w}`, get(`${x}|${w}`) + perH(job)); };
+  const need = (job) => Math.min(job.needWeeks || 0, job.wk.length);
+  // Bloc de semaines consécutives (dans les semaines possibles de l'enseignant) commençant à la semaine W ou après.
+  const blockFrom = (job, W) => { const i = job.wk.findIndex((w) => w >= W); return i < 0 || i + need(job) > job.wk.length ? null : i; };
+  const cost = (job, i) => {
+    const per = job.wk.slice(i, i + need(job)).map((w) => Math.max(0, ...atomsOf(job).map((x) => get(`${x}|${w}`))));
+    return Math.max(...per) * 2 + per.reduce((t, v) => t + v, 0) / per.length;
+  };
+  // Tous les groupes (TD, TP) d'un même enseignant pour une même matière démarrent la même semaine : la progression
+  // reste commune d'un groupe à l'autre.
+  const bundles = new Map();
   for (const job of jobs) {
-    const wk = job.wk;
-    const n = Math.min(job.needWeeks || 0, wk.length);
-    if (job.plan.rhythm === 'biweekly' || job.plan.rhythm === 'block' || n <= 0 || n >= wk.length) {
-      if (n > 0) addLoad(job, job.order.slice(0, n));
-      continue;
-    }
-    const atoms = atomsOf(job);
-    let best = 0; let bestScore = Infinity;
-    for (let s = 0; s + n <= wk.length; s++) {
-      const block = wk.slice(s, s + n);
-      // semaines consécutives du calendrier de l'enseignant ; la charge la plus forte du bloc compte double
-      const per = block.map((w) => Math.max(0, ...atoms.map((x) => get(`${x}|${w}`))));
-      const score = Math.max(...per) * 2 + per.reduce((t, v) => t + v, 0) / n;
-      if (score < bestScore - 1e-9) { bestScore = score; best = s; }
-    }
-    job.order = [...wk.slice(best), ...wk.slice(0, best)];
-    addLoad(job, wk.slice(best, best + n));
+    const k = job.a ? `${job.a.courseId}|${job.a.teacherId}` : `#${job.id}`;
+    if (!bundles.has(k)) bundles.set(k, []);
+    bundles.get(k).push(job);
   }
-  function addLoad(job, ws) {
-    const h = Math.max(1, job.plan.perWeek) * (job.plan.minutes / 60);
-    for (const w of ws) for (const x of atomsOf(job)) load.set(`${x}|${w}`, get(`${x}|${w}`) + h);
+  for (const list of bundles.values()) {
+    const fixed = list.filter((j) => j.plan.rhythm === 'biweekly' || j.plan.rhythm === 'block' || need(j) <= 0 || need(j) >= j.wk.length);
+    for (const j of fixed) if (need(j) > 0) addLoad(j, j.order.slice(0, need(j)));
+    const free = list.filter((j) => !fixed.includes(j));
+    if (!free.length) continue;
+    const starts = [...new Set(free.flatMap((j) => j.wk))].sort((x, y) => x - y);
+    let best = null;
+    for (const W of starts) {
+      const idx = free.map((j) => blockFrom(j, W));
+      if (idx.some((i) => i === null)) continue;
+      const score = free.reduce((t, j, n) => t + cost(j, idx[n]), 0);
+      if (!best || score < best.score - 1e-9) best = { score, idx };
+    }
+    // aucune semaine de départ commune possible (semaines trop différentes) : chacun la sienne
+    const idx = best ? best.idx : free.map((j) => {
+      let bi = 0; let bs = Infinity;
+      for (let i = 0; i + need(j) <= j.wk.length; i++) { const c = cost(j, i); if (c < bs - 1e-9) { bs = c; bi = i; } }
+      return bi;
+    });
+    free.forEach((j, n) => {
+      const i = idx[n];
+      j.order = [...j.wk.slice(i), ...j.wk.slice(0, i)];
+      addLoad(j, j.wk.slice(i, i + need(j)));
+    });
   }
 }
 
