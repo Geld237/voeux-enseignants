@@ -84,6 +84,7 @@ export default function AdminPlanning() {
   const [conflict, setConflict] = useState(null); // { messages, retry, label }
   const [menu, setMenu] = useState(null); // menu contextuel { x, y, session?, day?, start? }
   const [filter, setFilter] = useState('');
+  const [roomF, setRoomF] = useState(''); // 2e filtre : une salle (« - » : sans salle), combiné au groupe ou à l'enseignant
   const [showOthers, setShowOthers] = useState(false); // avec un filtre : voir aussi le reste, en grisé // « t:12 » enseignant, « g:TD1 » groupe
   const [suggest, setSuggest] = useState(null); // { item, list }
   const [undo, setUndo] = useState([]); // modifications annulables (dernière en tête)
@@ -224,7 +225,8 @@ export default function AdminPlanning() {
   // et aussi les CM / TD / TP qu'il suit (mêmes étudiants). Filtre « t: » : un enseignant.
   const tabNames = filterNames(filter, data.groups || []);
   const inTab = (group, shared) => !tabNames || tabNames.has(group) || (shared || []).some((n) => tabNames.has(n));
-  const matches = (s) => !filter || (filter.startsWith('t:') ? String(s.teacherId) === filter.slice(2) : inTab(s.group, data.audience?.[s.id]));
+  const matchesRoom = (s) => !roomF || data.room || (roomF === '-' ? !s.room : s.room === roomF);
+  const matches = (s) => matchesRoom(s) && (!filter || (filter.startsWith('t:') ? String(s.teacherId) === filter.slice(2) : inTab(s.group, data.audience?.[s.id])));
   // Infos de l'onglet sélectionné : « À placer » et décompte des heures limités à ce qui le concerne
   const matchesA = (a) => !filter || (filter.startsWith('t:') ? String(a.teacherId) === filter.slice(2) : inTab(a.group, data.assignmentGroups?.[a.assignmentId]));
   const wIdx = data.weeks.findIndex((w) => w.week === data.week);
@@ -238,7 +240,7 @@ export default function AdminPlanning() {
     setFilter(s.type === 'CM' && !tab ? '' : `g:${s.group}`);
     if (data.room || lvl !== data.level) load(lvl, data.week, null);
   };
-  const goRoom = (s) => { if (!s.room) return; setSelected(null); setSuggest(null); setFilter(''); load(data.level, data.week, s.room); };
+  const goRoom = (s) => { if (!s.room) return; setSelected(null); setSuggest(null); setFilter(''); setRoomF(''); load(data.level, data.week, s.room); };
   const weekMonday = data.weeks.find((w) => w.week === data.week)?.monday;
   const dayDate = (key) => { const i = data.days.findIndex((d) => d.key === key); return weekMonday && i >= 0 ? ddmm(weekMonday, i) : ''; };
   // « À placer » dans un onglet (parcours, TD…) : d'abord les cours de cet onglet, puis ceux communs à toute la promotion
@@ -506,17 +508,25 @@ export default function AdminPlanning() {
               <Select className="max-w-56" value={String(data.week)} onChange={(v) => goWeek(Number(v))}
                 options={data.weeks.map((w) => ({ value: String(w.week), label: `Sem. ${w.week} · ${fmtMonday(w.monday)}${w.exam ? ' · éval.' : ''} (${w.count})` }))} />
               <Button size="sm" variant="secondary" disabled={wIdx >= data.weeks.length - 1} onClick={() => goWeek(data.weeks[wIdx + 1].week)} aria-label="Semaine suivante">›</Button>
-              <Select className="max-w-56" value={data.room ? `r:${data.room.name}` : filter} aria-label="Afficher"
+              {/* Double filtre : groupe ou enseignant, et salle */}
+              <Select className="max-w-60" value={filter.startsWith('t:') || filter.startsWith('g:') ? filter : ''} aria-label="Enseignant ou groupe"
                 onChange={(v) => {
                   setSelected(null); setSuggest(null);
-                  if (v.startsWith('r:')) { setFilter(''); load(data.level, data.week, v.slice(2)); return; }
                   setFilter(v);
-                  if (data.room) load(data.level, null, null);
+                  if (data.room) load(data.level, data.week, null);
                 }}
-                options={[{ value: filter.startsWith('t:') || data.room ? '' : filter, label: data.room ? `Niveau ${data.level}` : 'Par groupe (onglets)' },
+                options={[{ value: '', label: 'Tous les enseignants (onglets de groupes)' },
                   ...teacherOptions.map(([id, n]) => ({ value: `t:${id}`, label: `Enseignant : ${n}` })),
-                  ...groupOptions.filter((g) => !(data.groups || []).some((x) => x.name === g)).map((g) => ({ value: `g:${g}`, label: `Groupe : ${g}` })),
-                  ...data.rooms.map((n) => ({ value: `r:${n}`, label: `Salle : ${n}` }))]} />
+                  ...groupOptions.filter((g) => !(data.groups || []).some((x) => x.name === g)).map((g) => ({ value: `g:${g}`, label: `Groupe : ${g}` }))]} />
+              {!data.room && (
+                <Select className="max-w-52" value={roomF} aria-label="Salle"
+                  onChange={(v) => { setSelected(null); setSuggest(null); setRoomF(v); }}
+                  options={[{ value: '', label: 'Toutes les salles' }, { value: '-', label: 'Sans salle / en ligne' }, ...data.rooms.map((n) => ({ value: n, label: `Salle : ${n}` }))]} />
+              )}
+              {roomF && roomF !== '-' && !data.room && (
+                <button type="button" className="text-[13px] font-semibold text-blue-900 hover:underline" title="Toutes les séances de cette salle, tous niveaux confondus"
+                  onClick={() => { setSelected(null); setSuggest(null); setFilter(''); load(data.level, data.week, roomF); }}>Occupation de {roomF} (tous niveaux) →</button>
+              )}
               <span className="flex-1" />
               <span className="text-[12px] text-slate-500" title="Chaque modification est enregistrée sur le serveur dès qu’elle est faite, et apparaît chez vos collègues en quelques secondes.">
                 {remoteNote ? <span className="font-semibold text-blue-900">↻ {remoteNote}</span> : '✓ Enregistré automatiquement'}
@@ -548,12 +558,12 @@ export default function AdminPlanning() {
             {!data.room && !filter.startsWith('t:') && (
               <GroupTabs groups={data.groups || []} level={data.level} filter={filter} onPick={(v) => { setSelected(null); setSuggest(null); setFilter(v); }} />
             )}
-            {filter && !data.room && (
+            {(filter || roomF) && !data.room && (
               <div className="flex flex-wrap items-center gap-3 text-[13px] text-slate-600 print:hidden">
-                <span>Affiché : <b>{filterLabel(filter, teacherOptions)}</b> — {items.filter(matches).length} séance(s) cette semaine
-                  {!filter.startsWith('t:') ? ' (avec les CM et TD que suivent aussi ces étudiants)' : ''}</span>
+                <span>Affiché : <b>{[filter && filterLabel(filter, teacherOptions), roomF && (roomF === '-' ? 'sans salle' : `salle ${roomF}`)].filter(Boolean).join(' · ')}</b> — {items.filter(matches).length} séance(s) cette semaine
+                  {filter && !filter.startsWith('t:') ? ' (avec les CM et TD que suivent aussi ces étudiants)' : ''}</span>
                 <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={showOthers} onChange={(e) => setShowOthers(e.target.checked)} /> Voir aussi les autres groupes en grisé</label>
-                <button type="button" className="font-semibold text-blue-900" onClick={() => setFilter('')}>Tout afficher</button>
+                <button type="button" className="font-semibold text-blue-900" onClick={() => { setFilter(''); setRoomF(''); }}>Tout afficher</button>
               </div>
             )}
             {data.room && (

@@ -931,3 +931,59 @@ test('2.6.16 : rythme personnalisé — heures exactes par semaine et à des dat
   db.prepare('DELETE FROM assignments WHERE id = ?').run(aid);
   db.prepare('DELETE FROM responses WHERE teacher_id = ?').run(t);
 });
+
+test('2.6.17 : rythme personnalisé par groupe — chaque groupe a son propre détail', async () => {
+  const S = await import('../../shared/schemas.js');
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns LIMIT 1').get().config);
+  const tw = cfg.weeks.filter((w) => w.kind === 'teaching');
+  const course = db.prepare("SELECT * FROM courses WHERE semester = 'S1' ORDER BY id DESC LIMIT 1 OFFSET 4").get();
+  const t = db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run('Groupes', 'Perso', 'groupes.perso@example.org').lastInsertRowid;
+  const [g1, g2] = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' ORDER BY id LIMIT 2").all().map((x) => x.name);
+  const { schedule } = S.parseSchedule(`[${g1}] S${tw[0].week} : 3 ; [${g2}] S${tw[2].week} : 1,5 ; [${g2}] S${tw[4].week} : 1,5`, cfg);
+  const iv = { type: 'TD', groups: [g1, g2], hoursPerGroup: 3, sessionLength: 1.5, rhythm: 'custom', weeks: S.scheduleWeeks(cfg, schedule), schedule };
+  assert.equal(S.scheduleHoursPerGroup(iv), 3);
+  db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, (SELECT id FROM campaigns LIMIT 1), 'draft', ?)").run(t, JSON.stringify({ wishes: [{ courseId: course.id, interventions: [iv] }] }));
+  await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TD', groupName: g1, teacherId: t, hours: 3 });
+  await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TD', groupName: g2, teacherId: t, hours: 3 });
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const weeks = (g) => db.prepare("SELECT p.week FROM placements p JOIN assignments a ON a.id = p.assignment_id WHERE a.teacher_id = ? AND a.group_name = ? AND (p.kind IS NULL OR p.kind <> 'eval') ORDER BY p.week").all(t, g).map((x) => x.week);
+  assert.deepEqual(weeks(g1), [tw[0].week, tw[0].week]);
+  assert.deepEqual(weeks(g2), [tw[2].week, tw[4].week]);
+  db.prepare('DELETE FROM assignments WHERE teacher_id = ?').run(t);
+  db.prepare('DELETE FROM responses WHERE teacher_id = ?').run(t);
+});
+
+test('2.6.17 : « à placer après N séances » de n’importe quelle ressource, et absence d’une demi-journée', async () => {
+  const S = await import('../../shared/schemas.js');
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns LIMIT 1').get().config);
+  const [cA, cB] = db.prepare("SELECT id FROM courses WHERE semester = 'S1' ORDER BY id DESC LIMIT 2 OFFSET 6").all().map((x) => x.id);
+  const ins = (n) => db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run(n, 'Test', `${n.toLowerCase()}@example.org`).lastInsertRowid;
+  const tx = ins('Avant'); const ty = ins('Apres');
+  const g = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' ORDER BY id LIMIT 1").get().name;
+  const tw = cfg.weeks.filter((w) => w.kind === 'teaching');
+  // CM de A : seulement à partir de la 3e semaine de cours (fiche) ; TD de B : après 2 séances de CM de A
+  db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, (SELECT id FROM campaigns LIMIT 1), 'draft', ?)").run(tx, JSON.stringify({ availableFromWeek: tw[2].week }));
+  const mon = tw[0].monday;
+  db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, (SELECT id FROM campaigns LIMIT 1), 'draft', ?)").run(ty, JSON.stringify({
+    wishes: [{ courseId: cB, afterCourseId: cA, afterType: 'CM', afterSessions: 2, interventions: [{ type: 'TD', groups: [g], hoursPerGroup: 6, sessionLength: 1.5, rhythm: 'weekly', anyWeeks: true }] }],
+    exceptions: [{ from: mon, to: tw[tw.length - 1].monday, note: '', period: 'morning' }],
+  }));
+  await api('PUT', '/api/admin/assignments', { courseId: cA, type: 'CM', teacherId: tx, hours: 6 });
+  await api('PUT', '/api/admin/assignments', { courseId: cB, type: 'TD', groupName: g, teacherId: ty, hours: 6 });
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const idx = new Map(cfg.weeks.map((w, i) => [w.week, i]));
+  const days = cfg.days.map((d) => d.key);
+  const key = (p, end) => (idx.get(p.week) * 7 + days.indexOf(p.day)) * 1440 + Number(p.slot.slice(end ? 6 : 0, end ? 8 : 2)) * 60 + Number(p.slot.slice(end ? 9 : 3, end ? 11 : 5));
+  const of = (t, type) => db.prepare("SELECT p.* FROM placements p JOIN assignments a ON a.id = p.assignment_id WHERE a.teacher_id = ? AND a.type = ? AND (p.kind IS NULL OR p.kind <> 'eval')").all(t, type);
+  const cm = of(tx, 'CM').map((p) => key(p, true)).sort((x, y) => x - y);
+  const td = of(ty, 'TD');
+  assert.ok(cm.length >= 2 && td.length >= 1, `${cm.length} CM, ${td.length} TD`);
+  const firstTd = Math.min(...td.map((p) => key(p, false)));
+  assert.ok(firstTd >= cm[1], 'le premier TD commence après la 2e séance de CM');
+  // absent tous les matins (8h–12h) : aucun TD ne commence avant midi
+  for (const p of td) assert.ok(p.slot.slice(0, 5) >= '12:00', `TD à ${p.slot}`);
+  assert.equal(S.absenceAt([{ from: '2026-01-05', to: '', period: 'hours', start: '10:00', end: '12:00' }], '2026-01-05', 9 * 60, 10 * 60), null);
+  assert.ok(S.absenceAt([{ from: '2026-01-05', to: '', period: 'hours', start: '10:00', end: '12:00' }], '2026-01-05', 11 * 60, 13 * 60));
+  db.prepare('DELETE FROM assignments WHERE teacher_id IN (?, ?)').run(tx, ty);
+  db.prepare('DELETE FROM responses WHERE teacher_id IN (?, ?)').run(tx, ty);
+});

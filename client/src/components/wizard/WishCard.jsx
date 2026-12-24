@@ -6,10 +6,11 @@ import { useState } from 'react';
 import {
   suggestRooms, EVALUATION_KINDS, ROOM_NEEDS, RHYTHMS, fmtH, formatWeeks, groupCount, interventionHours,
   newIntervention, sessionsPerGroup,
-  courseGroups, scheduleHours, scheduleWeeks, weekOfDate,
+  courseGroups, scheduleHours, scheduleHoursPerGroup, scheduleFor, schedulePerGroup, scheduleWeeks, weekOfDate,
 } from '@shared/schemas.js';
 import { Card, Chip, DecimalInput, Field, Segmented, Select, inputClass } from '../ui.jsx';
 import WeekPicker from './WeekPicker.jsx';
+import CrossDeclarations from './CrossDeclarations.jsx';
 import { semesterOf, weekOutside } from '@shared/levels.js';
 
 const TYPE_STYLE = { CM: 'bg-emerald-100 text-emerald-900', TD: 'bg-blue-100 text-blue-900', TP: 'bg-amber-100 text-amber-900' };
@@ -28,8 +29,10 @@ export function CourseBadges({ course, config }) {
   );
 }
 
-export default function WishCard({ wish, index, count, course, wishes, coursesById, config, rooms = [], availability = {}, readOnly, issues, showErrors, onChange, onRemove, onMove, defaultOpen }) {
+export default function WishCard({ wish, index, count, course, wishes, coursesById, config, rooms = [], availability = {}, readOnly, issues, showErrors, onChange, onRemove, onMove, defaultOpen,
+  colleagues = [], adminMode = false, teacherId = null, onOpenFiche = null }) {
   const [open, setOpen] = useState(defaultOpen);
+  const [cross, setCross] = useState(false); // équipe programme : déclarations de tous les enseignants pour cette ressource
   const hasErrors = showErrors && issues.length > 0;
   const setIv = (type, patch) =>
     onChange({ interventions: wish.interventions.map((iv) => (iv.type === type ? { ...iv, ...patch } : iv)) });
@@ -80,6 +83,14 @@ export default function WishCard({ wish, index, count, course, wishes, coursesBy
 
       {open && (
         <div className="space-y-5 border-t border-slate-100 p-4">
+          {adminMode && (
+            <div className="rounded-lg ring-1 ring-blue-200">
+              <button type="button" className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm font-semibold text-blue-900" onClick={() => setCross((v) => !v)} aria-expanded={cross}>
+                <span>⇄ Croiser avec les autres déclarations de {course.code}</span><span>{cross ? '▴' : '▾'}</span>
+              </button>
+              {cross && <div className="border-t border-blue-100 p-3"><CrossDeclarations courseId={course.id} currentTeacherId={teacherId} config={config} onOpenFiche={onOpenFiche} /></div>}
+            </div>
+          )}
           {hasErrors && (
             <ul className="list-disc space-y-0.5 rounded-lg bg-red-50 py-2 pr-3 pl-7 text-sm text-red-800">
               {issues.map((i, k) => <li key={k}>{i.message}</li>)}
@@ -154,19 +165,31 @@ export default function WishCard({ wish, index, count, course, wishes, coursesBy
 
               {/* Coordination */}
               <section className="grid gap-4 sm:grid-cols-2">
-                <Field label="Co-intervenant(s)" hint="Module partagé, séances communes, même planning qu'un collègue…">
-                  <input className={inputClass(false)} value={wish.coTeachers} disabled={readOnly} maxLength={200}
+                <Field label="Co-intervenant(s)" hint="Choisissez vos collègues dans la liste ; autre personne (hors liste) : écrivez son nom dessous.">
+                  <CoTeachers ids={wish.coTeacherIds || []} colleagues={colleagues} readOnly={readOnly} adminMode={adminMode} onOpenFiche={onOpenFiche}
+                    onChange={(coTeacherIds) => onChange({ coTeacherIds })} />
+                  <input className={`${inputClass(false)} mt-2`} value={wish.coTeachers} disabled={readOnly} maxLength={200} placeholder="Autre co-intervenant (hors liste)"
                     onChange={(e) => onChange({ coTeachers: e.target.value })} />
                 </Field>
-                <Field label="En même temps qu’un autre groupe (facultatif)" hint="Ex. : « mon TP1 en même temps que le TP2 de Mme Martin ». L’équipe programme placera les deux groupes sur le même créneau, chacun dans sa salle.">
-                  <input className={inputClass(false)} value={wish.parallel || ''} disabled={readOnly} maxLength={200}
+                <Field label="En même temps qu’un autre groupe (facultatif)" hint="Choisissez la ressource, le type et le groupe ; l’équipe programme placera les deux groupes sur le même créneau, chacun dans sa salle.">
+                  <CourseTypePicker value={wish.parallelWith} coursesById={coursesById} current={course} config={config} readOnly={readOnly} withGroup
+                    emptyLabel="Pas de contrainte" onChange={(v) => onChange({ parallelWith: v })} />
+                  <input className={`${inputClass(false)} mt-2`} value={wish.parallel || ''} disabled={readOnly} maxLength={200} placeholder="Précision (ex. : mon TP1 pendant le TP2 de Mme Martin)"
                     onChange={(e) => onChange({ parallel: e.target.value })} />
                 </Field>
-                <Field label={course.kind === 'SAE' ? 'Cette SAÉ doit être placée après' : 'À placer après (facultatif)'}>
-                  <Select value={wish.afterCourseId} disabled={readOnly} onChange={(v) => onChange({ afterCourseId: v })}
-                    options={[{ value: null, label: 'Pas de contrainte' }, ...wishes.filter((w) => w.courseId !== wish.courseId).map((w) => ({
-                      value: w.courseId, label: `${coursesById.get(w.courseId)?.code} — ${coursesById.get(w.courseId)?.title}`,
-                    }))]} />
+                <Field label={course.kind === 'SAE' ? 'Cette SAÉ doit être placée après' : 'À placer après (facultatif)'}
+                  hint="N’importe quelle ressource de la liste (y compris celle-ci : ex. mes TD après 2 séances de CM). Le logiciel attend ce nombre de séances, pour les mêmes étudiants.">
+                  <CourseTypePicker value={wish.afterCourseId ? { courseId: wish.afterCourseId, type: wish.afterType || null } : null} coursesById={coursesById} current={course} config={config}
+                    readOnly={readOnly} anyType emptyLabel="Pas de contrainte"
+                    onChange={(v) => onChange({ afterCourseId: v?.courseId || null, afterType: v?.type || null, afterSessions: v ? wish.afterSessions : null })} />
+                  {wish.afterCourseId && (
+                    <label className="mt-2 flex flex-wrap items-center gap-2 text-sm text-slate-700">
+                      Commencer après
+                      <Select className="!w-20" value={wish.afterSessions || 1} disabled={readOnly} onChange={(v) => onChange({ afterSessions: v })}
+                        options={Array.from({ length: 20 }, (_, i) => ({ value: i + 1, label: String(i + 1) }))} />
+                      séance{(wish.afterSessions || 1) > 1 ? 's' : ''} de {coursesById.get(wish.afterCourseId)?.code}{wish.afterType ? ` (${wish.afterType})` : ''}
+                    </label>
+                  )}
                 </Field>
               </section>
 
@@ -205,7 +228,7 @@ function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange
   const custom = iv.rhythm === 'custom';
   const noWeeks = showErrors && !custom && !iv.anyWeeks && !iv.weeks.length;
   // Rythme personnalisé : les heures et les semaines se déduisent du détail saisi
-  const setSchedule = (schedule) => onChange({ schedule, hoursPerGroup: scheduleHours(schedule), weeks: scheduleWeeks(config, schedule), anyWeeks: false });
+  const setSchedule = (schedule) => onChange({ schedule, hoursPerGroup: scheduleHoursPerGroup({ ...iv, schedule }), weeks: scheduleWeeks(config, schedule), anyWeeks: false });
 
   return (
     <section className="space-y-4 rounded-lg p-3 ring-1 ring-slate-200 sm:p-4">
@@ -254,6 +277,7 @@ function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange
       </div>
 
       {custom && <ScheduleEditor schedule={iv.schedule || []} config={config} course={course} readOnly={readOnly} sessionLength={iv.sessionLength}
+        groups={iv.type === 'CM' ? [] : iv.groups}
         invalid={showErrors && !(iv.schedule || []).length} onChange={setSchedule} />}
 
       {iv.hoursPerGroup > 0 && !custom && (
@@ -279,6 +303,73 @@ function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange
   );
 }
 
+/**
+ * Choix d'une ressource de la liste globale (CM, TD, TP de tous les semestres), de son type, et éventuellement d'un groupe.
+ * value : { courseId, type, group? } ou null.
+ */
+function CourseTypePicker({ value, coursesById, current, config, readOnly, withGroup = false, anyType = false, emptyLabel, onChange }) {
+  const all = [...coursesById.values()];
+  const sorted = [current, ...all.filter((c) => c.id !== current.id && c.semester === current.semester), ...all.filter((c) => c.semester !== current.semester)];
+  const c = value ? coursesById.get(value.courseId) : null;
+  const types = c ? ['CM', 'TD', 'TP'].filter((t) => (t === 'CM' ? c.pnCm : t === 'TD' ? c.pnTd : c.pnTp) || value?.type === t) : [];
+  const groups = c && value?.type && value.type !== 'CM' ? courseGroups(config.groupList, c, value.type) : [];
+  return (
+    <div className="flex flex-wrap gap-2">
+      <Select className="min-w-56 flex-1" value={value?.courseId ?? null} disabled={readOnly}
+        onChange={(id) => onChange(id ? { courseId: id, type: anyType ? null : (value?.type && coursesById.get(id) ? value.type : 'CM'), ...(withGroup ? { group: null } : {}) } : null)}
+        options={[{ value: null, label: emptyLabel }, ...sorted.filter(Boolean).map((x) => ({ value: x.id, label: `${x.id === current.id ? '(cette ressource) ' : ''}${x.code} — ${x.title} · ${x.semester}` }))]} />
+      {c && (
+        <Select className="!w-36" value={value.type ?? null} disabled={readOnly} onChange={(t) => onChange({ ...value, type: t, ...(withGroup ? { group: null } : {}) })}
+          options={[...(anyType ? [{ value: null, label: 'Toutes séances' }] : []), ...(types.length ? types : ['CM', 'TD', 'TP']).map((t) => ({ value: t, label: t }))]} />
+      )}
+      {withGroup && c && value?.type && value.type !== 'CM' && (
+        <Select className="!w-32" value={value.group ?? null} disabled={readOnly} onChange={(g) => onChange({ ...value, group: g })}
+          options={[{ value: null, label: 'Groupe…' }, ...groups.map((g) => ({ value: g.name, label: g.name }))]} />
+      )}
+    </div>
+  );
+}
+
+/** Co-intervenants choisis dans la liste des enseignants ; pour l'équipe programme, un clic ouvre leur fiche. */
+function CoTeachers({ ids, colleagues, readOnly, adminMode, onOpenFiche, onChange }) {
+  const [q, setQ] = useState('');
+  const byId = new Map(colleagues.map((c) => [c.id, c]));
+  const label = (c) => `${c.lastName} ${c.firstName}`;
+  const norm = (x) => x.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const found = q.trim() ? colleagues.filter((c) => !ids.includes(c.id) && norm(label(c)).includes(norm(q.trim()))).slice(0, 8) : [];
+  return (
+    <div className="space-y-1.5">
+      {ids.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {ids.map((id) => {
+            const c = byId.get(id);
+            if (!c) return null;
+            return (
+              <span key={id} className="inline-flex items-center gap-1 rounded-full bg-blue-50 px-2.5 py-1 text-[13px] text-blue-900 ring-1 ring-blue-200">
+                {adminMode && onOpenFiche ? <button type="button" className="font-semibold hover:underline" title="Ouvrir sa fiche de vœux" onClick={() => onOpenFiche(id)}>{label(c)} ↗</button> : <span className="font-semibold">{label(c)}</span>}
+                {!readOnly && <button type="button" aria-label={`Retirer ${label(c)}`} className="ml-0.5 text-blue-700" onClick={() => onChange(ids.filter((x) => x !== id))}>✕</button>}
+              </span>
+            );
+          })}
+        </div>
+      )}
+      {!readOnly && ids.length < 10 && (
+        <div className="relative">
+          <input className={inputClass(false)} value={q} placeholder="Rechercher un collègue (nom ou prénom)…" onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && found[0]) { e.preventDefault(); onChange([...ids, found[0].id]); setQ(''); } }} />
+          {found.length > 0 && (
+            <ul className="absolute z-20 mt-1 w-full overflow-hidden rounded-lg bg-white shadow-lg ring-1 ring-slate-200">
+              {found.map((c) => (
+                <li key={c.id}><button type="button" className="w-full px-3 py-1.5 text-left text-sm hover:bg-blue-50" onClick={() => { onChange([...ids, c.id]); setQ(''); }}>{label(c)}</button></li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const fmtDate = (iso) => iso.split('-').reverse().slice(0, 2).join('/');
 const shortMonday = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
 const DAY_NAMES = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'];
@@ -287,7 +378,20 @@ const DAY_NAMES = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 
  * Rythme personnalisé : heures exactes, semaine par semaine (le logiciel découpe en séances de la durée choisie),
  * ou à une date précise (une séance ce jour-là). Le nombre d'heures peut changer d'une semaine ou d'un jour à l'autre.
  */
-function ScheduleEditor({ schedule, config, course, readOnly, sessionLength, invalid, onChange }) {
+function ScheduleEditor({ schedule: all, config, course, readOnly, sessionLength, groups = [], invalid, onChange: onAll }) {
+  // Plusieurs groupes : le même détail pour tous, ou un détail par groupe (lignes marquées du groupe)
+  const perGroup = groups.length > 1 && schedulePerGroup(all);
+  const [tab, setTab] = useState(groups[0] || null);
+  const current = perGroup ? (groups.includes(tab) ? tab : groups[0]) : null;
+  const schedule = perGroup ? all.filter((e) => e.group === current) : all.filter((e) => !e.group);
+  const onChange = (list) => onAll(perGroup ? [...all.filter((e) => e.group !== current), ...list.map((e) => ({ ...e, group: current }))] : list.map((e) => ({ ...e, group: null })));
+  const setMode = (v) => {
+    if (v === 'each' && !perGroup) onAll(groups.flatMap((g) => all.filter((e) => !e.group).map((e) => ({ ...e, group: g }))));
+    if (v === 'all' && perGroup) {
+      if (!window.confirm(`Garder le détail de ${current} pour tous les groupes ? Celui des autres groupes sera effacé.`)) return;
+      onAll(all.filter((e) => e.group === current).map((e) => ({ ...e, group: null })));
+    }
+  };
   const sem = semesterOf(config, course.semester);
   const weeks = config.weeks.filter((w) => w.kind === 'teaching' && !weekOutside(w.monday, sem));
   const usable = weeks.length ? weeks : config.weeks.filter((w) => w.kind === 'teaching');
@@ -305,6 +409,25 @@ function ScheduleEditor({ schedule, config, course, readOnly, sessionLength, inv
   return (
     <div className={`space-y-2 rounded-lg p-3 ring-1 ${invalid ? 'ring-red-400' : 'ring-blue-200'} bg-blue-50/40`}>
       <p className="text-sm font-semibold text-blue-950">Heures exactes, semaine par semaine ou à une date précise</p>
+      {groups.length > 1 && (
+        <div className="space-y-2">
+          <Segmented name="Groupes concernés" value={perGroup ? 'each' : 'all'} disabled={readOnly} onChange={setMode}
+            options={[{ value: 'all', label: `Le même pour ${groups.join(', ')}` }, { value: 'each', label: 'Un détail par groupe' }]} />
+          {perGroup && (
+            <div className="flex flex-wrap gap-1" role="tablist" aria-label="Groupe">
+              {groups.map((g) => {
+                const h = scheduleHours(scheduleFor(all.filter((e) => e.group), g));
+                return (
+                  <button key={g} type="button" role="tab" aria-selected={g === current} onClick={() => setTab(g)}
+                    className={`rounded-full px-3 py-1 text-[13px] font-semibold ${g === current ? 'bg-blue-900 text-white' : h ? 'bg-white text-blue-900 ring-1 ring-blue-200' : 'bg-red-50 text-red-800 ring-1 ring-red-200'}`}>
+                    {g} · {h ? fmtH(h) : 'à remplir'}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
       <p className="text-[13px] text-slate-600">
         Une semaine est découpée en séances de {fmtH(sessionLength)} (la dernière plus courte si besoin) ; une date précise donne une séance ce jour-là,
         de la durée indiquée. Le nombre d’heures peut changer d’une semaine ou d’un jour à l’autre.
@@ -354,7 +477,7 @@ function ScheduleEditor({ schedule, config, course, readOnly, sessionLength, inv
           )}
         </div>
       )}
-      <p className="text-sm text-blue-900">Total : <strong>{fmtH(total)}</strong>{schedule.length ? ` sur ${scheduleWeeks(config, schedule).length} semaine(s)` : ''}</p>
+      <p className="text-sm text-blue-900">{perGroup ? `Total ${current}` : groups.length > 1 ? 'Total par groupe' : 'Total'} : <strong>{fmtH(total)}</strong>{schedule.length ? ` sur ${scheduleWeeks(config, schedule).length} semaine(s)` : ''}</p>
     </div>
   );
 }

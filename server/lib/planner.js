@@ -16,7 +16,7 @@
  */
 import { db } from '../db/connection.js';
 import * as R from './responses.js';
-import { normalizeDraft, slotKey, cmAudience, cmPart, timetableRules, fmtH, weekOfDate, scheduleWeeks } from '../../shared/schemas.js';
+import { normalizeDraft, slotKey, cmAudience, cmPart, timetableRules, fmtH, weekOfDate, absenceAt, absenceLabel } from '../../shared/schemas.js';
 import { safeJson } from './safe.js';
 import { hpResolver } from './hpMap.js';
 import { activeSemesters, weekOutside } from '../../shared/levels.js';
@@ -185,6 +185,31 @@ function wishFor(draft, a) {
   return { wish: w, iv };
 }
 
+/** Ordre chronologique d'un moment (semaine du calendrier, jour, minute). */
+function timeKey(ctx, w, d, minute) {
+  ctx.weekIdx ??= new Map(ctx.cfg.weeks.map((x, i) => [x.week, i]));
+  ctx.dayIdx ??= new Map(ctx.cfg.days.map((x, i) => [x.key, i]));
+  return ((ctx.weekIdx.get(w) ?? 0) * 7 + (ctx.dayIdx.get(d) ?? 0)) * 1440 + minute;
+}
+/**
+ * « À placer après » de la fiche : les affectations visées (même ressource ou une autre, ses CM / TD / TP), suivies
+ * par les mêmes étudiants, et le nombre de séances à attendre. null : pas de contrainte (ou rien d'affecté à attendre).
+ */
+function afterTargets(ctx, st, a) {
+  const { wish } = wishFor(ctx.drafts.get(a.teacherId), a);
+  if (!wish?.afterCourseId) return null;
+  if (wish.afterCourseId === a.courseId && (!wish.afterType || wish.afterType === a.type)) return null; // pas après soi-même
+  ctx.afterCache ??= new Map();
+  if (!ctx.afterCache.has(a.id)) {
+    const mine = new Set(st.atomsOf(a));
+    const targets = ctx.assignments.filter((b) => b.id !== a.id && b.courseId === wish.afterCourseId && (!wish.afterType || b.type === wish.afterType)
+      && st.atomsOf(b).some((x) => mine.has(x)));
+    const c = ctx.courses.get(wish.afterCourseId);
+    ctx.afterCache.set(a.id, targets.length ? { targets, need: wish.afterSessions || 1, label: `${c?.code || 'la ressource'}${wish.afterType ? ` ${wish.afterType}` : ''}` } : null);
+  }
+  return ctx.afterCache.get(a.id);
+}
+
 /** Description lisible d'une affectation. */
 export function describe(ctx, a) {
   const c = ctx.courses.get(a.courseId);
@@ -259,7 +284,8 @@ function computePlan(ctx, a) {
     const custom = new Map();
     const at = (w) => { if (!custom.has(w)) custom.set(w, { sessions: [] }); return custom.get(w); };
     const round = (h) => Math.max(STEP, Math.ceil((h * 60) / STEP - 1e-9) * STEP);
-    for (const e of iv.schedule) {
+    // détail propre au groupe de l'affectation (TD1, TP2…), ou commun à tous les groupes
+    for (const e of iv.schedule.filter((x) => !x.group || a.type === 'CM' || !a.groupName || x.group === String(a.groupName).split('#')[0])) {
       if (e.date) {
         const r = weekOfDate(ctx.cfg, e.date);
         const day = r && ctx.cfg.days[r.dayIndex]?.key;
@@ -290,6 +316,7 @@ function buildState(ctx, placements) {
   const days = new Map(); // `${tid}|${w}` -> Set(jour)
   const sameCourse = new Map(); // `${courseId}|${tid}|${w}` -> [{ d, atoms, pid }] : même matière, même enseignant, même semaine
   const hours = new Map(); // aid -> heures placées
+  const sessionsOf = new Map(); // aid -> [{ w, d, start, end, pid }] (hors évaluations) : « à placer après N séances de… »
   const keys = (a, room) => [`T${a.teacherId}`, ...atomsOf(a).map((x) => `G${x}`), ...(room ? [`R${room}`] : [])];
   const pushPlan = (k, item) => {
     if (!plans.has(k)) plans.set(k, []);
@@ -314,6 +341,8 @@ function buildState(ctx, placements) {
     if (!sameCourse.has(sk)) sameCourse.set(sk, []);
     sameCourse.get(sk).push({ d, atoms: item.atoms, pid });
     hours.set(a.id, (hours.get(a.id) || 0) + (end - start) / 60);
+    if (!sessionsOf.has(a.id)) sessionsOf.set(a.id, []);
+    sessionsOf.get(a.id).push({ w, d, start, end, pid });
   };
   /** Retire une séance de l'état (passe d'amélioration : on la déplace ailleurs). */
   const remove = (a, w, d, slot, room, pid) => {
@@ -329,12 +358,13 @@ function buildState(ctx, placements) {
     hours.set(a.id, (hours.get(a.id) || 0) - (end - start) / 60);
     const sk = `${a.courseId}|${a.teacherId}|${w}`;
     sameCourse.set(sk, (sameCourse.get(sk) || []).filter((o) => o.pid !== pid));
+    sessionsOf.set(a.id, (sessionsOf.get(a.id) || []).filter((o) => o.pid !== pid));
   };
   for (const p of placements) {
     const a = byId.get(p.assignment_id);
     if (a && courses.get(a.courseId)) add(a, p.week, p.day, p.slot, p.room, p.id, p.kind);
   }
-  return { byId, atomsOf, busy, plans, perWeek, days, hours, kinds, add, remove, sameCourse };
+  return { byId, atomsOf, busy, plans, perWeek, days, hours, kinds, add, remove, sameCourse, sessionsOf };
 }
 
 /* ---------- règles d'une séance candidate ---------- */
@@ -486,6 +516,13 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {})
       && Math.abs(ctx.cfg.days.findIndex((x) => x.key === o.d) - di) < 3 && [...o.atoms].some((x) => mineAtoms.has(x)));
     if (close) add('spacing', 'Même matière, même enseignant et même groupe : il faut 2 jours sans cette matière entre les deux séances (ex. lundi et jeudi).');
   }
+  // « À placer après N séances de … » (fiche) : les séances visées, des mêmes étudiants, doivent avoir eu lieu avant
+  const aft = !isEval && afterTargets(ctx, st, a);
+  if (aft) {
+    const t0 = timeKey(ctx, w, d, start);
+    const before = Math.min(...aft.targets.map((b) => (st.sessionsOf.get(b.id) || []).filter((x) => x.pid !== ignorePid && timeKey(ctx, x.w, x.d, x.end) <= t0).length));
+    if (before < aft.need) add('after', `La fiche demande de commencer après ${aft.need} séance(s) de ${aft.label} (${before} avant ce créneau).`);
+  }
   if (planned && !planned.length) { /* déjà signalé */ } else if (!isEval && already >= maxPW) out.push(`Déjà ${already} séance(s) de cet enseignement cette semaine (maximum ${maxPW}).`);
   else if (!isEval && !planned && already >= plan.perWeek) add('perWeek', plan.perWeek === 1 ? 'Déjà une séance de cet enseignement cette semaine (norme : une par semaine).' : `Déjà ${already} séances de cet enseignement cette semaine (maximum ${plan.perWeek}).`);
   // Dates
@@ -503,7 +540,8 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {})
       if (why) add('calendar', `${why[0].toUpperCase()}${why.slice(1)}.`);
     }
     if (wk.kind !== 'teaching' && !(isEval && wk.kind === 'exam')) add('calendar', isEval ? 'Ni une semaine de cours ni une semaine d’évaluations.' : 'Ce n’est pas une semaine de cours.');
-    if ((draft.exceptions || []).some((e) => e.from && date >= e.from && date <= (e.to || e.from))) add('absent', 'L’enseignant est absent ce jour-là.');
+    const ab = absenceAt(draft.exceptions, date, start, end);
+    if (ab) add('absent', (ab.period || 'day') === 'day' ? 'L’enseignant est absent ce jour-là.' : `L’enseignant est absent ce jour-là ${absenceLabel(ab)}.`);
   }
   return [...new Set(out)];
 }
@@ -696,7 +734,7 @@ export function generate(campaignId, levelKey, scenario = null) {
     const plan = sessionPlan(ctx, a);
     let wk = weeks.map((w) => w.week);
     let wkFree = wk;
-    const customWeeks = plan.custom ? scheduleWeeks(cfg, iv.schedule) : null;
+    const customWeeks = plan.custom ? [...plan.custom.keys()] : null;
     if (customWeeks) { wk = wk.filter((w) => customWeeks.includes(w)); wkFree = wk; }
     else if (iv && !iv.anyWeeks && iv.weeks?.length) {
       const chosen = wk.filter((w) => iv.weeks.includes(w));
@@ -922,7 +960,15 @@ export function generate(campaignId, levelKey, scenario = null) {
     // 1er passage : tout respecter
     const saved = { relax: ctx.relax, extra: ctx.extraPerWeek };
     ctx.relax = null; ctx.extraPerWeek = 0;
-    for (const job of active) runJob(job, false);
+    // « À placer après » : un enseignement attend que ceux qu'il doit suivre soient placés (sinon l'ordre de priorité)
+    const ordered = [];
+    const waiting = [...active];
+    const deps = (job) => { const t = afterTargets(ctx, st, job.a); return t ? waiting.filter((j) => j !== job && t.targets.some((b) => b.id === j.a.id)) : []; };
+    while (waiting.length) {
+      const i = Math.max(0, waiting.findIndex((j) => !deps(j).length)); // cycle : on prend le premier
+      ordered.push(...waiting.splice(i, 1));
+    }
+    for (const job of ordered) runJob(job, false);
     // Passe d'amélioration (toujours dans les règles) : pour un enseignement incomplet, on déplace une séance déjà posée
     // qui occupe le seul créneau possible, si elle peut aller ailleurs la même semaine.
     for (const job of active) if (job.remaining - job.st.doneH > TOL && !(job.partners || []).length && !job.plan.custom) improved += improveJob(job);
@@ -943,12 +989,16 @@ export function generate(campaignId, levelKey, scenario = null) {
         if (miss > TOL) unplaced.push({ ...describe(ctx, p.job.a), missingHours: miss, reason: `En parallèle avec ${label} : pas assez de créneaux communs (enseignants, groupes ou salles déjà pris).` });
       }
       const wishP = wishFor(ctx.drafts.get(a.teacherId), a).wish;
-      if (wishP?.parallel && !a.syncGroup) warnings.push(`${label} : l’enseignant souhaite intervenir en même temps que « ${wishP.parallel} » — reliez les groupes dans Répartition (« en même temps que »).`);
+      if ((wishP?.parallel || wishP?.parallelWith) && !a.syncGroup) {
+        const pw = wishP.parallelWith;
+        const what = [pw ? `${ctx.courses.get(pw.courseId)?.code || '?'} ${pw.type}${pw.group ? ` ${pw.group}` : ''}` : '', wishP.parallel].filter(Boolean).join(' — ');
+        warnings.push(`${label} : l’enseignant souhaite intervenir en même temps que « ${what} » — reliez les groupes dans Répartition (« en même temps que »).`);
+      }
       const { wish } = wishFor(ctx.drafts.get(a.teacherId), a);
       if (wish && wish.interventions?.[0]?.type === a.type) {
         if (wish.coTeachers) warnings.push(`${label} : co-intervention « ${wish.coTeachers} » — à coordonner.`);
         if (wish.roomNote) warnings.push(`${label} : besoin de salle particulier « ${wish.roomNote} » — à vérifier.`);
-        if (wish.afterCourseId) warnings.push(`${label} : doit commencer après ${ctx.courses.get(wish.afterCourseId)?.code || 'une autre ressource'} — ordre à vérifier.`);
+        if (wish.afterCourseId && !afterTargets(ctx, st, a) && !(wish.afterCourseId === a.courseId && (!wish.afterType || wish.afterType === a.type))) warnings.push(`${label} : doit commencer après ${ctx.courses.get(wish.afterCourseId)?.code || 'une autre ressource'}${wish.afterType ? ` ${wish.afterType}` : ''}, qui n’est pas encore affecté(e) pour ces étudiants — ordre à vérifier.`);
       }
       if (withoutRoom) warnings.push(`${label} : ${withoutRoom} séance(s) sans salle (aucune salle ne convient : effectif ${job.size}, équipements demandés).`);
       const missing = Math.round((job.remaining - doneH) * 100) / 100;
@@ -1155,11 +1205,12 @@ export const RULE_LABELS = {
   noRoom: 'Séances sans salle (toutes les salles adaptées sont prises)',
   spacing: 'Même matière deux fois dans la semaine sans 2 jours d’écart (ex. lundi et jeudi)',
   maxHoursDay: 'Plus d’heures dans la journée que le maximum demandé par l’enseignant',
+  after: 'Séances placées avant celles qu’elles devaient suivre (« à placer après » de la fiche)',
 };
 export const SCENARIOS = [
   { id: 'fiches', title: 'Scénario 1 — Fiches respectées', text: 'Toutes les règles et tous les souhaits des fiches sont respectés ; ce qui ne rentre pas reste à placer.', relax: [], extraPerWeek: 0 },
   { id: 'rythme', title: 'Scénario 2 — Rythme assoupli', text: 'Tout est d’abord placé en respectant les fiches ; seulement pour ce qui ne rentre pas : jusqu’à 2 séances par semaine, semaines choisies et « une semaine sur deux » assouplis. Les horaires et préférences des enseignants restent respectés : le moins d’entorses possible.', relax: ['perWeek'], extraPerWeek: 1, freeWeeks: true, freeRhythm: true },
-  { id: 'maximum', title: 'Scénario 3 — Placement maximal', text: 'Tout est d’abord placé en respectant les fiches ; seulement pour ce qui reste : jusqu’à 3 séances par semaine, et les préférences d’organisation des enseignants (jours de présence, heures par jour, pauses demandées en plus, horaires de début et de fin, 8h00) deviennent souples. La pause déjeuner minimale et le maximum d’heures par jour (règles de l’emploi du temps), les créneaux « impossible », les blocages, les jours fériés et les absences restent toujours respectés.', relax: ['perWeek', 'maxDays', 'quarterBreak', 'teacherLunch', 'maxSameGroup', 'earliest', 'latest', 'early', 'noRoom', 'spacing', 'maxHoursDay'], extraPerWeek: 2, freeWeeks: true, freeRhythm: true },
+  { id: 'maximum', title: 'Scénario 3 — Placement maximal', text: 'Tout est d’abord placé en respectant les fiches ; seulement pour ce qui reste : jusqu’à 3 séances par semaine, et les préférences d’organisation des enseignants (jours de présence, heures par jour, pauses demandées en plus, horaires de début et de fin, 8h00) deviennent souples. La pause déjeuner minimale et le maximum d’heures par jour (règles de l’emploi du temps), les créneaux « impossible », les blocages, les jours fériés et les absences restent toujours respectés.', relax: ['perWeek', 'maxDays', 'quarterBreak', 'teacherLunch', 'maxSameGroup', 'earliest', 'latest', 'early', 'noRoom', 'spacing', 'maxHoursDay', 'after'], extraPerWeek: 2, freeWeeks: true, freeRhythm: true },
 ];
 
 const WHY_LABELS = {
@@ -1168,7 +1219,7 @@ const WHY_LABELS = {
   absent: 'enseignant absent (dates d’indisponibilité de la fiche)', weeks: 'hors des semaines choisies dans la fiche ou avant sa date de disponibilité', maxDays: 'nombre maximum de jours de présence atteint',
   earliest: 'heure de début demandée', latest: 'heure de fin demandée', early: '8h00 non accepté', late: 'fin de journée',
   quarterBreak: 'pause entre deux cours', teacherLunch: 'pause déjeuner de l’enseignant', maxSameGroup: 'heures d’affilée avec le même groupe',
-  studentLunch: 'pause déjeuner des étudiants', lunchRule: 'pause déjeuner de l’enseignant (réglage)', spacing: 'même matière sans 2 jours d’écart dans la semaine', maxDaily: 'heures de cours maximum par jour (réglage)', maxHoursDay: 'heures par jour demandées par l’enseignant', customDay: 'dates précises du rythme personnalisé', perWeek: 'déjà une séance cette semaine', roomPlanning: 'salle occupée', roomSize: 'salle trop petite',
+  studentLunch: 'pause déjeuner des étudiants', lunchRule: 'pause déjeuner de l’enseignant (réglage)', spacing: 'même matière sans 2 jours d’écart dans la semaine', maxDaily: 'heures de cours maximum par jour (réglage)', maxHoursDay: 'heures par jour demandées par l’enseignant', customDay: 'dates précises du rythme personnalisé', after: 'doit commencer après d’autres séances (fiche)', perWeek: 'déjà une séance cette semaine', roomPlanning: 'salle occupée', roomSize: 'salle trop petite',
 };
 /**
  * Explique pourquoi une affectation non placée n'a pas pu aller dans les semaines de cours où elle n'a aucune séance :
@@ -1362,7 +1413,7 @@ export function conflictsMany(ctx, placements) {
  * créneaux « impossible », horaires de début et de fin, 8h00, jours de présence, heures par jour, pauses demandées.
  * Les règles de l'emploi du temps (occupation, blocages, jours fériés, absences, pause déjeuner minimale…) restent.
  */
-export const WISH_CODES = ['customDay', 'unavailable', 'earliest', 'latest', 'early', 'maxDays', 'maxHoursDay', 'quarterBreak', 'teacherLunch', 'maxSameGroup'];
+export const WISH_CODES = ['after', 'customDay', 'unavailable', 'earliest', 'latest', 'early', 'maxDays', 'maxHoursDay', 'quarterBreak', 'teacherLunch', 'maxSameGroup'];
 
 /** Suggestions de créneaux pour une séance d'un enseignement incomplet, sur une semaine. */
 export function suggest(ctx, assignmentId, week, limit = 6, { ignoreWishes = false } = {}) {
@@ -1406,11 +1457,11 @@ export function slotOptions(ctx, placementId, { ignoreWishes = false } = {}) {
     for (const [di, dd] of cfg.days.entries()) {
       const d = dd.key;
       const date = wk ? dateOf(wk.monday, di) : null;
-      const absent = date && (draft.exceptions || []).some((e) => e.from && date >= e.from && date <= (e.to || e.from));
       for (let start = Math.ceil(Math.min(first, 8 * 60) / 30) * 30; start + minutes <= last; start += 30) {
         const end = start + minutes;
         if (d === p.day && start === toMin(slotStart(p.slot))) continue; // la place actuelle
         const wish = availability(cfg, draft, d, start, end);
+        const absent = date && absenceAt(draft.exceptions, date, start, end);
         const teacher = busyKey(`T${a.teacherId}`, d, start, end) ? 'busy' : absent || wish === 'unavailable' ? 'unavailable' : 'free';
         const students = st.atomsOf(a).some((x) => busyKey(`G${x}`, d, start, end)) ? 'busy' : 'free';
         let room = p.room && !rooms.none ? p.room : null;

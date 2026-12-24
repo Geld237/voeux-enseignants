@@ -37,6 +37,8 @@ router.get('/me', (req, res) => {
     // Salles : on ne transmet que ce qui sert à la proposition (pas de notes internes).
     rooms: R.getRooms(campaign.id).map(({ note, ...r }) => r),
     response: R.getResponse(teacher.id, campaign.id),
+    // Co-intervenants : les noms des collègues seulement (ni e-mail ni téléphone)
+    colleagues: db.prepare('SELECT id, last_name AS lastName, first_name AS firstName FROM teachers WHERE id <> ? ORDER BY last_name, first_name').all(teacher.id),
   });
 });
 

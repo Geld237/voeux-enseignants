@@ -296,13 +296,16 @@ export default function TeacherWizard() {
           />
         )}
         {step === 'status' && <StepStatus {...stepProps} />}
-        {step === 'wishes' && <StepWishes {...stepProps} rooms={ctx.rooms || []} issues={issuesFor('wishes')} />}
+        {step === 'wishes' && <StepWishes {...stepProps} rooms={ctx.rooms || []} issues={issuesFor('wishes')}
+          colleagues={ctx.colleagues || []} adminMode={adminMode} teacherId={ctx.teacher.id}
+          onOpenFiche={async (id) => { await flush(); window.location.assign(`/admin/fiche/${id}`); }} />}
         {step === 'availability' && <StepAvailability {...stepProps} />}
         {step === 'organisation' && <StepOrganisation {...stepProps} />}
         {step === 'review' && (
           <StepReview
             {...stepProps}
             teacher={teacher}
+            colleagues={ctx.colleagues || []}
             validation={validation}
             onEdit={(key) => {
               if (submitted && !closed) setEditing(true);

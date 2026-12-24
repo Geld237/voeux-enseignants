@@ -338,13 +338,15 @@ export default function AdminTeachers() {
                   {show('levels') && <td className="px-3 py-2.5"><Levels t={t} /></td>}
                   {show('invited') && <td className="px-3 py-2.5 text-xs text-slate-600">{t.invitedAt ? formatDate(t.invitedAt) : <span className="text-red-700">jamais</span>}</td>}
                   <td className="px-3 py-2.5 text-right whitespace-nowrap">
-                    <Link to={`/admin/fiche/${t.id}`} className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8">
-                      {t.state === 'not_started' ? 'Saisir la fiche' : 'Modifier la fiche'}
+                    {/* Actions en pictogrammes (libellé au survol et pour les lecteurs d'écran) */}
+                    <Link to={`/admin/fiche/${t.id}`} className="inline-flex size-8 items-center justify-center rounded-full text-[17px] leading-none hover:bg-blue-900/8 disabled:opacity-40"
+                      title={t.state === 'not_started' ? 'Saisir la fiche de vœux' : 'Modifier la fiche de vœux'} aria-label={t.state === 'not_started' ? 'Saisir la fiche de vœux' : 'Modifier la fiche de vœux'}>
+                      {t.state === 'not_started' ? '📝' : '✏️'}
                     </Link>
-                    <a href={`/api/admin/excel/fiche.xlsx?teacherId=${t.id}`} className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8" title="Fiche Excel pré-remplie">Excel</a>
-                    {!localOnly && <Button size="sm" variant="ghost" disabled={action.busy} onClick={() => copyLink(t)}>Copier le lien</Button>}
-                    <Button size="sm" variant="ghost" onClick={() => mailTo(t)}>E-mail</Button>
-                    <Button size="sm" variant="ghost" className="text-red-700" onClick={() => remove(t)}>Supprimer</Button>
+                    <a href={`/api/admin/excel/fiche.xlsx?teacherId=${t.id}`} className="inline-flex size-8 items-center justify-center rounded-full text-[17px] leading-none hover:bg-blue-900/8 disabled:opacity-40" title="Fiche Excel pré-remplie" aria-label="Fiche Excel pré-remplie">📊</a>
+                    {!localOnly && <button type="button" className="inline-flex size-8 items-center justify-center rounded-full text-[17px] leading-none hover:bg-blue-900/8 disabled:opacity-40" disabled={action.busy} onClick={() => copyLink(t)} title="Copier le lien de la fiche" aria-label="Copier le lien de la fiche">🔗</button>}
+                    <button type="button" className="inline-flex size-8 items-center justify-center rounded-full text-[17px] leading-none hover:bg-blue-900/8 disabled:opacity-40" onClick={() => mailTo(t)} title="Écrire un e-mail" aria-label="Écrire un e-mail">✉️</button>
+                    <button type="button" className="inline-flex size-8 items-center justify-center rounded-full text-[17px] leading-none hover:bg-blue-900/8 disabled:opacity-40 hover:bg-red-50" onClick={() => remove(t)} title="Supprimer l’enseignant" aria-label="Supprimer l’enseignant">🗑️</button>
                   </td>
                 </tr>
               );

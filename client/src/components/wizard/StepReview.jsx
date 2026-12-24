@@ -1,6 +1,6 @@
 /** Étape « Validation » : problèmes restants, récapitulatif et progression semaine par semaine. */
 import {
-  EVALUATION_KINDS, ROOM_NEEDS, RHYTHMS, scheduleToText, equivalentTD, fmtH, formatWeeks, groupCount, interventionHours,
+  EVALUATION_KINDS, ROOM_NEEDS, RHYTHMS, scheduleToText, absenceLabel, equivalentTD, fmtH, formatWeeks, groupCount, interventionHours,
   sessionsPerGroup, slotKey, weeklyLoad,
 } from '@shared/schemas.js';
 import { Alert, Card } from '../ui.jsx';
@@ -10,7 +10,7 @@ const STEP_LABELS = { profile: 'Profil', status: 'Statut', wishes: 'Vœux', avai
 const LUNCH = { none: 'pas nécessaire', 30: '45 min', 45: '45 min', 60: '1 h' };
 const fmtDate = (iso) => (iso ? iso.split('-').reverse().join('/') : '…');
 
-export default function StepReview({ draft, config, courses, teacher, validation, readOnly, onEdit }) {
+export default function StepReview({ draft, config, courses, teacher, validation, readOnly, onEdit, colleagues = [] }) {
   const byId = new Map(courses.map((c) => [c.id, c]));
   const status = config.statuses.find((s) => s.value === draft.teacherStatus);
   const o = draft.organisation;
@@ -86,9 +86,9 @@ export default function StepReview({ draft, config, courses, teacher, validation
                       <p className="text-slate-600">Besoins de salle : {[...w.rooms.map((r) => ROOM_NEEDS[r]), w.roomNote].filter(Boolean).join(', ')}</p>
                     )}
                     {w.preferredRooms?.length > 0 && <p className="text-slate-600">Salles souhaitées : {w.preferredRooms.join(', ')}</p>}
-                    {w.coTeachers && <p className="text-slate-600">Avec : {w.coTeachers}</p>}
-                    {w.parallel && <p className="text-slate-600">En même temps que : {w.parallel}</p>}
-                    {w.afterCourseId && <p className="text-slate-600">Après : {byId.get(w.afterCourseId)?.code}</p>}
+                    {(w.coTeachers || (w.coTeacherIds || []).length > 0) && <p className="text-slate-600">Avec : {[...(w.coTeacherIds || []).map((id) => colleagues.find((c) => c.id === id)).filter(Boolean).map((c) => `${c.lastName} ${c.firstName}`), w.coTeachers].filter(Boolean).join(', ')}</p>}
+                    {(w.parallel || w.parallelWith) && <p className="text-slate-600">En même temps que : {[w.parallelWith && `${byId.get(w.parallelWith.courseId)?.code} ${w.parallelWith.type}${w.parallelWith.group ? ` ${w.parallelWith.group}` : ''}`, w.parallel].filter(Boolean).join(' — ')}</p>}
+                    {w.afterCourseId && <p className="text-slate-600">Après {w.afterSessions || 1} séance{(w.afterSessions || 1) > 1 ? 's' : ''} de {byId.get(w.afterCourseId)?.code}{w.afterType ? ` (${w.afterType})` : ''}</p>}
                     {w.note && <p className="italic text-slate-500">« {w.note} »</p>}
                   </div>
                 </li>
@@ -106,7 +106,7 @@ export default function StepReview({ draft, config, courses, teacher, validation
           {draft.early8h && <p>Peut commencer à 8h00</p>}
           {draft.availableFromWeek && <p>Disponible à partir de la S{draft.availableFromWeek}</p>}
           {draft.exceptions.map((e, i) => (
-            <p key={i}>Absent du {fmtDate(e.from)} au {fmtDate(e.to || e.from)}{e.note ? ` (${e.note})` : ''}</p>
+            <p key={i}>Absent {e.to && e.to !== e.from ? `du ${fmtDate(e.from)} au ${fmtDate(e.to)}` : `le ${fmtDate(e.from)}`}{(e.period || 'day') !== 'day' ? `, ${absenceLabel(e)}` : ''}{e.note ? ` (${e.note})` : ''}</p>
           ))}
           {draft.availabilityNote && <p className="italic">« {draft.availabilityNote} »</p>}
         </div>

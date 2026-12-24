@@ -5,7 +5,7 @@
  * - Absences datées, première semaine de disponibilité, début possible à 8h.
  */
 import { useState } from 'react';
-import { availabilityStats, slotKey } from '@shared/schemas.js';
+import { ABSENCE_PERIODS, absenceRange, availabilityStats, slotKey } from '@shared/schemas.js';
 import { Button, Card, Field, Select, inputClass } from '../ui.jsx';
 
 export const LEVELS = {
@@ -136,12 +136,14 @@ export default function StepAvailability({ draft, update, config, readOnly, show
       <Card className="space-y-3 p-5">
         <div>
           <p className="font-medium">Absences ponctuelles</p>
-          <p className="text-sm text-slate-500">Colloque, jury, congé, jours pris par un autre établissement… (dates comprises).</p>
+          <p className="text-sm text-slate-500">Colloque, jury, congé, jours pris par un autre établissement… (dates comprises) — toute la journée, ou seulement le matin, le midi, l’après-midi, en fin de journée ou de telle heure à telle heure.</p>
         </div>
         {draft.exceptions.map((e, i) => {
-          const bad = showErrors && (!e.from || (e.to && e.to < e.from));
+          const badHours = (e.period || 'day') === 'hours' && !absenceRange(e);
+          const bad = showErrors && (!e.from || (e.to && e.to < e.from) || badHours);
+          const setE = (patch) => setEx((xs) => xs.map((x, k) => (k === i ? { ...x, ...patch } : x)));
           return (
-            <div key={i} className={`grid gap-2 rounded-lg p-3 ring-1 sm:grid-cols-[auto_auto_1fr_auto] sm:items-end ${bad ? 'ring-red-300' : 'ring-slate-200'}`}>
+            <div key={i} className={`grid gap-2 rounded-lg p-3 ring-1 sm:grid-cols-[auto_auto_1fr] sm:items-end ${bad ? 'ring-red-300' : 'ring-slate-200'}`}>
               <Field label="Du">
                 <input type="date" className={inputClass(bad && !e.from)} value={e.from} disabled={readOnly}
                   min={config.weeks[0].monday} onChange={(ev) => setEx((xs) => xs.map((x, k) => (k === i ? { ...x, from: ev.target.value } : x)))} />
@@ -150,10 +152,26 @@ export default function StepAvailability({ draft, update, config, readOnly, show
                 <input type="date" className={inputClass(bad && e.to && e.to < e.from)} value={e.to} disabled={readOnly}
                   min={e.from || config.weeks[0].monday} onChange={(ev) => setEx((xs) => xs.map((x, k) => (k === i ? { ...x, to: ev.target.value } : x)))} />
               </Field>
+              <Field label="Moment">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Select className="!w-48" value={e.period || 'day'} disabled={readOnly}
+                    onChange={(v) => setE({ period: v, ...(v === 'hours' && !e.start ? { start: '10:00', end: '12:00' } : {}) })}
+                    options={Object.entries(ABSENCE_PERIODS).map(([value, p]) => ({ value, label: p.from ? `${p.label} (${p.from.replace(':', 'h')}–${p.to.replace(':', 'h')})` : p.label }))} />
+                  {(e.period || 'day') === 'hours' && (
+                    <>
+                      <input type="time" step={900} className={`${inputClass(showErrors && badHours)} !w-28`} value={e.start || ''} disabled={readOnly} aria-label="De" onChange={(ev) => setE({ start: ev.target.value || null })} />
+                      <span className="text-sm text-slate-500">à</span>
+                      <input type="time" step={900} className={`${inputClass(showErrors && badHours)} !w-28`} value={e.end || ''} disabled={readOnly} aria-label="À" onChange={(ev) => setE({ end: ev.target.value || null })} />
+                    </>
+                  )}
+                </div>
+              </Field>
+              <div className="sm:col-span-2">
               <Field label="Motif (facultatif)">
                 <input className={inputClass(false)} value={e.note} maxLength={200} disabled={readOnly}
                   onChange={(ev) => setEx((xs) => xs.map((x, k) => (k === i ? { ...x, note: ev.target.value } : x)))} />
               </Field>
+              </div>
               {!readOnly && (
                 <Button variant="ghost" size="sm" onClick={() => setEx((xs) => xs.filter((_, k) => k !== i))}>Retirer</Button>
               )}
@@ -161,7 +179,7 @@ export default function StepAvailability({ draft, update, config, readOnly, show
           );
         })}
         {!readOnly && (
-          <Button variant="secondary" size="sm" onClick={() => setEx((xs) => [...xs, { from: '', to: '', note: '' }])}>+ Ajouter une absence</Button>
+          <Button variant="secondary" size="sm" onClick={() => setEx((xs) => [...xs, { from: '', to: '', note: '', period: 'day', start: null, end: null }])}>+ Ajouter une absence</Button>
         )}
       </Card>
 

@@ -67,6 +67,7 @@ export const scheduleEntrySchema = z.object({
   week: week.nullable().default(null),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null),
   hours: z.number().min(0.25).max(12),
+  group: z.string().max(20).nullable().default(null), // null : tous les groupes de l'intervention
 });
 
 export const interventionSchema = z.object({
@@ -93,6 +94,16 @@ export function weekOfDate(config, iso) {
   return null;
 }
 export const scheduleHours = (schedule = []) => Math.round(schedule.reduce((h, e) => h + (e.hours || 0), 0) * 100) / 100;
+/** Détail qui s'applique à un groupe : les lignes « tous les groupes » et celles de ce groupe. */
+export const scheduleFor = (schedule = [], group = null) => schedule.filter((e) => !e.group || !group || e.group === group);
+/** Un détail différent par groupe ? */
+export const schedulePerGroup = (schedule = []) => schedule.some((e) => e.group);
+/** Heures par groupe à retenir (moyenne si les groupes n'ont pas le même détail), pour que le total soit juste. */
+export function scheduleHoursPerGroup(iv) {
+  const s = iv.schedule || [];
+  if (!schedulePerGroup(s) || iv.type === 'CM' || !iv.groups?.length) return scheduleHours(s.filter((e) => !e.group || !iv.groups?.length || iv.groups.includes(e.group)));
+  return Math.round((iv.groups.reduce((h, g) => h + scheduleHours(scheduleFor(s, g)), 0) / iv.groups.length) * 100) / 100;
+}
 /** Semaines concernées par un rythme personnalisé, dans l'ordre du calendrier. */
 export function scheduleWeeks(config, schedule = []) {
   const set = new Set(schedule.map((e) => (e.date ? weekOfDate(config, e.date)?.week : e.week)).filter(Boolean));
@@ -101,16 +112,20 @@ export function scheduleWeeks(config, schedule = []) {
 const hoursText = (h) => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}h${m % 60 ? String(m % 60).padStart(2, '0') : ''}`; };
 /** « S37 : 3h ; S38 : 1h30 ; 10/09 : 2h » */
 export function scheduleToText(schedule = []) {
-  return schedule.map((e) => `${e.date ? `${e.date.slice(8, 10)}/${e.date.slice(5, 7)}` : `S${e.week}`} : ${hoursText(e.hours)}`).join(' ; ');
+  return schedule.map((e) => `${e.group ? `[${e.group}] ` : ''}${e.date ? `${e.date.slice(8, 10)}/${e.date.slice(5, 7)}` : `S${e.week}`} : ${hoursText(e.hours)}`).join(' ; ');
 }
-/** Lit « S37 : 3 ; S38 : 1,5 ; 10/09 : 1h30 » (séparateurs ; ou retour à la ligne). */
+/** Lit « S37 : 3 ; S38 : 1,5 ; 10/09 : 1h30 » (séparateurs ; ou retour à la ligne), « [TD1] S37 : 3h » pour un groupe. */
 export function parseSchedule(text, config) {
   const out = [];
   const bad = [];
   const years = [...new Set((config?.weeks || []).map((w) => w.monday.slice(0, 4)))];
   for (const raw of String(text || '').split(/[;\n]+/)) {
-    const t = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+    let t = raw.trim().replace(/\s+/g, ' ');
     if (!t) continue;
+    const gm = t.match(/^\[([^\]]{1,20})\] ?/);
+    const group = gm ? gm[1].trim() : null;
+    if (gm) t = t.slice(gm[0].length);
+    t = t.toLowerCase();
     const m = t.match(/^(?:s(?:em(?:aine)?)?\.? ?(\d{1,2})|(?:le )?(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?) ?[:=–-]? ?(\d+(?:[.,]\d+)?) ?(?:h ?(\d{2})?)?(?: ?min)?$/);
     if (!m) { bad.push(raw.trim()); continue; }
     const hours = Math.round((Number(m[5].replace(',', '.')) + (m[6] ? Number(m[6]) / 60 : 0)) * 100) / 100;
@@ -118,14 +133,14 @@ export function parseSchedule(text, config) {
     if (m[1]) {
       const w = Number(m[1]);
       if (!(config?.weeks || []).some((x) => x.week === w)) { bad.push(raw.trim()); continue; }
-      out.push({ week: w, date: null, hours });
+      out.push({ week: w, date: null, hours, group });
     } else {
       const dd = m[2].padStart(2, '0');
       const mm = m[3].padStart(2, '0');
       const ys = m[4] ? [m[4].length === 2 ? `20${m[4]}` : m[4]] : years;
       const iso = ys.map((y) => `${y}-${mm}-${dd}`).find((d) => weekOfDate(config, d));
       if (!iso) { bad.push(raw.trim()); continue; }
-      out.push({ week: null, date: iso, hours });
+      out.push({ week: null, date: iso, hours, group });
     }
   }
   return { schedule: out.slice(0, 80), bad };
@@ -146,18 +161,58 @@ export const wishSchema = z.object({
   rooms: z.array(z.enum(Object.keys(ROOM_NEEDS))).max(5).default([]),
   preferredRooms: z.array(z.string().max(60)).max(5).default([]), // salles proposées retenues
   roomNote: text(200).default(''),
-  coTeachers: text(200).default(''),
+  coTeachers: text(200).default(''), // co-intervenants hors liste (texte libre)
+  coTeacherIds: z.array(z.number().int().positive()).max(10).default([]), // co-intervenants choisis dans la liste des enseignants
   parallel: text(200).default(''), // « en même temps qu'un autre groupe » (ex. : mon TP1 pendant le TP2 de M. X)
-  afterCourseId: z.number().int().positive().nullable().default(null),
+  afterCourseId: z.number().int().positive().nullable().default(null), // à placer après… (n'importe quelle ressource, y compris celle-ci)
+  afterType: z.enum(INTERVENTION_TYPES).nullable().default(null), // … ses CM, TD ou TP (null : toutes ses séances)
+  afterSessions: z.number().int().min(1).max(40).nullable().default(null), // … après N séances (null : 1)
+  // en même temps qu'un autre groupe, choisi dans la liste (en plus de la précision libre « parallel »)
+  parallelWith: z.object({ courseId: z.number().int().positive(), type: z.enum(INTERVENTION_TYPES), group: z.string().max(20).nullable().default(null) }).nullable().default(null),
   extraHoursReason: text(500).default(''),
   note: text(1000).default(''),
 });
 
+/** Absence ponctuelle : toute la journée, une partie (matin, midi, après-midi, fin de journée) ou de telle heure à telle heure. */
+export const ABSENCE_PERIODS = {
+  day: { label: 'Toute la journée' },
+  morning: { label: 'Le matin', from: '08:00', to: '12:00' },
+  lunch: { label: 'Le midi', from: '12:00', to: '14:00' },
+  afternoon: { label: 'L’après-midi', from: '13:30', to: '18:00' },
+  evening: { label: 'En fin de journée', from: '17:00', to: '21:00' },
+  hours: { label: 'Plage horaire (de… à…)' },
+};
+const hhmmRe = /^\d{2}:\d{2}$/;
 export const exceptionSchema = z.object({
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).or(z.literal('')),
   to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).or(z.literal('')),
   note: text(200).default(''),
+  period: z.enum(Object.keys(ABSENCE_PERIODS)).default('day'),
+  start: z.string().regex(hhmmRe).nullable().default(null), // « hours » : de…
+  end: z.string().regex(hhmmRe).nullable().default(null), // … à
 });
+const hm = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+/** Plage horaire d'une absence, en minutes [début, fin] ; null = toute la journée. */
+export function absenceRange(e) {
+  const p = e?.period || 'day';
+  if (p === 'day') return null;
+  if (p === 'hours') return e.start && e.end && hm(e.end) > hm(e.start) ? [hm(e.start), hm(e.end)] : null;
+  return [hm(ABSENCE_PERIODS[p].from), hm(ABSENCE_PERIODS[p].to)];
+}
+/** L'absence (de la fiche) qui tombe sur cette date et ce créneau, s'il y en a une. */
+export function absenceAt(exceptions, date, start, end) {
+  return (exceptions || []).find((e) => {
+    if (!e.from || date < e.from || date > (e.to || e.from)) return false;
+    const r = absenceRange(e);
+    return !r || (start < r[1] && end > r[0]);
+  }) || null;
+}
+/** « le matin », « de 10h00 à 12h00 », « toute la journée » */
+export function absenceLabel(e) {
+  const p = e?.period || 'day';
+  if (p === 'hours' && e.start && e.end) return `de ${e.start.replace(':', 'h')} à ${e.end.replace(':', 'h')}`;
+  return ABSENCE_PERIODS[p]?.label.toLowerCase() || 'toute la journée';
+}
 
 export const organisationSchema = z.object({
   maxDays: z.number().int().min(1).max(5).nullable().default(null),
@@ -505,8 +560,12 @@ export function validateSubmission(data, { config, courses, profile }) {
       if (iv.type !== 'CM' && !iv.groups.length && !iv.anyGroups) err('wishes', f, `${lab} : choisissez vos groupes ou « indifférent » avec un nombre de groupes.`);
       if (iv.rhythm === 'custom') {
         if (!iv.schedule?.length) err('wishes', f, `${lab} : rythme personnalisé — indiquez les heures semaine par semaine ou par date.`);
-        const total = scheduleHours(iv.schedule);
-        if (iv.schedule?.length && Math.abs(total - iv.hoursPerGroup) > 0.01) warn('wishes', f, `${lab} : le rythme personnalisé totalise ${fmtH(total)} pour ${fmtH(iv.hoursPerGroup)} indiquées.`);
+        const total = scheduleHoursPerGroup(iv);
+        if (iv.schedule?.length && Math.abs(total - iv.hoursPerGroup) > 0.01) warn('wishes', f, `${lab} : le rythme personnalisé totalise ${fmtH(total)} par groupe pour ${fmtH(iv.hoursPerGroup)} indiquées.`);
+        if (schedulePerGroup(iv.schedule) && iv.type !== 'CM') {
+          const missing = (iv.groups || []).filter((g) => !scheduleFor(iv.schedule, g).length);
+          if (missing.length) err('wishes', f, `${lab} : rythme personnalisé — aucune heure pour ${missing.join(', ')}.`);
+        }
         for (const e of iv.schedule || []) {
           const wk = e.date ? weekOfDate(config, e.date)?.week : e.week;
           if (!wk || !teachingWeeks.has(wk)) err('wishes', f, `${lab} : ${e.date ? `le ${e.date.split('-').reverse().join('/')}` : `S${e.week}`} n’est pas dans une semaine de cours.`);
@@ -551,7 +610,7 @@ export function validateSubmission(data, { config, courses, profile }) {
     if (c.kind === 'SAE' && allWeeks.length && config.saeFromWeek && first(allWeeks) < order(config.saeFromWeek)) {
       warn('wishes', f, `${name} : les SAE sont habituellement placées à partir de la S${config.saeFromWeek}.`);
     }
-    if (w.afterCourseId) {
+    if (w.afterCourseId && w.afterCourseId !== w.courseId) {
       const prev = wishes.find((x) => x.courseId === w.afterCourseId);
       const prevWeeks = prev?.interventions.flatMap((iv) => iv.weeks) || [];
       if (prevWeeks.length && allWeeks.length && first(allWeeks) <= first(prevWeeks)) {
@@ -584,6 +643,7 @@ export function validateSubmission(data, { config, courses, profile }) {
   for (const [i, e] of (data.exceptions || []).entries()) {
     if (!e.from) err('availability', `exception-${i}`, `Absence n°${i + 1} : indiquez la date de début.`);
     else if (e.to && e.to < e.from) err('availability', `exception-${i}`, `Absence n°${i + 1} : la date de fin précède la date de début.`);
+    if (e.period === 'hours' && !absenceRange(e)) err('availability', `exception-${i}`, `Absence n°${i + 1} : indiquez l’heure de début et l’heure de fin (fin après le début).`);
   }
   if (stats.preferred === 0 && stats.unset === 0) {
     warn('availability', 'grid', 'Aucun créneau « préféré » : tous vos créneaux possibles seront traités à égalité.');

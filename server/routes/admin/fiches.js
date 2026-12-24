@@ -8,6 +8,7 @@ import { campaignOf } from './common.js';
 import { teacherRows } from './teachers.js';
 import { buildDepartmentFiche, ficheSemesters } from '../../lib/ficheDepartement.js';
 import { getSetting, setSetting } from '../../lib/settings.js';
+import { courseGroups } from '../../../shared/schemas.js';
 
 const router = Router();
 
@@ -21,6 +22,44 @@ router.use('/fiches/:teacherId', (req, res, next) => {
   req.campaignId = campaignOf().id;
   next();
 }, ficheRouter);
+
+/* ---------- croisement : toutes les déclarations d'une ressource, côte à côte ---------- */
+
+router.get('/declarations', (req, res) => {
+  const c = campaignOf();
+  const courseId = Number(req.query.courseId);
+  const course = R.getCourses(c.id).find((x) => x.id === courseId);
+  if (!course) return res.status(404).json({ error: 'not_found' });
+  const name = (t) => `${t.last_name} ${t.first_name}`;
+  const teachers = new Map(db.prepare('SELECT id, last_name, first_name FROM teachers').all().map((t) => [t.id, t]));
+  const out = new Map();
+  const entry = (id) => {
+    if (!out.has(id)) {
+      const t = teachers.get(id);
+      if (!t) return null;
+      out.set(id, { teacherId: id, name: name(t), state: 'not_started', submittedAt: null, wish: null, assigned: [], citedBy: [] });
+    }
+    return out.get(id);
+  };
+  for (const { teacher_id: id } of db.prepare('SELECT teacher_id FROM responses WHERE campaign_id = ?').all(c.id)) {
+    const r = R.getResponse(id, c.id);
+    const wish = r.draft?.wishes?.find((w) => w.courseId === courseId);
+    if (!wish) continue;
+    const e = entry(id);
+    if (!e) continue;
+    const codeOf = (id) => (id ? R.getCourses(c.id).find((x) => x.id === id)?.code : null);
+    Object.assign(e, { state: r.state, submittedAt: r.submittedAt, wish: { ...wish, afterCode: codeOf(wish.afterCourseId), parallelCode: codeOf(wish.parallelWith?.courseId) } });
+    for (const other of wish.coTeacherIds || []) entry(other)?.citedBy.push(id);
+  }
+  // affectations du tableau de répartition
+  for (const a of db.prepare('SELECT type, group_name AS groupName, teacher_id AS teacherId, hours FROM assignments WHERE campaign_id = ? AND course_id = ?').all(c.id, courseId)) {
+    entry(a.teacherId)?.assigned.push({ type: a.type, group: a.groupName, hours: a.hours });
+  }
+  const list = [...out.values()].map((e) => ({ ...e, citedBy: [...new Set(e.citedBy)].map((id) => out.get(id)?.name).filter(Boolean) }));
+  list.sort((x, y) => Number(!x.wish) - Number(!y.wish) || x.name.localeCompare(y.name));
+  const groups = Object.fromEntries(['TD', 'TP'].map((type) => [type, courseGroups(c.config.groupList, course, type).map((g) => g.name)]));
+  res.json({ course: { id: course.id, code: course.code, title: course.title, semester: course.semester, pnCm: course.pnCm, pnTd: course.pnTd, pnTp: course.pnTp }, groups, teachers: list });
+});
 
 /* ---------- fiche de vœux Excel ---------- */
 

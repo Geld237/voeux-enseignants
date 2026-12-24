@@ -8,7 +8,8 @@
  */
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
-import { EVALUATION_KINDS, RHYTHMS, ROOM_NEEDS, parseSchedule, scheduleHours, scheduleToText, scheduleWeeks, courseGroups, emptyDraft, normalizeDraft, remapAvailability, slotKey, validateSubmission, wishSchema } from '../../shared/schemas.js';
+import { db } from '../db/connection.js';
+import { EVALUATION_KINDS, RHYTHMS, ROOM_NEEDS, parseSchedule, scheduleHoursPerGroup, scheduleToText, scheduleWeeks, courseGroups, emptyDraft, normalizeDraft, remapAvailability, slotKey, validateSubmission, wishSchema } from '../../shared/schemas.js';
 
 const FORMAT_VERSION = '1';
 const LEVELS = { preferred: 'Préféré', possible: 'Possible', avoid: 'À éviter', unavailable: 'Impossible' };
@@ -29,6 +30,51 @@ const inputFill = (cell) => {
   cell.border = { top: { style: 'thin', color: { argb: 'FFC7C7CC' } }, bottom: { style: 'thin', color: { argb: 'FFC7C7CC' } }, left: { style: 'thin', color: { argb: 'FFC7C7CC' } }, right: { style: 'thin', color: { argb: 'FFC7C7CC' } } };
 };
 const list = (ref) => ({ type: 'list', allowBlank: true, showErrorMessage: true, errorTitle: 'Valeur non prévue', error: 'Choisissez une valeur dans la liste.', formulae: [ref] });
+
+/** Absence : « matin », « 10h-12h »… (colonne Moment de la fiche Excel) */
+function absenceMoment(e) {
+  const p = e.period || 'day';
+  if (p === 'day') return '';
+  if (p === 'hours') return e.start && e.end ? `${e.start.replace(':', 'h')}-${e.end.replace(':', 'h')}` : '';
+  return { morning: 'Matin', lunch: 'Midi', afternoon: 'Après-midi', evening: 'Fin de journée' }[p];
+}
+function parseMoment(raw) {
+  const t = String(raw || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  if (!t || /^(toute? (la )?)?journee|^jour/.test(t)) return { period: 'day', start: null, end: null };
+  if (/^matin/.test(t)) return { period: 'morning', start: null, end: null };
+  if (/^midi/.test(t)) return { period: 'lunch', start: null, end: null };
+  if (/^(apres[- ]?midi|aprem|a-?m)/.test(t)) return { period: 'afternoon', start: null, end: null };
+  if (/^(soir|fin de journee)/.test(t)) return { period: 'evening', start: null, end: null };
+  const m = t.match(/^(?:de )?(\d{1,2})\s*[h:]\s*(\d{2})?\s*(?:-|a|à)\s*(\d{1,2})\s*[h:]?\s*(\d{2})?$/);
+  if (m) {
+    const f = (h, mm) => `${String(Number(h)).padStart(2, '0')}:${mm || '00'}`;
+    const start = f(m[1], m[2]);
+    const end = f(m[3], m[4]);
+    if (end > start) return { period: 'hours', start, end };
+  }
+  return null;
+}
+const plain = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]+/g, ' ').trim();
+function coTeacherNames(w) {
+  const ids = w.coTeacherIds || [];
+  const names = ids.length ? db.prepare(`SELECT last_name, first_name FROM teachers WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids).map((t) => `${t.last_name} ${t.first_name}`) : [];
+  return [...names, w.coTeachers].filter(Boolean).join(', ');
+}
+/** « Martin Claire, M. Dupont, X » → enseignants reconnus (nom + prénom, ou nom seul s'il est unique) et le reste. */
+export function matchColleagues(text) {
+  const all = db.prepare('SELECT id, last_name, first_name FROM teachers').all().map((t) => ({ id: t.id, last: plain(t.last_name), first: plain(t.first_name) }));
+  const ids = [];
+  const rest = [];
+  for (const part of String(text).split(/[,;/\n]+| et /).map((x) => x.trim()).filter(Boolean)) {
+    const p = plain(part.replace(/^(m|mme|mr|mlle|monsieur|madame|dr|pr)\.?\s+/i, ''));
+    const full = all.filter((t) => p === `${t.last} ${t.first}` || p === `${t.first} ${t.last}`);
+    const last = all.filter((t) => p === t.last);
+    const hit = full.length === 1 ? full[0] : !full.length && last.length === 1 ? last[0] : null;
+    if (hit) ids.push(hit.id);
+    else rest.push(part);
+  }
+  return { ids, rest };
+}
 
 export async function buildFicheWorkbook({ campaign, courses, teacher = null, draft = null }) {
   const cfg = campaign.config;
@@ -64,7 +110,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
     ['   • Ressource : choisissez dans la liste (code — intitulé).'],
     ['   • Groupes : par exemple « TD1, TD2 », ou « Indifférent 2 » pour deux groupes au choix. Laissez vide pour un CM.'],
     ['   • Semaines : par exemple « 37-43, 45 », ou « Indifférent ».'],
-    ['   • Rythme « Personnalisé » : écrivez les heures exactes dans la colonne Semaines, par semaine ou par date : « S37 : 3h ; S38 : 1h30 ; 10/09 : 2h ».'],
+    ['   • Rythme « Personnalisé » : écrivez les heures exactes dans la colonne Semaines, par semaine ou par date : « S37 : 3h ; S38 : 1h30 ; 10/09 : 2h ». Pour un seul groupe, mettez-le devant : « [TD1] S37 : 3h ; [TD2] S38 : 1h30 ».'],
     ['3. Onglet « Disponibilités » : choisissez un niveau pour chaque case (Préféré, Possible, À éviter, Impossible). Toutes les cases doivent être remplies.'],
     ['4. Onglet « Organisation » : vos préférences (facultatif).'],
     [''],
@@ -132,7 +178,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
         courseLabel(course), iv.type, iv.type === 'CM' ? '' : iv.groups.length ? iv.groups.join(', ') : `Indifférent ${iv.anyGroups || 1}`,
         iv.hoursPerGroup, fmtH(iv.sessionLength), iv.rhythm === 'custom' ? scheduleToText(iv.schedule) : iv.anyWeeks ? 'Indifférent' : weeksToText(iv.weeks), RHYTHMS[iv.rhythm],
         ...(first ? [EVALUATION_KINDS[w.evaluation.kind], w.evaluation.duration || '', weeksToText(w.evaluation.weeks),
-          (w.rooms || []).map((k) => ROOM_NEEDS[k]).join(', '), w.coTeachers || '', w.note || ''] : []),
+          (w.rooms || []).map((k) => ROOM_NEEDS[k]).join(', '), coTeacherNames(w), w.note || ''] : []),
       ];
     }
   }
@@ -175,7 +221,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
   D.getCell(row - 1, 4).numFmt = '@';
   field('Précisions', draft?.availabilityNote || '');
   row += 1;
-  ['Absence : du (jj/mm/aaaa)', 'au (jj/mm/aaaa)', 'Motif'].forEach((h, i) => {
+  ['Absence : du (jj/mm/aaaa)', 'au (jj/mm/aaaa)', 'Motif', 'Moment (journée, matin, midi, après-midi, fin de journée ou 10h-12h)'].forEach((h, i) => {
     const c = D.getCell(row, i + 1);
     c.value = h;
     headerStyle(c);
@@ -184,9 +230,9 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
   row += 1;
   for (let k = 0; k < 6; k += 1, row += 1) {
     const ex = draft?.exceptions?.[k];
-    [1, 2, 3].forEach((col) => inputFill(D.getCell(row, col)));
+    [1, 2, 3, 4].forEach((col) => inputFill(D.getCell(row, col)));
     [1, 2].forEach((col) => (D.getCell(row, col).numFmt = 'dd/mm/yyyy'));
-    if (ex) D.getRow(row).values = [isoToFr(ex.from), isoToFr(ex.to), ex.note || ''];
+    if (ex) D.getRow(row).values = [isoToFr(ex.from), isoToFr(ex.to), ex.note || '', absenceMoment(ex)];
   }
 
   /* --- Organisation --- */
@@ -432,8 +478,8 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
     if (rhythm === 'custom') {
       // Rythme personnalisé : « S37 : 3h ; S38 : 1h30 ; 10/09 : 2h » dans la colonne Semaines
       const { schedule, bad } = parseSchedule(cells[5], cfg);
-      if (bad.length) issues.push(`${where} : rythme personnalisé, « ${bad.join(' ; ')} » non compris (ex. « S37 : 3h ; 10/09 : 1h30 »).`);
-      const total = scheduleHours(schedule);
+      if (bad.length) issues.push(`${where} : rythme personnalisé, « ${bad.join(' ; ')} » non compris (ex. « S37 : 3h ; 10/09 : 1h30 », ou « [TD1] S37 : 3h » pour un seul groupe).`);
+      const total = scheduleHoursPerGroup({ type, groups, schedule });
       if (Number.isFinite(hours) && hours && Math.abs(total - hours) > 0.01) issues.push(`${where} : le détail totalise ${fmtH(total)} pour ${fmtH(hours)} indiquées — total du détail retenu.`);
       w.interventions.push({
         type, groups, anyGroups, hoursPerGroup: total,
@@ -467,7 +513,12 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
         else if (!k) w.roomNote = [w.roomNote, part].filter(Boolean).join(', ').slice(0, 200);
       }
     }
-    if (cells[11]) w.coTeachers = cells[11].slice(0, 200);
+    if (cells[11]) {
+      // co-intervenants : ceux de la liste des enseignants sont reliés à leur fiche, les autres gardés en texte
+      const { ids, rest } = matchColleagues(cells[11]);
+      w.coTeacherIds = [...new Set([...(w.coTeacherIds || []), ...ids])].slice(0, 10);
+      w.coTeachers = rest.join(', ').slice(0, 200);
+    }
     if (cells[12] && !w.note.includes(cells[12])) w.note = [w.note, cells[12]].filter(Boolean).join(' · ').slice(0, 1000);
     if (w.interventions.length > 3) {
       issues.push(`${where} : ${course.code} a plus de 3 lignes, seules CM, TD et TP sont gardées.`);
@@ -508,7 +559,11 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
   for (let k = 0; k < 6; k += 1, row += 1) {
     const f = frToIso(text(D.getCell(row, 1)));
     const t = frToIso(text(D.getCell(row, 2)));
-    if (f) draft.exceptions.push({ from: f, to: t, note: text(D.getCell(row, 3)).slice(0, 200) });
+    if (f) {
+      const m = parseMoment(text(D.getCell(row, 4)));
+      if (!m) issues.push(`Disponibilités : moment d'absence « ${text(D.getCell(row, 4))} » non compris (journée, matin, midi, après-midi, fin de journée ou 10h-12h) — toute la journée retenue.`);
+      draft.exceptions.push({ from: f, to: t, note: text(D.getCell(row, 3)).slice(0, 200), ...(m || { period: 'day', start: null, end: null }) });
+    }
     else if (text(D.getCell(row, 1))) issues.push(`Disponibilités : date d'absence « ${text(D.getCell(row, 1))} » illisible (format jj/mm/aaaa).`);
   }
 

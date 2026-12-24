@@ -195,6 +195,6 @@ test('2.6.16 : modèle de l’application — rythme personnalisé relu à l’i
   const p = await parseFicheWorkbook(r.body, { campaign: c, courses, allCourses: R.getCourses(c.id) });
   const iv = p.draft.wishes.find((x) => x.courseId === r101.id).interventions[0];
   assert.equal(iv.rhythm, 'custom');
-  assert.deepEqual(iv.schedule, schedule);
+  assert.deepEqual(iv.schedule, schedule.map((e) => ({ ...e, group: null })));
   assert.equal(iv.hoursPerGroup, 4.5);
 });

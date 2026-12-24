@@ -6,7 +6,7 @@ import { equivalentTD, fmtH, newWish } from '@shared/schemas.js';
 import { Alert, Button, Card, Chip, inputClass } from '../ui.jsx';
 import WishCard, { CourseBadges } from './WishCard.jsx';
 
-export default function StepWishes({ draft, update, config, courses, rooms, readOnly, showErrors, issues }) {
+export default function StepWishes({ draft, update, config, courses, rooms, readOnly, showErrors, issues, colleagues = [], adminMode = false, teacherId = null, onOpenFiche = null }) {
   const [semester, setSemester] = useState('all');
   const [parcours, setParcours] = useState('all');
   const [query, setQuery] = useState('');
@@ -57,6 +57,7 @@ export default function StepWishes({ draft, update, config, courses, rooms, read
           return (
             <WishCard key={w.courseId} wish={w} index={i} count={wishes.length} course={c} wishes={wishes} coursesById={byId}
               config={config} rooms={rooms} availability={draft.availability} readOnly={readOnly} showErrors={showErrors}
+              colleagues={colleagues} adminMode={adminMode} teacherId={teacherId} onOpenFiche={onOpenFiche}
               issues={issues.filter((x) => x.field === `wish-${w.courseId}`)}
               defaultOpen={justAdded === w.courseId || (showErrors && issues.some((x) => x.field === `wish-${w.courseId}`))}
               onChange={(patch) => setWishes((ws) => ws.map((x) => (x.courseId === w.courseId ? { ...x, ...patch } : x)))}
