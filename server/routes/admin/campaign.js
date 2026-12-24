@@ -57,6 +57,7 @@ const campaignSchema = z.object({
     teacherLunch: z.boolean().default(true),
     useRooms: z.boolean().default(true), // false : les salles sont trouvées ailleurs, pas d'attribution ni de contrôle
     roomMode: z.enum(['all', 'essential', 'none']).optional(), // voir ROOM_MODES
+    spread: z.enum(['even', 'early']).optional(), // départs échelonnés, ou tous au plus tôt
   }).optional(),
   parity: z.enum(['odd', 'even']).optional(),
   levels: z.array(z.object({

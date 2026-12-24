@@ -572,6 +572,40 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
 }
 
 /**
+ * Départs échelonnés : un cours commencé a lieu TOUTES les semaines qui suivent (semaines consécutives, sans trou),
+ * mais tous les cours ne commencent pas la 1re semaine. Pour chaque cours (dans l'ordre de placement), la semaine de
+ * départ est celle, parmi les semaines possibles de l'enseignant, où ses groupes sont le moins chargés sur la durée du cours
+ * — à charge égale, la plus tôt. Les autres semaines restent en secours (d'abord celles d'après, puis celles d'avant).
+ */
+export function staggerStarts(jobs, atomsOf) {
+  const load = new Map(); // `${atome}|${semaine}` → heures prévues
+  const get = (k) => load.get(k) || 0;
+  for (const job of jobs) {
+    const wk = job.wk;
+    const n = Math.min(job.needWeeks || 0, wk.length);
+    if (job.plan.rhythm === 'biweekly' || job.plan.rhythm === 'block' || n <= 0 || n >= wk.length) {
+      if (n > 0) addLoad(job, job.order.slice(0, n));
+      continue;
+    }
+    const atoms = atomsOf(job);
+    let best = 0; let bestScore = Infinity;
+    for (let s = 0; s + n <= wk.length; s++) {
+      const block = wk.slice(s, s + n);
+      // semaines consécutives du calendrier de l'enseignant ; la charge la plus forte du bloc compte double
+      const per = block.map((w) => Math.max(0, ...atoms.map((x) => get(`${x}|${w}`))));
+      const score = Math.max(...per) * 2 + per.reduce((t, v) => t + v, 0) / n;
+      if (score < bestScore - 1e-9) { bestScore = score; best = s; }
+    }
+    job.order = [...wk.slice(best), ...wk.slice(0, best)];
+    addLoad(job, wk.slice(best, best + n));
+  }
+  function addLoad(job, ws) {
+    const h = Math.max(1, job.plan.perWeek) * (job.plan.minutes / 60);
+    for (const w of ws) for (const x of atomsOf(job)) load.set(`${x}|${w}`, get(`${x}|${w}`) + h);
+  }
+}
+
+/**
  * Génère la proposition pour un niveau.
  * @returns {{ placed, placedHours, unplaced: [{...describe, missingHours, reason}], warnings: string[] }}
  */
@@ -626,11 +660,13 @@ export function generate(campaignId, levelKey, scenario = null) {
       wkFree = wkFree.filter((w) => calIdx.get(w) >= calIdx.get(draft.availableFromWeek));
     }
     const remaining = Math.max(0, plan.hours - (st.hours.get(a.id) || 0));
-    // Une semaine sur deux : semaines paires d'abord ; sinon toutes, dans l'ordre.
+    // Une semaine sur deux : semaines paires d'abord. Sinon dans l'ordre ; la semaine de départ est choisie plus bas
+    // (départs échelonnés), une fois l'ordre de placement connu.
     const order = plan.rhythm === 'biweekly' ? [...wk.filter((_, i) => i % 2 === 0), ...wk.filter((_, i) => i % 2 === 1)] : wk;
+    const needWeeks = Math.ceil(Math.ceil((remaining - TOL) / (plan.minutes / 60)) / Math.max(1, plan.perWeek));
     const { list, size } = roomCandidates(ctx, a);
     const chosenWeeks = sc?.freeWeeks && iv && !iv.anyWeeks && iv.weeks?.length ? iv.weeks : null;
-    return { a, course, plan, wk, wkFree, order, remaining, roomsOk: list.length > 0, size, slots: 0, chosenWeeks };
+    return { a, course, plan, wk, wkFree, order, needWeeks, remaining, roomsOk: list.length > 0, size, slots: 0, chosenWeeks };
   });
   // Groupes en parallèle (Répartition) : le « meneur » (le plus gros volume) place ses séances, ses partenaires
   // sont placés au même moment, chacun dans sa salle. Impossible si deux d'entre eux partagent un enseignant ou un groupe.
@@ -653,6 +689,7 @@ export function generate(campaignId, levelKey, scenario = null) {
   }
   const priority = placementPriority(ctx, jobs, level.level);
   jobs.sort((x, y) => priority.compare(x, y));
+  if (timetableRules(cfg).spread !== 'early') staggerStarts(jobs.filter((j) => !followers.has(j)), (j) => st.atomsOf(j.a));
 
   /**
    * Place un enseignement. 1er passage : toutes les règles et tous les souhaits. 2e passage (scénarios) : seulement ce

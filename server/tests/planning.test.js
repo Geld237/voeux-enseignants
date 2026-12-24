@@ -543,7 +543,7 @@ test('2.6 : règles réglables — pause déjeuner ≥ 1 h et 8 h de cours max p
   const bad = await api('PUT', '/api/admin/campaign', { ...base, timetable: { lunchMin: 60, maxDailyHours: 20 } });
   assert.equal(bad.status, 422);
   const v = await api('GET', '/api/admin/planning?level=BUT1');
-  assert.deepEqual(v.body.rules, { lunchMin: 60, lunchFrom: '11:30', lunchTo: '14:00', maxDailyHours: 8, teacherLunch: true, useRooms: true, roomMode: 'all' });
+  assert.deepEqual(v.body.rules, { lunchMin: 60, lunchFrom: '11:30', lunchTo: '14:00', maxDailyHours: 8, teacherLunch: true, useRooms: true, roomMode: 'all', spread: 'even' });
 });
 
 test('2.6.1 : ordre de placement (contraintes fixes, taux de contrainte, salle rare, charge, continuité, statut, date)', async () => {
@@ -850,4 +850,19 @@ test('2.6.12 : passe d’amélioration — une séance déplacée libère le seu
   assert.ok(xs.length === 1, `Contraint placé (amélioration : ${r.body.improved})`);
   assert.ok(r.body.improved >= 1, 'la passe d’amélioration a servi');
   await api('PUT', '/api/admin/teachers/placement-order', { level: 'BUT1', reset: true });
+});
+
+test('2.6.13 : départs échelonnés — un cours commencé a lieu toutes les semaines, les autres commencent plus tard', async () => {
+  const { staggerStarts } = await import('../lib/planner.js');
+  const wk = [1, 2, 3, 4, 5, 6, 7, 8];
+  const job = (id, need, weeks = wk) => ({ id, wk: weeks, order: weeks, needWeeks: need, plan: { rhythm: 'weekly', perWeek: 1, minutes: 120 } });
+  const jobs = [job(1, 4), job(2, 4), job(3, 4), job(4, 2, [5, 6, 7, 8])];
+  staggerStarts(jobs, () => ['G1']);
+  const block = (j) => j.order.slice(0, j.needWeeks);
+  // semaines consécutives pour chaque cours
+  for (const j of jobs) block(j).forEach((w, i, l) => i && assert.equal(w, l[i - 1] + 1, `cours ${j.id} : ${block(j)}`));
+  assert.deepEqual(block(jobs[0]), [1, 2, 3, 4]);
+  assert.deepEqual(block(jobs[1]), [5, 6, 7, 8], 'le 2e cours du même groupe commence plus tard');
+  assert.ok(block(jobs[3]).every((w) => w >= 5), 'les semaines de l’enseignant (2e période) sont respectées');
+  assert.equal(jobs[0].order.length, 8, 'les autres semaines restent en secours');
 });

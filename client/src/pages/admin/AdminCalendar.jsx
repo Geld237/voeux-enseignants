@@ -138,6 +138,15 @@ export default function AdminCalendar() {
           La pause déjeuner minimale s’applique aussi aux enseignants
         </label>
         <label className="flex items-start gap-2 text-[14px] text-slate-700">
+          <span className="w-full">Démarrage des cours dans le semestre
+            <select className="mt-1 block w-full rounded-lg px-2 py-1.5 ring-1 ring-slate-300" value={form.timetable.spread || 'even'}
+              onChange={(e) => set({ timetable: { ...form.timetable, spread: e.target.value } })}>
+              <option value="even">Départs échelonnés : chaque cours toutes les semaines une fois commencé, les cours ne démarrent pas tous la 1re semaine</option>
+              <option value="early">Tous au plus tôt (chaque cours dès la 1re semaine possible)</option>
+            </select>
+          </span>
+        </label>
+        <label className="flex items-start gap-2 text-[14px] text-slate-700">
           <span className="w-full">Salles à la génération
             <select className="mt-1 block w-full rounded-lg px-2 py-1.5 ring-1 ring-slate-300" value={form.timetable.roomMode || (form.timetable.useRooms === false ? 'none' : 'all')}
               onChange={(e) => set({ timetable: { ...form.timetable, roomMode: e.target.value, useRooms: e.target.value !== 'none' } })}>

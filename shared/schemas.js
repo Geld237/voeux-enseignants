@@ -546,7 +546,8 @@ export const withCmPart = (audience, part) => (part > 1 ? `${audience}#${part}` 
  * pause déjeuner minimale (entre 11h30 et 14h) pour les étudiants et les enseignants, heures de cours maximum par jour.
  */
 // lunchFrom / lunchTo : fenêtre où doit se trouver la pause déjeuner (réglable, 11h30-14h par défaut)
-export const TIMETABLE_DEFAULTS = { lunchMin: 60, lunchFrom: '11:30', lunchTo: '14:00', maxDailyHours: 8, teacherLunch: true, useRooms: true, roomMode: 'all' };
+// spread : 'even' = départs échelonnés (chaque cours en semaines consécutives, débuts décalés) ; 'early' = tous au plus tôt
+export const TIMETABLE_DEFAULTS = { lunchMin: 60, lunchFrom: '11:30', lunchTo: '14:00', maxDailyHours: 8, teacherLunch: true, useRooms: true, roomMode: 'all', spread: 'even' };
 /**
  * Salles à la génération (roomMode) :
  *  - 'all'       : tous les besoins de salle des fiches (capacité, équipements, salles préférées) ;

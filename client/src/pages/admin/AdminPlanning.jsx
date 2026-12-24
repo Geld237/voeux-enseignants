@@ -403,7 +403,7 @@ export default function AdminPlanning() {
         )}
         {data.rules && (
           <Link to="../calendrier#regles-edt" className="text-[12px] text-slate-500 hover:underline" title="Modifier les règles (Calendrier › Règles de l’emploi du temps)">
-            Règles : pause déjeuner {data.rules.lunchMin ? `≥ ${fmtH(data.rules.lunchMin / 60)} entre ${(data.rules.lunchFrom || '11:30').replace(':', 'h')} et ${(data.rules.lunchTo || '14:00').replace(':', 'h')}` : 'libre'} · {data.rules.maxDailyHours ? `${data.rules.maxDailyHours} h de cours max par jour (hors pauses)` : 'pas de maximum par jour'} — modifier
+            Règles : pause déjeuner {data.rules.lunchMin ? `≥ ${fmtH(data.rules.lunchMin / 60)} entre ${(data.rules.lunchFrom || '11:30').replace(':', 'h')} et ${(data.rules.lunchTo || '14:00').replace(':', 'h')}` : 'libre'} · {data.rules.maxDailyHours ? `${data.rules.maxDailyHours} h de cours max par jour (hors pauses)` : 'pas de maximum par jour'} · {data.rules.spread === 'early' ? 'cours démarrés au plus tôt' : 'départs de cours échelonnés'} — modifier
           </Link>
         )}
         {data.total > 0 && (
