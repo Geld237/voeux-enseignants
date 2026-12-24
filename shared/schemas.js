@@ -34,6 +34,7 @@ export const RHYTHMS = {
   twice: 'Deux séances par semaine',
   biweekly: 'Une semaine sur deux',
   block: 'Concentré sur quelques semaines',
+  custom: 'Personnalisé (heures exactes)',
   free: 'Indifférent',
 };
 export const EVALUATION_KINDS = {
@@ -57,6 +58,17 @@ const hours = z.number().min(0).max(500);
 const week = z.number().int().min(1).max(53);
 const text = (max) => z.string().max(max);
 
+/**
+ * Rythme « personnalisé » : l'enseignant donne ses heures exactes, semaine par semaine (« S37 : 3 h ») ou à une date
+ * précise (« le 10/09 : 1 h 30 »). Une semaine est découpée en séances de la durée choisie ; une date donne une séance
+ * de ce jour-là.
+ */
+export const scheduleEntrySchema = z.object({
+  week: week.nullable().default(null),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null),
+  hours: z.number().min(0.25).max(12),
+});
+
 export const interventionSchema = z.object({
   type: z.enum(INTERVENTION_TYPES),
   groups: z.array(z.string().max(20)).max(20).default([]),
@@ -66,7 +78,58 @@ export const interventionSchema = z.object({
   rhythm: z.enum(Object.keys(RHYTHMS)).default('weekly'),
   weeks: z.array(week).max(30).default([]),
   anyWeeks: z.boolean().default(false),
+  schedule: z.array(scheduleEntrySchema).max(80).default([]), // rythme « custom »
 });
+
+/* ---------- rythme personnalisé ---------- */
+
+/** Semaine du calendrier qui contient une date (AAAA-MM-JJ), et le jour (0 = lundi). */
+export function weekOfDate(config, iso) {
+  const t = Date.parse(`${iso}T00:00:00Z`);
+  for (const w of config?.weeks || []) {
+    const m = Date.parse(`${w.monday}T00:00:00Z`);
+    if (t >= m && t < m + 7 * 864e5) return { week: w.week, dayIndex: Math.round((t - m) / 864e5) };
+  }
+  return null;
+}
+export const scheduleHours = (schedule = []) => Math.round(schedule.reduce((h, e) => h + (e.hours || 0), 0) * 100) / 100;
+/** Semaines concernées par un rythme personnalisé, dans l'ordre du calendrier. */
+export function scheduleWeeks(config, schedule = []) {
+  const set = new Set(schedule.map((e) => (e.date ? weekOfDate(config, e.date)?.week : e.week)).filter(Boolean));
+  return (config?.weeks || []).map((w) => w.week).filter((w) => set.has(w));
+}
+const hoursText = (h) => { const m = Math.round(h * 60); return `${Math.floor(m / 60)}h${m % 60 ? String(m % 60).padStart(2, '0') : ''}`; };
+/** « S37 : 3h ; S38 : 1h30 ; 10/09 : 2h » */
+export function scheduleToText(schedule = []) {
+  return schedule.map((e) => `${e.date ? `${e.date.slice(8, 10)}/${e.date.slice(5, 7)}` : `S${e.week}`} : ${hoursText(e.hours)}`).join(' ; ');
+}
+/** Lit « S37 : 3 ; S38 : 1,5 ; 10/09 : 1h30 » (séparateurs ; ou retour à la ligne). */
+export function parseSchedule(text, config) {
+  const out = [];
+  const bad = [];
+  const years = [...new Set((config?.weeks || []).map((w) => w.monday.slice(0, 4)))];
+  for (const raw of String(text || '').split(/[;\n]+/)) {
+    const t = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+    if (!t) continue;
+    const m = t.match(/^(?:s(?:em(?:aine)?)?\.? ?(\d{1,2})|(?:le )?(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?) ?[:=–-]? ?(\d+(?:[.,]\d+)?) ?(?:h ?(\d{2})?)?(?: ?min)?$/);
+    if (!m) { bad.push(raw.trim()); continue; }
+    const hours = Math.round((Number(m[5].replace(',', '.')) + (m[6] ? Number(m[6]) / 60 : 0)) * 100) / 100;
+    if (!(hours >= 0.25 && hours <= 12)) { bad.push(raw.trim()); continue; }
+    if (m[1]) {
+      const w = Number(m[1]);
+      if (!(config?.weeks || []).some((x) => x.week === w)) { bad.push(raw.trim()); continue; }
+      out.push({ week: w, date: null, hours });
+    } else {
+      const dd = m[2].padStart(2, '0');
+      const mm = m[3].padStart(2, '0');
+      const ys = m[4] ? [m[4].length === 2 ? `20${m[4]}` : m[4]] : years;
+      const iso = ys.map((y) => `${y}-${mm}-${dd}`).find((d) => weekOfDate(config, d));
+      if (!iso) { bad.push(raw.trim()); continue; }
+      out.push({ week: null, date: iso, hours });
+    }
+  }
+  return { schedule: out.slice(0, 80), bad };
+}
 
 export const evaluationSchema = z.object({
   kind: z.enum(Object.keys(EVALUATION_KINDS)).default('none'),
@@ -440,7 +503,15 @@ export function validateSubmission(data, { config, courses, profile }) {
       const lab = `${name} ${iv.type}`;
       if (!(iv.hoursPerGroup > 0)) err('wishes', f, `${lab} : indiquez le nombre d’heures.`);
       if (iv.type !== 'CM' && !iv.groups.length && !iv.anyGroups) err('wishes', f, `${lab} : choisissez vos groupes ou « indifférent » avec un nombre de groupes.`);
-      if (!iv.anyWeeks && !iv.weeks.length) err('wishes', f, `${lab} : choisissez les semaines ou activez « Semaines indifférentes ».`);
+      if (iv.rhythm === 'custom') {
+        if (!iv.schedule?.length) err('wishes', f, `${lab} : rythme personnalisé — indiquez les heures semaine par semaine ou par date.`);
+        const total = scheduleHours(iv.schedule);
+        if (iv.schedule?.length && Math.abs(total - iv.hoursPerGroup) > 0.01) warn('wishes', f, `${lab} : le rythme personnalisé totalise ${fmtH(total)} pour ${fmtH(iv.hoursPerGroup)} indiquées.`);
+        for (const e of iv.schedule || []) {
+          const wk = e.date ? weekOfDate(config, e.date)?.week : e.week;
+          if (!wk || !teachingWeeks.has(wk)) err('wishes', f, `${lab} : ${e.date ? `le ${e.date.split('-').reverse().join('/')}` : `S${e.week}`} n’est pas dans une semaine de cours.`);
+        }
+      } else if (!iv.anyWeeks && !iv.weeks.length) err('wishes', f, `${lab} : choisissez les semaines ou activez « Semaines indifférentes ».`);
       const sem = semesterOf(config, c.semester);
       const outside = iv.weeks.map((n) => [n, weekOutside(config.weeks.find((w) => w.week === n)?.monday, sem)]).filter(([, why]) => why);
       if (outside.length) err('wishes', f, `${lab} : ${outside.map(([n]) => `S${n}`).join(', ')} hors du semestre ${c.semester} (${outside[0][1]}) : retirez ${outside.length > 1 ? 'ces semaines' : 'cette semaine'}.`);
@@ -454,7 +525,7 @@ export function validateSubmission(data, { config, courses, profile }) {
         warn('wishes', f, `${lab} : ${iv.hoursPerGroup} h demandées pour ${pn} h au programme.`);
       }
       const n = sessionsPerGroup(iv);
-      if (!iv.anyWeeks && iv.weeks.length) {
+      if (!iv.anyWeeks && iv.weeks.length && iv.rhythm !== 'custom') {
         const perWeek = iv.rhythm === 'twice' ? 2 : 1;
         if (n > iv.weeks.length * perWeek) {
           warn('wishes', f, `${lab} : ${n} séances de ${fmtH(iv.sessionLength)} pour ${iv.weeks.length} semaine(s) — il faudra plusieurs séances certaines semaines.`);
@@ -463,7 +534,7 @@ export function validateSubmission(data, { config, courses, profile }) {
           warn('wishes', f, `${lab} : ${n} séances pour ${iv.weeks.length} semaines cochées — certaines semaines resteront vides.`);
         }
       }
-      if (iv.hoursPerGroup > 0 && iv.sessionLength > 0 && (iv.hoursPerGroup / iv.sessionLength) % 1 > 1e-9) {
+      if (iv.rhythm !== 'custom' && iv.hoursPerGroup > 0 && iv.sessionLength > 0 && (iv.hoursPerGroup / iv.sessionLength) % 1 > 1e-9) {
         warn('wishes', f, `${lab} : ${fmtH(iv.hoursPerGroup)} ne se divise pas en séances de ${fmtH(iv.sessionLength)} (dernière séance plus courte).`);
       }
     }

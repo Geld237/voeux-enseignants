@@ -180,3 +180,21 @@ test('statut et téléphone : lus s’ils sont écrits, sinon ceux déjà connus
   await wb2.xlsx.load(Buffer.from(pre.buffer));
   assert.equal(wb2.worksheets[0].getCell('B7').value, S.find((s) => s.value === 'second_degre').label);
 });
+
+test('2.6.16 : modèle de l’application — rythme personnalisé relu à l’identique', async () => {
+  const c = R.getCurrentCampaign();
+  const courses = R.getCourses(c.id, { activeOnly: true });
+  const r101 = courses.find((x) => x.code === 'R1.01');
+  const id = Number(db.prepare("INSERT INTO teachers (last_name, first_name, email) VALUES ('PERSO', 'Rythme', 'rythme@exemple.fr')").run().lastInsertRowid);
+  const tw = c.config.weeks.filter((w) => w.kind === 'teaching');
+  const d = new Date(`${tw[1].monday}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 3);
+  const schedule = [{ week: tw[0].week, date: null, hours: 3 }, { week: null, date: d.toISOString().slice(0, 10), hours: 1.5 }];
+  R.saveDraft(id, c.id, { wishes: [{ courseId: r101.id, interventions: [{ type: 'CM', groups: [], anyGroups: null, hoursPerGroup: 4.5, sessionLength: 1.5, rhythm: 'custom', weeks: [tw[0].week, tw[1].week], anyWeeks: false, schedule }] }] }, c.config);
+  const r = await api('GET', `/api/admin/excel/fiche.xlsx?teacherId=${id}`);
+  assert.equal(r.status, 200);
+  const p = await parseFicheWorkbook(r.body, { campaign: c, courses, allCourses: R.getCourses(c.id) });
+  const iv = p.draft.wishes.find((x) => x.courseId === r101.id).interventions[0];
+  assert.equal(iv.rhythm, 'custom');
+  assert.deepEqual(iv.schedule, schedule);
+  assert.equal(iv.hoursPerGroup, 4.5);
+});

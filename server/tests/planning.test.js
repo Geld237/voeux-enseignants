@@ -901,3 +901,33 @@ test('2.6.15 : autres créneaux d’une séance placée, suggestions sans les v�
   assert.equal(miss.status, 200);
   assert.ok(Array.isArray(miss.body.suggestions));
 });
+
+test('2.6.16 : rythme personnalisé — heures exactes par semaine et à des dates précises', async () => {
+  const S = await import('../../shared/schemas.js');
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns LIMIT 1').get().config);
+  const tw = cfg.weeks.filter((w) => w.kind === 'teaching');
+  const course = db.prepare("SELECT * FROM courses WHERE semester = 'S1' ORDER BY id DESC LIMIT 1 OFFSET 3").get();
+  const t = db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run('Perso', 'Rythme', 'rythme.perso@example.org').lastInsertRowid;
+  const g = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' ORDER BY id LIMIT 1").get().name;
+  // jeudi de la 2e semaine de cours
+  const d = new Date(`${tw[1].monday}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 3);
+  const thu = d.toISOString().slice(0, 10);
+  const { schedule, bad } = S.parseSchedule(`S${tw[0].week} : 3 ; ${thu.slice(8, 10)}/${thu.slice(5, 7)} : 1h30 ; S${tw[3].week} : 1,5`, cfg);
+  assert.deepEqual(bad, []);
+  assert.equal(S.scheduleHours(schedule), 6);
+  const draft = { wishes: [{ courseId: course.id, interventions: [{ type: 'TD', groups: [g], hoursPerGroup: 6, sessionLength: 1.5, rhythm: 'custom', weeks: S.scheduleWeeks(cfg, schedule), schedule }] }] };
+  db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, (SELECT id FROM campaigns LIMIT 1), 'draft', ?)").run(t, JSON.stringify(draft));
+  await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TD', groupName: g, teacherId: t, hours: 6 });
+  const aid = db.prepare('SELECT id FROM assignments WHERE teacher_id = ?').get(t).id;
+  const gen = await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  assert.equal(gen.status, 200);
+  const ps = db.prepare("SELECT * FROM placements WHERE assignment_id = ? AND (kind IS NULL OR kind <> 'eval') ORDER BY week, day").all(aid);
+  const byWeek = (w) => ps.filter((p) => p.week === w);
+  assert.equal(byWeek(tw[0].week).length, 2, 'S1 : 3 h = 2 séances de 1h30');
+  assert.equal(byWeek(tw[1].week).length, 1);
+  assert.equal(byWeek(tw[1].week)[0].day, 'THU', 'date précise : le jeudi');
+  assert.equal(byWeek(tw[3].week).length, 1);
+  assert.equal(ps.length, 4, `uniquement les semaines prévues : ${ps.map((p) => p.week)}`);
+  db.prepare('DELETE FROM assignments WHERE id = ?').run(aid);
+  db.prepare('DELETE FROM responses WHERE teacher_id = ?').run(t);
+});

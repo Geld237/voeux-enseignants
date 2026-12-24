@@ -8,7 +8,7 @@
  */
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
-import { EVALUATION_KINDS, RHYTHMS, ROOM_NEEDS, courseGroups, emptyDraft, normalizeDraft, remapAvailability, slotKey, validateSubmission, wishSchema } from '../../shared/schemas.js';
+import { EVALUATION_KINDS, RHYTHMS, ROOM_NEEDS, parseSchedule, scheduleHours, scheduleToText, scheduleWeeks, courseGroups, emptyDraft, normalizeDraft, remapAvailability, slotKey, validateSubmission, wishSchema } from '../../shared/schemas.js';
 
 const FORMAT_VERSION = '1';
 const LEVELS = { preferred: 'Préféré', possible: 'Possible', avoid: 'À éviter', unavailable: 'Impossible' };
@@ -64,6 +64,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
     ['   • Ressource : choisissez dans la liste (code — intitulé).'],
     ['   • Groupes : par exemple « TD1, TD2 », ou « Indifférent 2 » pour deux groupes au choix. Laissez vide pour un CM.'],
     ['   • Semaines : par exemple « 37-43, 45 », ou « Indifférent ».'],
+    ['   • Rythme « Personnalisé » : écrivez les heures exactes dans la colonne Semaines, par semaine ou par date : « S37 : 3h ; S38 : 1h30 ; 10/09 : 2h ».'],
     ['3. Onglet « Disponibilités » : choisissez un niveau pour chaque case (Préféré, Possible, À éviter, Impossible). Toutes les cases doivent être remplies.'],
     ['4. Onglet « Organisation » : vos préférences (facultatif).'],
     [''],
@@ -129,7 +130,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
       // Évaluation, salles, co-intervenants et remarque concernent la ressource : écrits une seule fois.
       V.getRow(r).values = [
         courseLabel(course), iv.type, iv.type === 'CM' ? '' : iv.groups.length ? iv.groups.join(', ') : `Indifférent ${iv.anyGroups || 1}`,
-        iv.hoursPerGroup, fmtH(iv.sessionLength), iv.anyWeeks ? 'Indifférent' : weeksToText(iv.weeks), RHYTHMS[iv.rhythm],
+        iv.hoursPerGroup, fmtH(iv.sessionLength), iv.rhythm === 'custom' ? scheduleToText(iv.schedule) : iv.anyWeeks ? 'Indifférent' : weeksToText(iv.weeks), RHYTHMS[iv.rhythm],
         ...(first ? [EVALUATION_KINDS[w.evaluation.kind], w.evaluation.duration || '', weeksToText(w.evaluation.weeks),
           (w.rooms || []).map((k) => ROOM_NEEDS[k]).join(', '), w.coTeachers || '', w.note || ''] : []),
       ];
@@ -427,13 +428,27 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
       issues.push(`${where} : durée de séance « ${cells[4]} » non comprise — durée par défaut utilisée.`);
       len = null;
     }
-    const weeks = parseWeeks(cells[5], cfg);
-    if (weeks.error) issues.push(`${where} : ${weeks.error}.`);
-    w.interventions.push({
-      type, groups, anyGroups, hoursPerGroup: Number.isFinite(hours) ? hours : 0,
-      sessionLength: Number.isFinite(len) && len >= 0.5 ? len : type === 'CM' ? 2 : 1.5,
-      rhythm: rhythmBy[norm(cells[6])] || 'weekly', weeks: weeks.weeks || [], anyWeeks: Boolean(weeks.any),
-    });
+    const rhythm = rhythmBy[norm(cells[6])] || (/^(s\d|\d{1,2}\/\d)/i.test(String(cells[5]).trim()) && /[:=]/.test(String(cells[5])) ? 'custom' : 'weekly');
+    if (rhythm === 'custom') {
+      // Rythme personnalisé : « S37 : 3h ; S38 : 1h30 ; 10/09 : 2h » dans la colonne Semaines
+      const { schedule, bad } = parseSchedule(cells[5], cfg);
+      if (bad.length) issues.push(`${where} : rythme personnalisé, « ${bad.join(' ; ')} » non compris (ex. « S37 : 3h ; 10/09 : 1h30 »).`);
+      const total = scheduleHours(schedule);
+      if (Number.isFinite(hours) && hours && Math.abs(total - hours) > 0.01) issues.push(`${where} : le détail totalise ${fmtH(total)} pour ${fmtH(hours)} indiquées — total du détail retenu.`);
+      w.interventions.push({
+        type, groups, anyGroups, hoursPerGroup: total,
+        sessionLength: Number.isFinite(len) && len >= 0.5 ? len : type === 'CM' ? 2 : 1.5,
+        rhythm, weeks: scheduleWeeks(cfg, schedule), anyWeeks: false, schedule,
+      });
+    } else {
+      const weeks = parseWeeks(cells[5], cfg);
+      if (weeks.error) issues.push(`${where} : ${weeks.error}.`);
+      w.interventions.push({
+        type, groups, anyGroups, hoursPerGroup: Number.isFinite(hours) ? hours : 0,
+        sessionLength: Number.isFinite(len) && len >= 0.5 ? len : type === 'CM' ? 2 : 1.5,
+        rhythm, weeks: weeks.weeks || [], anyWeeks: Boolean(weeks.any),
+      });
+    }
     // éléments du module (première ligne renseignée l'emporte)
     if (cells[7] && w.evaluation.kind === 'none') {
       const kind = evalBy[norm(cells[7])];

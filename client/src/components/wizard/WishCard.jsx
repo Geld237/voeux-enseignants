@@ -6,11 +6,11 @@ import { useState } from 'react';
 import {
   suggestRooms, EVALUATION_KINDS, ROOM_NEEDS, RHYTHMS, fmtH, formatWeeks, groupCount, interventionHours,
   newIntervention, sessionsPerGroup,
-  courseGroups,
+  courseGroups, scheduleHours, scheduleWeeks, weekOfDate,
 } from '@shared/schemas.js';
 import { Card, Chip, DecimalInput, Field, Segmented, Select, inputClass } from '../ui.jsx';
 import WeekPicker from './WeekPicker.jsx';
-import { semesterOf } from '@shared/levels.js';
+import { semesterOf, weekOutside } from '@shared/levels.js';
 
 const TYPE_STYLE = { CM: 'bg-emerald-100 text-emerald-900', TD: 'bg-blue-100 text-blue-900', TP: 'bg-amber-100 text-amber-900' };
 
@@ -202,7 +202,10 @@ function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange
   const lastSession = iv.hoursPerGroup - (n - 1) * iv.sessionLength;
   const noHours = showErrors && !(iv.hoursPerGroup > 0);
   const noGroups = showErrors && iv.type !== 'CM' && !iv.groups.length && !iv.anyGroups;
-  const noWeeks = showErrors && !iv.anyWeeks && !iv.weeks.length;
+  const custom = iv.rhythm === 'custom';
+  const noWeeks = showErrors && !custom && !iv.anyWeeks && !iv.weeks.length;
+  // Rythme personnalisé : les heures et les semaines se déduisent du détail saisi
+  const setSchedule = (schedule) => onChange({ schedule, hoursPerGroup: scheduleHours(schedule), weeks: scheduleWeeks(config, schedule), anyWeeks: false });
 
   return (
     <section className="space-y-4 rounded-lg p-3 ring-1 ring-slate-200 sm:p-4">
@@ -236,9 +239,9 @@ function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange
       )}
 
       <div className="grid gap-3 sm:grid-cols-3">
-        <Field label={iv.type === 'CM' ? 'Heures de CM' : 'Heures par groupe'} required hint={pn ? `Programme : ${fmtH(pn)}` : undefined}
+        <Field label={iv.type === 'CM' ? 'Heures de CM' : 'Heures par groupe'} required hint={custom ? 'Total du détail ci-dessous' : pn ? `Programme : ${fmtH(pn)}` : undefined}
           error={noHours ? 'Obligatoire' : pn && iv.hoursPerGroup > pn ? `Au-delà du programme (${fmtH(pn)})` : null}>
-          <DecimalInput invalid={noHours} disabled={readOnly} value={iv.hoursPerGroup} onChange={(n) => onChange({ hoursPerGroup: n })} />
+          <DecimalInput invalid={noHours} disabled={readOnly || custom} value={iv.hoursPerGroup} onChange={(n) => onChange({ hoursPerGroup: n })} />
         </Field>
         <Field label="Durée d'une séance" required>
           <Select value={iv.sessionLength} disabled={readOnly} onChange={(v) => onChange({ sessionLength: v })}
@@ -250,7 +253,10 @@ function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange
         </Field>
       </div>
 
-      {iv.hoursPerGroup > 0 && (
+      {custom && <ScheduleEditor schedule={iv.schedule || []} config={config} course={course} readOnly={readOnly} sessionLength={iv.sessionLength}
+        invalid={showErrors && !(iv.schedule || []).length} onChange={setSchedule} />}
+
+      {iv.hoursPerGroup > 0 && !custom && (
         <p className="rounded-md bg-blue-50 px-3 py-2 text-sm text-blue-900">
           → <strong>{n} séance{n > 1 ? 's' : ''}</strong> de {fmtH(iv.sessionLength)}
           {lastSession > 0 && lastSession < iv.sessionLength - 1e-9 ? ` (dernière : ${fmtH(lastSession)})` : ''}
@@ -263,11 +269,93 @@ function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange
         </p>
       )}
 
-      <Field label="Semaines" required error={noWeeks ? 'Choisissez les semaines ou activez « Semaines indifférentes ».' : null}>
-        <WeekPicker config={config} semester={semesterOf(config, course.semester)} value={iv.weeks} any={iv.anyWeeks} readOnly={readOnly} invalid={noWeeks}
-          onChange={(weeks) => onChange({ weeks })} onAnyChange={(anyWeeks) => onChange({ anyWeeks })} />
-      </Field>
+      {!custom && (
+        <Field label="Semaines" required error={noWeeks ? 'Choisissez les semaines ou activez « Semaines indifférentes ».' : null}>
+          <WeekPicker config={config} semester={semesterOf(config, course.semester)} value={iv.weeks} any={iv.anyWeeks} readOnly={readOnly} invalid={noWeeks}
+            onChange={(weeks) => onChange({ weeks })} onAnyChange={(anyWeeks) => onChange({ anyWeeks })} />
+        </Field>
+      )}
     </section>
+  );
+}
+
+const fmtDate = (iso) => iso.split('-').reverse().slice(0, 2).join('/');
+const shortMonday = (iso) => new Date(`${iso}T00:00:00`).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' });
+const DAY_NAMES = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'];
+
+/**
+ * Rythme personnalisé : heures exactes, semaine par semaine (le logiciel découpe en séances de la durée choisie),
+ * ou à une date précise (une séance ce jour-là). Le nombre d'heures peut changer d'une semaine ou d'un jour à l'autre.
+ */
+function ScheduleEditor({ schedule, config, course, readOnly, sessionLength, invalid, onChange }) {
+  const sem = semesterOf(config, course.semester);
+  const weeks = config.weeks.filter((w) => w.kind === 'teaching' && !weekOutside(w.monday, sem));
+  const usable = weeks.length ? weeks : config.weeks.filter((w) => w.kind === 'teaching');
+  const set = (i, patch) => onChange(schedule.map((e, k) => (k === i ? { ...e, ...patch } : e)));
+  const del = (i) => onChange(schedule.filter((_, k) => k !== i));
+  const nextWeek = () => usable.find((w) => !schedule.some((e) => e.week === w.week))?.week ?? usable[0]?.week;
+  const sorted = [...schedule.keys()].sort((x, y) => {
+    const wx = schedule[x].date ? weekOfDate(config, schedule[x].date)?.week : schedule[x].week;
+    const wy = schedule[y].date ? weekOfDate(config, schedule[y].date)?.week : schedule[y].week;
+    const ox = config.weeks.findIndex((w) => w.week === wx);
+    const oy = config.weeks.findIndex((w) => w.week === wy);
+    return ox - oy || String(schedule[x].date || '').localeCompare(String(schedule[y].date || ''));
+  });
+  const total = scheduleHours(schedule);
+  return (
+    <div className={`space-y-2 rounded-lg p-3 ring-1 ${invalid ? 'ring-red-400' : 'ring-blue-200'} bg-blue-50/40`}>
+      <p className="text-sm font-semibold text-blue-950">Heures exactes, semaine par semaine ou à une date précise</p>
+      <p className="text-[13px] text-slate-600">
+        Une semaine est découpée en séances de {fmtH(sessionLength)} (la dernière plus courte si besoin) ; une date précise donne une séance ce jour-là,
+        de la durée indiquée. Le nombre d’heures peut changer d’une semaine ou d’un jour à l’autre.
+      </p>
+      {schedule.length > 0 && (
+        <ul className="space-y-1.5">
+          {sorted.map((i) => {
+            const e = schedule[i];
+            const inWeek = e.date ? weekOfDate(config, e.date) : null;
+            const badDate = e.date && !(inWeek && usable.some((w) => w.week === inWeek.week));
+            return (
+              <li key={i} className="flex flex-wrap items-center gap-2 text-sm">
+                {e.date ? (
+                  <>
+                    <span className="w-24 text-slate-600">Le</span>
+                    <input type="date" className={`${inputClass(badDate)} !w-44`} disabled={readOnly} value={e.date}
+                      min={usable[0]?.monday} onChange={(ev) => ev.target.value && set(i, { date: ev.target.value })} />
+                    <span className="text-[12px] text-slate-500">{badDate ? 'pas une semaine de cours' : inWeek ? `${DAY_NAMES[inWeek.dayIndex]} · S${inWeek.week}` : ''}</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="w-24 text-slate-600">Semaine</span>
+                    <Select className="!w-44" value={e.week} disabled={readOnly} onChange={(v) => set(i, { week: v })}
+                      options={usable.map((w) => ({ value: w.week, label: `S${w.week} · ${shortMonday(w.monday)}` }))} />
+                  </>
+                )}
+                <DecimalInput className="!w-24" disabled={readOnly} value={e.hours} onChange={(n) => set(i, { hours: Math.min(12, Math.max(0.25, n || 0.25)) })} />
+                <span className="text-slate-600">h</span>
+                {!readOnly && <button type="button" className="text-[13px] font-semibold text-red-700" onClick={() => del(i)} aria-label="Retirer">Retirer</button>}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {!readOnly && (
+        <div className="flex flex-wrap gap-2">
+          <Chip onClick={() => onChange([...schedule, { week: nextWeek(), date: null, hours: sessionLength }])}>+ Une semaine</Chip>
+          <Chip onClick={() => onChange([...schedule, { week: null, date: usable[0]?.monday || new Date().toISOString().slice(0, 10), hours: sessionLength }])}>+ Une date précise</Chip>
+          {schedule.length > 0 && schedule.length < 60 && (
+            <Chip onClick={() => {
+              const last = schedule[sorted[sorted.length - 1]];
+              const lw = last.date ? weekOfDate(config, last.date)?.week : last.week;
+              const idx = usable.findIndex((w) => w.week === lw);
+              const nxt = usable[idx + 1];
+              if (nxt) onChange([...schedule, last.date ? { week: null, date: (() => { const d = new Date(`${last.date}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + 7 * Math.max(1, Math.round((Date.parse(nxt.monday) - Date.parse(usable[idx].monday)) / 6048e5))); return d.toISOString().slice(0, 10); })(), hours: last.hours } : { week: nxt.week, date: null, hours: last.hours }]);
+            }}>+ La suivante, mêmes heures</Chip>
+          )}
+        </div>
+      )}
+      <p className="text-sm text-blue-900">Total : <strong>{fmtH(total)}</strong>{schedule.length ? ` sur ${scheduleWeeks(config, schedule).length} semaine(s)` : ''}</p>
+    </div>
   );
 }
 
