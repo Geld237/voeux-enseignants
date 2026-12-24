@@ -787,3 +787,67 @@ test('2.6.10 (vérification) : un groupe renommé ou supprimé emporte ses autre
   assert.equal((await api('PUT', '/api/admin/campaign', { ...base2, timetable: { lunchMin: 60, maxDailyHours: 8, lunchFrom: '13:45' } })).status, 409);
   assert.equal((await api('PUT', '/api/admin/campaign', { ...base2, timetable: { lunchMin: 60, maxDailyHours: 8, lunchFrom: '99:99', lunchTo: '99:99' } })).status, 422);
 });
+
+test('2.6.12 : même matière deux fois dans la semaine → au moins 2 jours d’écart ; scénarios en deux passages', async () => {
+  // un enseignement à 2 séances par semaine
+  const course = db.prepare("SELECT * FROM courses WHERE semester = 'S1' ORDER BY id DESC LIMIT 1").get();
+  const t = db.prepare('SELECT id FROM teachers ORDER BY id DESC LIMIT 1').get();
+  const g = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' ORDER BY id LIMIT 1").get()?.name || 'TD1';
+  const put = await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TD', groupName: g, teacherId: t.id, hours: 30, perWeek: 2 });
+  assert.equal(put.status, 200, JSON.stringify(put.body));
+  const aid = db.prepare('SELECT id FROM assignments WHERE course_id = ? AND type = ? AND group_name = ?').get(course.id, 'TD', g).id;
+  db.prepare('UPDATE assignments SET per_week = 2 WHERE id = ?').run(aid);
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const order = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+  const pl = db.prepare("SELECT week, day FROM placements WHERE assignment_id = ? AND (kind IS NULL OR kind <> 'eval')").all(aid);
+  const byW = new Map();
+  for (const p of pl) { if (!byW.has(p.week)) byW.set(p.week, []); byW.get(p.week).push(order.indexOf(p.day)); }
+  for (const [w, ds] of byW) {
+    ds.sort((a, b) => a - b);
+    for (let i = 1; i < ds.length; i += 1) assert.ok(ds[i] - ds[i - 1] >= 3, `semaine ${w} : ${ds.join(',')}`);
+  }
+  // scénario 2 : n'assouplit que ce qui reste à placer (aucune entorse si tout tient dans les règles)
+  const sc = await api('POST', '/api/admin/planning/scenarios', { level: 'BUT1' });
+  assert.equal(sc.status, 200);
+  const [s1, s2] = sc.body.scenarios;
+  if (!s1.unplaced.length) assert.equal(s2.notRespected.length, 0, 'rien à assouplir');
+  assert.ok(s2.placedHours >= s1.placedHours - 0.01);
+  db.prepare('DELETE FROM assignments WHERE id = ?').run(aid);
+});
+
+test('2.6.12 : passe d’amélioration — une séance déplacée libère le seul créneau d’un enseignement incomplet', async () => {
+  const camp = db.prepare('SELECT id, config FROM campaigns LIMIT 1').get();
+  const cfg = JSON.parse(camp.config);
+  const slots = cfg.slots;
+  const all = (v) => Object.fromEntries(['MON', 'TUE', 'WED', 'THU', 'FRI'].flatMap((d) => slots.map((s) => [`${d}|${s}`, v])));
+  // deux enseignants fictifs, sur le même groupe, une seule semaine de cours
+  const mk = (n) => Number(db.prepare("INSERT INTO teachers (last_name, first_name, email) VALUES (?, 'Test', ?)").run(n, `${n.toLowerCase()}@exemple.fr`).lastInsertRowid);
+  const ty = mk('Souple'); const tx = mk('Contraint');
+  const [cA, cB] = db.prepare("SELECT id FROM courses WHERE semester = 'S1' ORDER BY id LIMIT 2 OFFSET 5").all().map((x) => x.id);
+  const g = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' ORDER BY id LIMIT 1").get().name;
+  const week = (cfg.weeks.find((w) => w.kind === 'teaching') || cfg.weeks[0]).week;
+  const avY = { ...all('possible'), [`MON|${slots[0]}`]: 'preferred' };
+  const avX = { ...all('unavailable'), [`MON|${slots[0]}`]: 'possible' };
+  for (const [t, c, av] of [[ty, cA, avY], [tx, cB, avX]]) {
+    db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, ?, 'submitted', ?)").run(t, camp.id, JSON.stringify({
+      availability: av, wishes: [{ courseId: c, interventions: [{ type: 'TD', groups: [g], anyGroups: 0, hoursPerGroup: 1.5, sessionLength: 1.5, rhythm: 'weekly', weeks: [week], anyWeeks: false }] }],
+    }));
+    await api('PUT', '/api/admin/assignments', { courseId: c, type: 'TD', groupName: g, teacherId: t, hours: 1.5 });
+  }
+  // « Souple » choisit en premier (ordre manuel) : il prend le lundi, le seul créneau de « Contraint »
+  const teachers = (await api('GET', '/api/admin/teachers')).body.teachers.map((t) => t.id);
+  await api('PUT', '/api/admin/teachers/placement-order', { level: 'BUT1', order: [ty, tx, ...teachers.filter((id) => id !== ty && id !== tx)] });
+  // on libère la semaine du groupe pour que seul ce conflit compte
+  db.prepare("DELETE FROM placements WHERE locked = 1").run();
+  const r = await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  assert.equal(r.status, 200);
+  const xs = db.prepare(`SELECT p.day FROM placements p JOIN assignments a ON a.id = p.assignment_id WHERE a.teacher_id = ? AND a.course_id = ?`).all(tx, cB);
+  const ys = db.prepare(`SELECT p.day, p.slot FROM placements p JOIN assignments a ON a.id = p.assignment_id WHERE a.teacher_id = ? AND a.course_id = ?`).all(ty, cA);
+  if (xs.length && ys.length) {
+    assert.equal(xs[0].day, 'MON');
+    assert.notEqual(ys[0].day + ys[0].slot, 'MON' + slots[0], 'la séance souple a été déplacée');
+  }
+  assert.ok(xs.length === 1, `Contraint placé (amélioration : ${r.body.improved})`);
+  assert.ok(r.body.improved >= 1, 'la passe d’amélioration a servi');
+  await api('PUT', '/api/admin/teachers/placement-order', { level: 'BUT1', reset: true });
+});

@@ -265,6 +265,22 @@ function createWindow() {
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
+  // Zoom avec la souris (Ctrl + molette, ou pincement sur le pavé tactile), gardé d'une fois sur l'autre
+  const zoomFile = path.join(app.getPath('userData'), 'zoom.json');
+  let zoom = 0;
+  try { zoom = Number(JSON.parse(fs.readFileSync(zoomFile, 'utf8')).level) || 0; } catch { /* pas encore réglé */ }
+  const setZoom = (z) => {
+    zoom = Math.max(-3, Math.min(4, Math.round(z * 2) / 2));
+    mainWindow.webContents.setZoomLevel(zoom);
+    try { fs.writeFileSync(zoomFile, JSON.stringify({ level: zoom })); } catch { /* disque */ }
+  };
+  mainWindow.webContents.on('did-finish-load', () => mainWindow.webContents.setZoomLevel(zoom));
+  mainWindow.webContents.on('zoom-changed', (_e, dir) => setZoom(mainWindow.webContents.getZoomLevel() + (dir === 'in' ? 0.5 : -0.5)));
+  mainWindow.webContents.setVisualZoomLevelLimits(1, 3).catch(() => {});
+  mainWindow.webContents.on('before-input-event', (_e, input) => {
+    // Ctrl/Cmd + 0 : taille réelle (aussi dans le menu Affichage)
+    if ((input.control || input.meta) && input.type === 'keyDown' && input.key === '0') setZoom(0);
+  });
   // Fenêtre agrandie à la main au-delà de l'écran : on la ramène dans la zone utile (le bord bas sous la barre des tâches sinon)
   const fitToScreen = () => {
     if (!mainWindow || mainWindow.isMaximized() || mainWindow.isFullScreen()) return;
@@ -447,6 +463,11 @@ function setupUpdates() {
   const manual = process.platform === 'darwin' && !process.env.CSC_SIGNED;
   autoUpdater.autoDownload = !manual;
   autoUpdater.autoInstallOnAppQuit = !manual;
+  // Journal des mises à jour (userData/mises-a-jour.log) : pour comprendre une installation qui n'aboutit pas
+  const logFile = path.join(app.getPath('userData'), 'mises-a-jour.log');
+  const log = (lvl) => (...m) => { try { fs.appendFileSync(logFile, `${new Date().toISOString()} ${lvl} ${m.map(String).join(' ')}\n`); } catch { /* disque */ } };
+  autoUpdater.logger = { info: log('INFO'), warn: log('WARN'), error: log('ERREUR'), debug: () => {} };
+  checkPendingUpdate(log('INFO'));
   autoUpdater.on('checking-for-update', () => sendUpdateState({ status: 'checking' }));
   autoUpdater.on('update-available', (i) =>
     sendUpdateState(manual ? { status: 'manual', version: i.version, url: RELEASES_URL } : { status: 'downloading', version: i.version }));
@@ -458,6 +479,28 @@ function setupUpdates() {
   // Vérification fréquente : une version publiée entre-temps remplace celle déjà téléchargée (pas de mises à jour une à une)
   setInterval(() => checkUpdates(false), 30 * 60_000);
   app.on('browser-window-focus', () => { if (Date.now() - lastCheck > 10 * 60_000) checkUpdates(false); });
+}
+
+/**
+ * Après une installation lancée depuis le logiciel : si la version n'a pas changé, l'installation n'a pas abouti
+ * (antivirus, fichier bloqué…). On le dit et on propose de télécharger l'installateur à la main.
+ */
+const pendingFile = () => path.join(app.getPath('userData'), 'mise-a-jour-en-cours.json');
+function checkPendingUpdate(log) {
+  let p = null;
+  try { p = JSON.parse(fs.readFileSync(pendingFile(), 'utf8')); } catch { return; }
+  try { fs.unlinkSync(pendingFile()); } catch { /* déjà retiré */ }
+  if (!p?.to) return;
+  if (p.to === app.getVersion() || newer(app.getVersion(), p.to)) { log(`mise à jour réussie : ${p.from} → ${app.getVersion()}`); return; }
+  log(`mise à jour non aboutie : toujours ${app.getVersion()} (attendu ${p.to})`);
+  app.whenReady().then(() => setTimeout(async () => {
+    const r = await dialog.showMessageBox(mainWindow, {
+      type: 'warning', buttons: ['Télécharger l’installateur', 'Plus tard'], defaultId: 0, cancelId: 1,
+      message: `La mise à jour vers la version ${p.to} n’a pas pu s’installer.`,
+      detail: 'Téléchargez l’installateur, fermez le logiciel puis lancez l’installateur : vos données sont conservées.',
+    });
+    if (r.response === 0) shell.openExternal(RELEASES_URL);
+  }, 2500));
 }
 
 /**
@@ -548,7 +591,9 @@ async function installUpdate() {
         w.removeAllListeners('close');
         w.close();
       }
-      autoUpdater.quitAndInstall(true, true); // installation silencieuse, puis relance
+      try { fs.writeFileSync(pendingFile(), JSON.stringify({ from: app.getVersion(), to: updateState.version, at: Date.now() })); } catch { /* disque */ }
+      // installateur visible (barre de progression) : il ferme proprement le logiciel puis le relance
+      autoUpdater.quitAndInstall(false, true);
     } catch (e) {
       dialog.showErrorBox('Mise à jour', `Installation impossible : ${e?.message || e}\nTéléchargez la dernière version depuis la page des versions.`);
       shell.openExternal(RELEASES_URL);

@@ -270,6 +270,7 @@ function buildState(ctx, placements) {
   const plans = new Map(); // `${T|G}${id}|${w}|${d}` -> [{ start, end, aid, atoms, pid }]
   const perWeek = new Map(); // `${aid}|${w}` -> nb
   const days = new Map(); // `${tid}|${w}` -> Set(jour)
+  const sameCourse = new Map(); // `${courseId}|${tid}|${w}` -> [{ d, atoms, pid }] : même matière, même enseignant, même semaine
   const hours = new Map(); // aid -> heures placées
   const keys = (a, room) => [`T${a.teacherId}`, ...atomsOf(a).map((x) => `G${x}`), ...(room ? [`R${room}`] : [])];
   const pushPlan = (k, item) => {
@@ -291,13 +292,31 @@ function buildState(ctx, placements) {
       return;
     }
     perWeek.set(`${a.id}|${w}`, (perWeek.get(`${a.id}|${w}`) || 0) + 1);
+    const sk = `${a.courseId}|${a.teacherId}|${w}`;
+    if (!sameCourse.has(sk)) sameCourse.set(sk, []);
+    sameCourse.get(sk).push({ d, atoms: item.atoms, pid });
     hours.set(a.id, (hours.get(a.id) || 0) + (end - start) / 60);
+  };
+  /** Retire une séance de l'état (passe d'amélioration : on la déplace ailleurs). */
+  const remove = (a, w, d, slot, room, pid) => {
+    const start = toMin(slotStart(slot));
+    const end = toMin(slotEnd(slot));
+    for (const k of keys(a, room)) for (const m of units(start, end)) { const key = `${k}|${w}|${d}|${m}`; if (busy.get(key) === pid) busy.delete(key); }
+    const drop = (k) => { const l = plans.get(k); if (l) plans.set(k, l.filter((x) => x.pid !== pid)); };
+    drop(`T${a.teacherId}|${w}|${d}`);
+    for (const x of atomsOf(a)) drop(`G${x}|${w}|${d}`);
+    if (!(plans.get(`T${a.teacherId}|${w}|${d}`) || []).length) days.get(`${a.teacherId}|${w}`)?.delete(d);
+    if (kinds.get(pid) === 'eval') { kinds.delete(pid); return; }
+    perWeek.set(`${a.id}|${w}`, Math.max(0, (perWeek.get(`${a.id}|${w}`) || 0) - 1));
+    hours.set(a.id, (hours.get(a.id) || 0) - (end - start) / 60);
+    const sk = `${a.courseId}|${a.teacherId}|${w}`;
+    sameCourse.set(sk, (sameCourse.get(sk) || []).filter((o) => o.pid !== pid));
   };
   for (const p of placements) {
     const a = byId.get(p.assignment_id);
     if (a && courses.get(a.courseId)) add(a, p.week, p.day, p.slot, p.room, p.id, p.kind);
   }
-  return { byId, atomsOf, busy, plans, perWeek, days, hours, kinds, add };
+  return { byId, atomsOf, busy, plans, perWeek, days, hours, kinds, add, remove, sameCourse };
 }
 
 /* ---------- règles d'une séance candidate ---------- */
@@ -430,6 +449,16 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {})
   const plan = sessionPlan(ctx, a);
   const already = (st.perWeek.get(`${a.id}|${w}`) || 0) - (ignorePid && st.pidWeek?.get(ignorePid) === w ? 1 : 0);
   const maxPW = plan.perWeek + (ctx.extraPerWeek || 0); // scénarios : séances supplémentaires tolérées
+  // Même matière, même enseignant, même groupe deux fois dans la semaine : 2 jours pleins sans cette matière entre les
+  // deux séances (lundi / jeudi, mardi / vendredi),
+  // sauf enseignement concentré (SAÉ « bloc »)
+  if (!isEval && plan.rhythm !== 'block') {
+    const di = ctx.cfg.days.findIndex((x) => x.key === d);
+    const mineAtoms = new Set(st.atomsOf(a));
+    const close = (st.sameCourse?.get(`${a.courseId}|${a.teacherId}|${w}`) || []).find((o) => o.pid !== ignorePid
+      && Math.abs(ctx.cfg.days.findIndex((x) => x.key === o.d) - di) < 3 && [...o.atoms].some((x) => mineAtoms.has(x)));
+    if (close) add('spacing', 'Même matière, même enseignant et même groupe : il faut 2 jours sans cette matière entre les deux séances (ex. lundi et jeudi).');
+  }
   if (!isEval && already >= maxPW) out.push(`Déjà ${already} séance(s) de cet enseignement cette semaine (maximum ${maxPW}).`);
   else if (!isEval && already >= plan.perWeek) add('perWeek', plan.perWeek === 1 ? 'Déjà une séance de cet enseignement cette semaine (norme : une par semaine).' : `Déjà ${already} séances de cet enseignement cette semaine (maximum ${plan.perWeek}).`);
   // Dates
@@ -526,12 +555,16 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
         else if (end >= 17 * 60) score += 4;
         else score -= 2;
       } else {
-        if (start < 8 * 60 + 30) score -= 1;
-        if (end > 17 * 60 + 30) score -= 1.5;
+        // Les fins de journée restent possibles (légère préférence pour la journée, plus de forte pénalité après 17h30)
+        if (start < 8 * 60 + 30) score -= 0.5;
+        if (end > 18 * 60 + 30) score -= 0.5;
       }
       // Aucun horaire imposé : une séance peut commencer à n'importe quel quart d'heure (9h00, 9h15, 10h15…).
       if (!room && ctx.rooms.length && !rooms.none) score -= 2;
-      out.push({ day: d, start, end, room, score: Math.round(score * 10) / 10 });
+      // À égalité, l'ordre de parcours favorisait toujours le matin : petit départage qui varie d'un enseignement
+      // à l'autre (déterministe) pour répartir aussi les séances l'après-midi et en fin de journée
+      score += (((start / STEP) * 7 + a.id * 13) % 17) / 170;
+      out.push({ day: d, start, end, room, score: Math.round(score * 100) / 100 });
     }
   }
   out.sort((x, y) => y.score - x.score);
@@ -572,6 +605,8 @@ export function generate(campaignId, levelKey, scenario = null) {
   const warnings = [];
   let placed = 0;
   let placedH = 0;
+  const recs = new Map(); // séances posées par cette génération (déplaçables par la passe d'amélioration)
+  let improved = 0;
 
   const jobs = mine.map((a) => {
     const course = courses.get(a.courseId);
@@ -579,20 +614,23 @@ export function generate(campaignId, levelKey, scenario = null) {
     const { iv } = wishFor(draft, a);
     const plan = sessionPlan(ctx, a);
     let wk = weeks.map((w) => w.week);
+    let wkFree = wk;
     if (iv && !iv.anyWeeks && iv.weeks?.length) {
       const chosen = wk.filter((w) => iv.weeks.includes(w));
-      // Scénario : semaines choisies d'abord, puis les autres si elles ne suffisent pas
-      if (chosen.length && sc?.freeWeeks) wk = [...chosen, ...wk.filter((w) => !chosen.includes(w))];
-      else if (chosen.length) wk = chosen;
+      // Scénario (2e passage seulement) : semaines choisies d'abord, puis les autres si elles ne suffisent pas
+      if (chosen.length) { wkFree = sc?.freeWeeks ? [...chosen, ...wk.filter((w) => !chosen.includes(w))] : chosen; wk = chosen; }
       else warnings.push(`${course.code} ${a.type} ${describe(ctx, a).group} : aucune des semaines choisies n’est une semaine de cours du niveau, toutes les semaines ont été utilisées.`);
     }
-    if (draft.availableFromWeek && calIdx.has(draft.availableFromWeek)) wk = wk.filter((w) => calIdx.get(w) >= calIdx.get(draft.availableFromWeek));
+    if (draft.availableFromWeek && calIdx.has(draft.availableFromWeek)) {
+      wk = wk.filter((w) => calIdx.get(w) >= calIdx.get(draft.availableFromWeek));
+      wkFree = wkFree.filter((w) => calIdx.get(w) >= calIdx.get(draft.availableFromWeek));
+    }
     const remaining = Math.max(0, plan.hours - (st.hours.get(a.id) || 0));
     // Une semaine sur deux : semaines paires d'abord ; sinon toutes, dans l'ordre.
     const order = plan.rhythm === 'biweekly' ? [...wk.filter((_, i) => i % 2 === 0), ...wk.filter((_, i) => i % 2 === 1)] : wk;
     const { list, size } = roomCandidates(ctx, a);
     const chosenWeeks = sc?.freeWeeks && iv && !iv.anyWeeks && iv.weeks?.length ? iv.weeks : null;
-    return { a, course, plan, wk, order, remaining, roomsOk: list.length > 0, size, slots: 0, chosenWeeks };
+    return { a, course, plan, wk, wkFree, order, remaining, roomsOk: list.length > 0, size, slots: 0, chosenWeeks };
   });
   // Groupes en parallèle (Répartition) : le « meneur » (le plus gros volume) place ses séances, ses partenaires
   // sont placés au même moment, chacun dans sa salle. Impossible si deux d'entre eux partagent un enseignant ou un groupe.
@@ -616,17 +654,20 @@ export function generate(campaignId, levelKey, scenario = null) {
   const priority = placementPriority(ctx, jobs, level.level);
   jobs.sort((x, y) => priority.compare(x, y));
 
-  db.transaction(() => {
-    for (const job of jobs) {
-      if (followers.has(job)) continue; // placé avec son meneur
+  /**
+   * Place un enseignement. 1er passage : toutes les règles et tous les souhaits. 2e passage (scénarios) : seulement ce
+   * qui reste à placer, avec les règles assouplies — les entorses restent ainsi le moins nombreuses possible.
+   */
+  const runJob = (job, relaxed) => {
       const { a, plan } = job;
       const partners = job.partners || [];
-      const usual = new Map();
-      const used = new Set();
-      let doneH = 0;
-      let withoutRoom = 0;
-      const idx = new Map(job.wk.map((w, i) => [w, i]));
+      if (!job.st) job.st = { usual: new Map(), used: new Set(), doneH: 0, withoutRoom: 0 };
+      const S = job.st;
+      const usual = S.usual;
+      const used = S.used;
+      const idx = new Map(job.wkFree.map((w, i) => [w, i]));
       const place = (w) => {
+        const doneH = S.doneH;
         const left = job.remaining - doneH;
         if (left <= TOL) return false;
         // dernière séance raccourcie au reliquat (au quart d'heure supérieur)
@@ -654,7 +695,7 @@ export function generate(campaignId, levelKey, scenario = null) {
         }
         if (!best) return false;
         const slot = spanOf(best.start, minutes);
-        if (sc) {
+        if (relaxed) {
           // entorses de ce placement (règles assouplies par le scénario)
           const label = `${job.course.code} ${a.type} ${describe(ctx, a).group}`;
           check(ctx, st, a, w, best.day, best.start, best.end, null);
@@ -670,6 +711,7 @@ export function generate(campaignId, levelKey, scenario = null) {
         }
         const r = ins.run(campaignId, a.id, w, best.day, slot, best.room, null);
         st.add(a, w, best.day, slot, best.room, Number(r.lastInsertRowid));
+        recs.set(Number(r.lastInsertRowid), { aid: a.id, w, d: best.day, slot, room: best.room, movable: !partners.length });
         active.forEach((p, i) => {
           const rr = ins.run(campaignId, p.job.a.id, w, best.day, slot, partnerRooms[i], null);
           st.add(p.job.a, w, best.day, slot, partnerRooms[i], Number(rr.lastInsertRowid));
@@ -678,33 +720,121 @@ export function generate(campaignId, levelKey, scenario = null) {
         });
         usual.set(`${best.day}|${best.start}`, (usual.get(`${best.day}|${best.start}`) || 0) + 1);
         used.add(w);
-        if (!best.room && ctx.rooms.length && !noRoomNeeded(ctx, a)) withoutRoom += 1;
-        doneH += minutes / 60;
+        if (!best.room && ctx.rooms.length && !noRoomNeeded(ctx, a)) S.withoutRoom += 1;
+        S.doneH += minutes / 60;
         placed += 1;
         return true;
       };
-      const nextToUsed = (w) => !sc?.freeRhythm && plan.rhythm === 'biweekly' && [...used].some((u) => Math.abs(idx.get(u) - idx.get(w)) === 1);
-      // 1er passage : une séance par semaine (ou plus si la norme le permet), dans l'ordre du rythme
-      for (const w of job.order) {
-        if (job.remaining - doneH <= TOL) break;
-        if (nextToUsed(w)) continue;
-        for (let k = 0; k < plan.perWeek && job.remaining - doneH > TOL; k += 1) if (!place(w)) break;
+      const left = () => job.remaining - S.doneH;
+      const nextToUsed = (w) => !(relaxed && sc?.freeRhythm) && plan.rhythm === 'biweekly' && [...used].some((u) => Math.abs(idx.get(u) - idx.get(w)) === 1);
+      if (!relaxed) {
+        // 1er passage : une séance par semaine (ou plus si la norme le permet), dans l'ordre du rythme
+        for (const w of job.order) {
+          if (left() <= TOL) break;
+          if (nextToUsed(w)) continue;
+          for (let k = 0; k < plan.perWeek && left() > TOL; k += 1) if (!place(w)) break;
+        }
+        // Rattrapage : semaines encore libres (le rythme alterné reste respecté)
+        for (const w of job.wk) {
+          if (left() <= TOL) break;
+          if (used.has(w) || nextToUsed(w)) continue;
+          place(w);
+        }
+        return;
       }
-      // Rattrapage : semaines encore libres (le rythme alterné reste respecté)
-      for (const w of job.wk) {
-        if (job.remaining - doneH <= TOL) break;
+      // 2e passage (scénario) : autres semaines (si autorisé), puis séances supplémentaires dans les semaines utilisées
+      for (const w of job.wkFree) {
+        if (left() <= TOL) break;
         if (used.has(w) || nextToUsed(w)) continue;
         place(w);
       }
-      // Scénarios : séances supplémentaires dans des semaines déjà utilisées (norme « une par semaine » assouplie)
-      if (sc?.extraPerWeek) {
-        for (let round = 0; round < sc.extraPerWeek; round += 1) {
-          for (const w of job.wk) {
-            if (job.remaining - doneH <= TOL) break;
-            place(w);
-          }
+      for (let round = 0; round < (sc.extraPerWeek || 0); round += 1) {
+        for (const w of job.wkFree) {
+          if (left() <= TOL) break;
+          place(w);
         }
       }
+  };
+
+  const updPl = db.prepare('UPDATE placements SET day = ?, slot = ?, room = ? WHERE id = ?');
+  const improveJob = (job) => {
+    const { a, plan } = job;
+    if (!job.st) job.st = { usual: new Map(), used: new Set(), doneH: 0, withoutRoom: 0 };
+    const roomsA = roomCandidates(ctx, a);
+    const { first, last } = dayWindow(ctx.cfg);
+    const ownKeys = [`T${a.teacherId}`, ...st.atomsOf(a).map((x) => `G${x}`)];
+    const order = new Map(job.wk.map((w, i) => [w, i]));
+    let n = 0;
+    for (const w of job.wk) {
+      if (plan.rhythm === 'biweekly' && [...job.st.used].some((u) => u !== w && Math.abs(order.get(u) - order.get(w)) === 1)) continue;
+      while (job.remaining - job.st.doneH > TOL && (st.perWeek.get(`${a.id}|${w}`) || 0) < plan.perWeek) {
+        const left = job.remaining - job.st.doneH;
+        const mins = Math.min(plan.minutes, Math.max(STEP, Math.ceil((left * 60) / STEP) * STEP));
+        let done = false;
+        search: for (const dd of ctx.cfg.days) {
+          for (let start = Math.ceil(first / STEP) * STEP; start + mins <= last; start += 2 * STEP) {
+            const end = start + mins;
+            const blockers = new Set();
+            for (const k of ownKeys) for (const m of units(start, end)) { const p = st.busy.get(`${k}|${w}|${dd.key}|${m}`); if (p !== undefined) blockers.add(p); }
+            if (blockers.size !== 1) continue; // libre (déjà essayé) ou plusieurs séances à déplacer
+            const pid = [...blockers][0];
+            const r = recs.get(pid);
+            const b = r?.movable ? st.byId.get(r.aid) : null;
+            if (!b || b.syncGroup || st.kinds.get(pid) === 'eval') continue;
+            st.remove(b, r.w, r.d, r.slot, r.room, pid);
+            let ok = false;
+            if (!check(ctx, st, a, w, dd.key, start, end, null).length) {
+              const room = freeRoom(ctx, st, roomsA.list, w, dd.key, start, end);
+              if (!roomsA.list.length || room) {
+                const slotA = spanOf(start, mins);
+                st.add(a, w, dd.key, slotA, room, -1); // réservé le temps de chercher une autre place à la séance déplacée
+                const bMin = toMin(slotEnd(r.slot)) - toMin(slotStart(r.slot));
+                const alt = candidates(ctx, st, b, r.w, bMin, { limit: 1 })[0];
+                st.remove(a, w, dd.key, slotA, room, -1);
+                if (alt) {
+                  const slotB = spanOf(alt.start, bMin);
+                  updPl.run(alt.day, slotB, alt.room, pid);
+                  st.add(b, r.w, alt.day, slotB, alt.room, pid);
+                  recs.set(pid, { ...r, d: alt.day, slot: slotB, room: alt.room });
+                  const id = Number(ins.run(campaignId, a.id, w, dd.key, slotA, room, null).lastInsertRowid);
+                  st.add(a, w, dd.key, slotA, room, id);
+                  recs.set(id, { aid: a.id, w, d: dd.key, slot: slotA, room, movable: true });
+                  job.st.doneH += mins / 60;
+                  job.st.used.add(w);
+                  placed += 1;
+                  n += 1;
+                  ok = true;
+                }
+              }
+            }
+            if (!ok) st.add(b, r.w, r.d, r.slot, r.room, pid);
+            else { done = true; break search; }
+          }
+        }
+        if (!done) break;
+      }
+    }
+    return n;
+  };
+
+  db.transaction(() => {
+    const active = jobs.filter((j) => !followers.has(j)); // les partenaires sont placés avec leur meneur
+    // 1er passage : tout respecter
+    const saved = { relax: ctx.relax, extra: ctx.extraPerWeek };
+    ctx.relax = null; ctx.extraPerWeek = 0;
+    for (const job of active) runJob(job, false);
+    // Passe d'amélioration (toujours dans les règles) : pour un enseignement incomplet, on déplace une séance déjà posée
+    // qui occupe le seul créneau possible, si elle peut aller ailleurs la même semaine.
+    for (const job of active) if (job.remaining - job.st.doneH > TOL && !(job.partners || []).length) improved += improveJob(job);
+    // 2e passage : seulement le reste, règles du scénario assouplies
+    if (sc) {
+      ctx.relax = saved.relax; ctx.extraPerWeek = saved.extra;
+      for (const job of active) if (job.remaining - job.st.doneH > TOL) runJob(job, true);
+    }
+    for (const job of active) {
+      const { a, plan } = job;
+      const partners = job.partners || [];
+      const { doneH, withoutRoom } = job.st;
       placedH += doneH;
       const label = `${job.course.code} ${a.type} ${describe(ctx, a).group}`;
       for (const p of partners) {
@@ -736,7 +866,8 @@ export function generate(campaignId, levelKey, scenario = null) {
   })();
   const notRespected = [...broken].map(([code, v]) => ({ code, label: RULE_LABELS[code] || code, count: v.count, items: [...v.items].sort() }))
     .sort((x, y) => y.count - x.count);
-  return { placed, placedHours: Math.round(placedH * 100) / 100, unplaced, warnings: [...new Set(warnings)], evals, notRespected };
+  if (improved) warnings.unshift(`Passe d’amélioration : ${improved} séance(s) de plus placée(s) en déplaçant d’autres séances, sans assouplir les règles.`);
+  return { placed, placedHours: Math.round(placedH * 100) / 100, unplaced, warnings: [...new Set(warnings)], evals, notRespected, improved };
 }
 
 /* ---------- ordre de placement ---------- */
@@ -922,11 +1053,12 @@ export const RULE_LABELS = {
   early: 'Cours à 8h00 sans accord de l’enseignant',
   studentLunch: 'Pause déjeuner des étudiants raccourcie',
   noRoom: 'Séances sans salle (toutes les salles adaptées sont prises)',
+  spacing: 'Même matière deux fois dans la semaine sans 2 jours d’écart (ex. lundi et jeudi)',
 };
 export const SCENARIOS = [
   { id: 'fiches', title: 'Scénario 1 — Fiches respectées', text: 'Toutes les règles et tous les souhaits des fiches sont respectés ; ce qui ne rentre pas reste à placer.', relax: [], extraPerWeek: 0 },
-  { id: 'rythme', title: 'Scénario 2 — Rythme assoupli', text: 'Jusqu’à 2 séances par semaine pour un même enseignement, semaines choisies et « une semaine sur deux » assouplis si nécessaire. Les horaires et préférences des enseignants restent respectés.', relax: ['perWeek'], extraPerWeek: 1, freeWeeks: true, freeRhythm: true },
-  { id: 'maximum', title: 'Scénario 3 — Placement maximal', text: 'Jusqu’à 3 séances par semaine, et les préférences d’organisation des enseignants (jours de présence, pauses demandées en plus, horaires de début et de fin, 8h00) deviennent souples. La pause déjeuner minimale et le maximum d’heures par jour (règles de l’emploi du temps), les créneaux « impossible », les blocages, les jours fériés et les absences restent toujours respectés.', relax: ['perWeek', 'maxDays', 'quarterBreak', 'teacherLunch', 'maxSameGroup', 'earliest', 'latest', 'early', 'noRoom'], extraPerWeek: 2, freeWeeks: true, freeRhythm: true },
+  { id: 'rythme', title: 'Scénario 2 — Rythme assoupli', text: 'Tout est d’abord placé en respectant les fiches ; seulement pour ce qui ne rentre pas : jusqu’à 2 séances par semaine, semaines choisies et « une semaine sur deux » assouplis. Les horaires et préférences des enseignants restent respectés : le moins d’entorses possible.', relax: ['perWeek'], extraPerWeek: 1, freeWeeks: true, freeRhythm: true },
+  { id: 'maximum', title: 'Scénario 3 — Placement maximal', text: 'Tout est d’abord placé en respectant les fiches ; seulement pour ce qui reste : jusqu’à 3 séances par semaine, et les préférences d’organisation des enseignants (jours de présence, pauses demandées en plus, horaires de début et de fin, 8h00) deviennent souples. La pause déjeuner minimale et le maximum d’heures par jour (règles de l’emploi du temps), les créneaux « impossible », les blocages, les jours fériés et les absences restent toujours respectés.', relax: ['perWeek', 'maxDays', 'quarterBreak', 'teacherLunch', 'maxSameGroup', 'earliest', 'latest', 'early', 'noRoom', 'spacing'], extraPerWeek: 2, freeWeeks: true, freeRhythm: true },
 ];
 
 const WHY_LABELS = {
@@ -935,7 +1067,7 @@ const WHY_LABELS = {
   absent: 'enseignant absent (dates d’indisponibilité de la fiche)', weeks: 'hors des semaines choisies dans la fiche ou avant sa date de disponibilité', maxDays: 'nombre maximum de jours de présence atteint',
   earliest: 'heure de début demandée', latest: 'heure de fin demandée', early: '8h00 non accepté', late: 'fin de journée',
   quarterBreak: 'pause entre deux cours', teacherLunch: 'pause déjeuner de l’enseignant', maxSameGroup: 'heures d’affilée avec le même groupe',
-  studentLunch: 'pause déjeuner des étudiants', lunchRule: 'pause déjeuner de l’enseignant (réglage)', maxDaily: 'heures de cours maximum par jour (réglage)', perWeek: 'déjà une séance cette semaine', roomPlanning: 'salle occupée', roomSize: 'salle trop petite',
+  studentLunch: 'pause déjeuner des étudiants', lunchRule: 'pause déjeuner de l’enseignant (réglage)', spacing: 'même matière sans 2 jours d’écart dans la semaine', maxDaily: 'heures de cours maximum par jour (réglage)', perWeek: 'déjà une séance cette semaine', roomPlanning: 'salle occupée', roomSize: 'salle trop petite',
 };
 /**
  * Explique pourquoi une affectation non placée n'a pas pu aller dans les semaines de cours où elle n'a aucune séance :
