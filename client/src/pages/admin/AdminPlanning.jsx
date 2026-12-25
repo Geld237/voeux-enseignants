@@ -11,6 +11,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { Eye, EyeOff, Laptop, Lock, MapPin } from 'lucide-react';
 import { api, errorMessage, REMOTE_CHANGE } from '../../api.js';
 import { Alert, Button, Card, Chip, Segmented, Select } from '../../components/ui.jsx';
 import { Feedback, Loading, PageTitle, Stat, useAction, useIsPhone } from './common.jsx';
@@ -100,6 +101,16 @@ export default function AdminPlanning() {
   const setShowOptions = (v) => { localStorage.setItem('planning:options', v ? '1' : '0'); setShowOptionsState(v); };
   const [options, setOptions] = useState(null); // { id, list } : autres créneaux de la séance sélectionnée
   const [sharedOpen, setSharedOpen] = useState(false); // « À placer » : cours communs à toute la promotion
+  const [hideWarnings, setHideWarningsState] = useState(() => localStorage.getItem('planning:hideWarnings') === '1');
+  const setHideWarnings = (v) => { localStorage.setItem('planning:hideWarnings', v ? '1' : '0'); setHideWarningsState(v); };
+  const [touched, setTouched] = useState(() => new Set()); // « À placer » : enseignements placés à la main ou par suggestion (en gris)
+  const [detail, setDetail] = useState(null); // « À placer » : détail ouvert (assignmentId)
+  // Enseignant filtré : ses séances des autres niveaux cette semaine, en pointillés (voir les conflits entre niveaux)
+  const [allLevels, setAllLevelsState] = useState(() => localStorage.getItem('planning:allLevels') !== '0');
+  const setAllLevels = (v) => { localStorage.setItem('planning:allLevels', v ? '1' : '0'); setAllLevelsState(v); };
+  const [ghosts, setGhosts] = useState([]);
+  const [bubble, setBubble] = useState(null); // { id, messages, revert } : bulle d'explication posée sur une séance
+  const undoLastRef = useRef(() => {});
   const menuAt = useRef(0);
   const phone = useIsPhone();
   const [day, setDay] = useState('MON');
@@ -162,17 +173,58 @@ export default function AdminPlanning() {
     return () => { gone = true; };
   }, [selKey, showOptions, wishMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const ghostKey = `${filter}|${data?.week}|${data?.level}|${data?.total}|${allLevels}|${data?.room?.name || ''}`;
+  useEffect(() => {
+    if (!filter.startsWith('t:') || !allLevels || !data?.week || data.room) { setGhosts([]); return undefined; }
+    let gone = false;
+    api('GET', `/api/admin/planning/teacher-week?teacher=${filter.slice(2)}&week=${data.week}`)
+      .then((r) => { if (!gone) setGhosts(r.sessions.filter((x) => x.level !== data.level)); })
+      .catch(() => { if (!gone) setGhosts([]); });
+    return () => { gone = true; };
+  }, [ghostKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Séance en conflit (ou règle à revoir) sélectionnée : sa bulle d'explication
+  useEffect(() => {
+    if (!selected) return;
+    const s0 = data?.sessions.find((x) => x.id === selected.id);
+    const msgs = s0 ? [...s0.conflicts, ...(s0.rules || [])] : [];
+    if (msgs.length) setBubble((b) => (b?.id === s0.id ? b : { id: s0.id, messages: msgs, revert: null }));
+  }, [selected?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Cliquer à côté (hors séance, panneau, cases colorées, menus) désélectionne la séance
+  useEffect(() => {
+    if (!selected) return undefined;
+    const onDown = (e) => {
+      if (e.button !== 0 || e.target.closest?.('.session, [data-keep-sel], [role="menu"], [role="dialog"]')) return;
+      setSelected(null);
+    };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [selected]);
+
   if (!data) return <Loading error={error} />;
 
   /** Envoie une modification ; en cas de règle enfreinte, propose de la faire quand même. */
-  const send = async (fn, label) => {
+  // place : (réponse) => { id, revert } — la modification est faite tout de suite ; la séance passe en rouge (ou orange)
+  // et une bulle, posée sur elle, explique la règle enfreinte et propose d'annuler. Sinon : alerte en haut (repli).
+  const send = async (fn, label, place = null) => {
     try {
       await fn(false);
       setConflict(null);
+      setBubble(null);
       clear();
       await load();
     } catch (e) {
       if (e.status === 409 && e.body?.error === 'stale') { setSelected(null); await load(); run(() => Promise.reject(e)); return; }
+      if (e.status === 409 && e.body?.conflicts && place) {
+        try {
+          const r = await fn(true);
+          await load();
+          const { id, revert } = place(r);
+          setBubble({ id, messages: e.body.conflicts, revert });
+        } catch (e2) { run(() => Promise.reject(e2)); }
+        return;
+      }
       if (e.status === 409 && e.body?.conflicts) setConflict({ messages: e.body.conflicts, retry: async () => { await fn(true); setConflict(null); load(); }, label });
       else run(() => Promise.reject(e));
     }
@@ -182,7 +234,8 @@ export default function AdminPlanning() {
       await api('PUT', `/api/admin/planning/sessions/${s.id}`, { ...body, force, from: { week: s.week, day: s.day, slot: s.slot } });
       // mémorisé pour « Annuler » (Ctrl+Z)
       setUndo((u) => [{ id: s.id, before: { week: s.week, day: s.day, slot: s.slot, room: s.room ?? null, locked: s.locked }, after: { week: body.week ?? s.week, day: body.day ?? s.day, slot: body.slot ?? s.slot } }, ...u].slice(0, 30));
-    }, label);
+    }, label, body.week && body.week !== s.week ? null : () => ({ id: s.id, revert: () => undoLastRef.current() }));
+  undoLastRef.current = () => undoLast();
   const undoLast = async () => {
     const [last, ...rest] = undo;
     if (!last) return;
@@ -196,13 +249,14 @@ export default function AdminPlanning() {
     }
   };
   const create = (item, dayKey, slot, room = data.room?.name || null) =>
-    send((force) => api('POST', '/api/admin/planning/sessions', { assignmentId: item.assignmentId, week: data.week, day: dayKey, slot, room, force }), 'Placer quand même');
+    setTouched((t) => new Set(t).add(item.assignmentId)) || send((force) => api('POST', '/api/admin/planning/sessions', { assignmentId: item.assignmentId, week: data.week, day: dayKey, slot, room, force }), 'Placer quand même',
+      (r) => ({ id: r.id, revert: async () => { await api('DELETE', `/api/admin/planning/sessions/${r.id}`); await load(); } }));
 
   const compare = (lvl) => run(() => api('POST', '/api/admin/planning/scenarios', { level: lvl }), null)
     .then((r) => r && setScenarios({ level: lvl, list: r.scenarios }));
   const applyScenario = (sc) => {
     const lvl = scenarios.level;
-    if (!window.confirm(`Appliquer « ${sc.title} » ${lvl === 'all' ? 'à tous les niveaux' : `à ${lvl}`} ?\n\nLes séances non verrouillées seront replacées ; les séances verrouillées (🔒) sont conservées.`)) return;
+    if (!window.confirm(`Appliquer « ${sc.title} » ${lvl === 'all' ? 'à tous les niveaux' : `à ${lvl}`} ?\n\nLes séances non verrouillées seront replacées ; les séances verrouillées (cadenas) sont conservées.`)) return;
     setScenarios(null);
     run(() => api('POST', '/api/admin/planning/generate', { level: lvl, scenario: sc.id }), (r) => `${sc.title} appliqué : ${fmtH(r.placedHours)} placées.${r.unplaced.length ? ` ${r.unplaced.length} enseignement(s) incomplet(s) : voir « À placer ».` : ' Tout est placé.'}`)
       .then((r) => { if (r) { setUnplaced(r.unplaced); setWarnings([...(r.notRespected || []).map((n) => `Non respecté (${n.count} séance(s)) : ${n.label} — ${n.items.join(', ')}`), ...r.warnings]); load(lvl === 'all' ? data.level : lvl, null); } });
@@ -210,7 +264,7 @@ export default function AdminPlanning() {
   const generate = (lvl) => {
     const all = lvl === 'all';
     if (!window.confirm(all ? 'Générer tous les niveaux d’un coup ?\n\nLes séances non verrouillées seront replacées ; les séances verrouillées sont conservées.'
-      : `${data.total ? 'Recalculer' : 'Générer'} la proposition pour ${data.level} ?\n\nLes séances non verrouillées seront replacées ; les séances verrouillées (🔒) sont conservées.`)) return;
+      : `${data.total ? 'Recalculer' : 'Générer'} la proposition pour ${data.level} ?\n\nLes séances non verrouillées seront replacées ; les séances verrouillées (cadenas) sont conservées.`)) return;
     run(() => api('POST', '/api/admin/planning/generate', { level: lvl }), (r) => `${fmtH(r.placedHours)} placées${r.evals ? `, ${r.evals} évaluation(s)` : ''}.${r.unplaced.length ? ` ${r.unplaced.length} enseignement(s) incomplet(s) : voir « À placer ».` : ' Tout est placé.'}`)
       .then((r) => { if (r) { setUnplaced(r.unplaced); setWarnings(r.warnings); load(data.level, null); } });
   };
@@ -440,7 +494,7 @@ export default function AdminPlanning() {
                 <Button size="sm" variant="secondary" disabled={action.busy || !data.lockStats.total || data.lockStats.locked === data.lockStats.total}
                   title="Verrouille toutes les séances de ce niveau : elles ne bougeront plus aux prochaines générations (on construit niveau par niveau)"
                   onClick={() => run(() => api('POST', '/api/admin/planning/lock-level', { level: data.level, locked: true }), `${data.level} verrouillé : passez au niveau suivant.`).then((r) => r && setData((d) => ({ ...d, lockStats: r, sessions: d.sessions.map((s) => ({ ...s, locked: true })) })))}>
-                  🔒 Verrouiller {data.level}{data.lockStats.total ? ` (${data.lockStats.locked}/${data.lockStats.total})` : ''}
+                  <Lock size={14} strokeWidth={2} className="mr-1 inline -mt-0.5" aria-hidden="true" />Verrouiller {data.level}{data.lockStats.total ? ` (${data.lockStats.locked}/${data.lockStats.total})` : ''}
                 </Button>
                 {data.lockStats.locked > 0 && (
                   <Button size="sm" variant="ghost" disabled={action.busy}
@@ -478,12 +532,20 @@ export default function AdminPlanning() {
         <Stat label="Enseignements" value={data.assignments} />
         <Stat label="Heures placées" value={fmtH(data.hoursPlaced)} tone="green" />
         <Stat label="Heures à placer" value={fmtH(data.missing.reduce((h, m) => h + m.planned - m.placed, 0))} tone={data.missing.length ? 'amber' : 'slate'} />
-        <Stat label="Séances en conflit" value={data.sessions.filter((s) => s.conflicts.length).length} tone={data.sessions.some((s) => s.conflicts.length) ? 'amber' : 'slate'} />
+        <Stat label="Séances en conflit" value={data.sessions.filter((s) => s.conflicts.length).length} tone={data.sessions.some((s) => s.conflicts.length) ? 'red' : 'slate'}
+          hint={data.sessions.some((s) => !s.conflicts.length && (s.rules || []).length) ? `+ ${data.sessions.filter((s) => !s.conflicts.length && (s.rules || []).length).length} avec une règle à revoir (orange)` : 'cette semaine'} />
       </div>
 
       <Feedback state={action} onClose={clear} />
-      {warnings.length > 0 && (
-        <Alert tone="warning" title="Points à vérifier">
+      {warnings.length > 0 && hideWarnings && (
+        <button type="button" className="flex items-center gap-2 self-start rounded-lg bg-amber-50 px-3 py-1.5 text-[13px] font-semibold text-amber-900 ring-1 ring-amber-200 hover:bg-amber-100 print:hidden"
+          onClick={() => setHideWarnings(false)} title="Afficher les points à vérifier">
+          <Eye size={15} strokeWidth={1.9} aria-hidden="true" /> Points à vérifier ({warnings.length}) — masqués
+        </button>
+      )}
+      {warnings.length > 0 && !hideWarnings && (
+        <Alert tone="warning" title={<span className="flex items-center gap-2">Points à vérifier ({warnings.length})
+          <button type="button" className="inline-flex size-7 items-center justify-center rounded-full text-amber-800 hover:bg-amber-100" onClick={() => setHideWarnings(true)} title="Masquer les points à vérifier" aria-label="Masquer les points à vérifier"><EyeOff size={16} strokeWidth={1.9} aria-hidden="true" /></button></span>}>
           <ul className="list-disc pl-5">{warnings.slice(0, 12).map((m) => <li key={m}>{m}</li>)}</ul>
           {warnings.length > 12 && <p>… et {warnings.length - 12} autre(s).</p>}
         </Alert>
@@ -563,6 +625,15 @@ export default function AdminPlanning() {
                 <span>Affiché : <b>{[filter && filterLabel(filter, teacherOptions), roomF && (roomF === '-' ? 'sans salle' : `salle ${roomF}`)].filter(Boolean).join(' · ')}</b> — {items.filter(matches).length} séance(s) cette semaine
                   {filter && !filter.startsWith('t:') ? ' (avec les CM et TD que suivent aussi ces étudiants)' : ''}</span>
                 <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={showOthers} onChange={(e) => setShowOthers(e.target.checked)} /> Voir aussi les autres groupes en grisé</label>
+                {filter.startsWith('t:') && (
+                  <label className="inline-flex items-center gap-1.5" title="Ses séances des autres niveaux cette semaine, en pointillés (en rouge si elles se chevauchent)">
+                    <input type="checkbox" checked={allLevels} onChange={(e) => setAllLevels(e.target.checked)} /> Ses cours des autres niveaux{allLevels && ghosts.length ? ` (${ghosts.length})` : ''}
+                  </label>
+                )}
+                {filter.startsWith('t:') && (
+                  <a className="font-semibold text-blue-900 hover:underline" target="_blank" rel="noreferrer" href={`/api/admin/planning/print?teacher=${filter.slice(2)}`}
+                    title="Emploi du temps de l’enseignant, tous niveaux, toutes les semaines (imprimable)">Son EDT tous niveaux ↗</a>
+                )}
                 <button type="button" className="font-semibold text-blue-900" onClick={() => { setFilter(''); setRoomF(''); }}>Tout afficher</button>
               </div>
             )}
@@ -577,7 +648,7 @@ export default function AdminPlanning() {
             {phone && <Segmented name="Jour" value={day} onChange={setDay} options={data.days.map((d) => ({ value: d.key, label: `${d.label.slice(0, 3)} ${dayDate(d.key)}` }))} />}
 
             {selectedNow && showOptions && (
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-blue-50/60 px-3 py-1.5 text-[12px] text-slate-700 print:hidden">
+              <div data-keep-sel className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-blue-50/60 px-3 py-1.5 text-[12px] text-slate-700 print:hidden">
                 <span className="font-semibold text-blue-900">Autres créneaux pour {selectedNow.code} {selectedNow.type} {selectedNow.group} — cliquez sur une case pour y déplacer la séance{wishMode === 'ignore' ? ' (vœux de la fiche ignorés)' : ''} :</span>
                 {Object.entries(OPTION_STYLE).map(([k, o]) => <span key={k} className="inline-flex items-center gap-1" title={o.label}><span className={`size-3 rounded-sm border-l-4 ${o.cls}`} />{o.short}</span>)}
                 {!options && <span className="text-slate-500">Calcul…</span>}
@@ -598,7 +669,8 @@ export default function AdminPlanning() {
                   {days.map((d) => {
                     // filtre : seules les séances de l'onglet / de l'enseignant (le reste masqué, ou grisé sur demande)
                     const dayItems = items.filter((s) => s.day === d.key && (showOthers || matches(s)));
-                    const lay = lanes(dayItems);
+                    const dayGhosts = ghosts.filter((g) => g.day === d.key).map((g) => ({ ...g, ...span(g.slot), id: `g${g.id}` }));
+                    const lay = lanes([...dayItems, ...dayGhosts]);
                     return (
                       <div key={d.key} className={`relative border-l border-slate-100 ${adding ? 'cursor-copy bg-blue-50/40' : 'cursor-cell'}`}
                         onClick={(e) => clickGrid(e, d.key)}
@@ -644,7 +716,7 @@ export default function AdminPlanning() {
                           const k = optionKind(o);
                           if (!k) return null;
                           return (
-                            <button key={`o${o.start}`} type="button" aria-label={`Déplacer ici : ${hhmm(o.start)}–${hhmm(o.end)}`}
+                            <button key={`o${o.start}`} type="button" data-keep-sel aria-label={`Déplacer ici : ${hhmm(o.start)}–${hhmm(o.end)}`}
                               className={`absolute inset-x-1 rounded-sm border-l-4 text-left text-[10.5px] font-semibold leading-none text-slate-800 hover:z-30 hover:ring-2 hover:ring-blue-700 ${OPTION_STYLE[k].cls}`}
                               style={{ top: ((o.start - top) / STEP) * ROW + 1, height: (30 / STEP) * ROW - 2 }}
                               title={`Déplacer ${selectedNow.code} ${selectedNow.type} ${selectedNow.group} ici : ${dayDate(o.day) ? `${data.days.find((x) => x.key === o.day)?.label} ${dayDate(o.day)} ` : ''}${hhmm(o.start)}–${hhmm(o.end)}\n${OPTION_STYLE[k].label}\nFiche : ${WISH_LABEL[o.wish] || o.wish}${o.room ? ` · salle ${o.room}` : ''}${o.problems.length ? `\n⚠ ${o.problems.join('\n⚠ ')}` : ''}`}
@@ -654,16 +726,33 @@ export default function AdminPlanning() {
                             </button>
                           );
                         })}
+                        {dayGhosts.map((g) => {
+                          const l = lay.get(g.id);
+                          const clash = dayItems.some((s) => matches(s) && s.start < g.end && g.start < s.end);
+                          return (
+                            <button key={g.id} type="button" data-keep-sel
+                              className={`absolute overflow-hidden rounded-md border-2 border-dashed px-2 py-1 text-left text-[12px] leading-snug ${clash ? 'border-red-600 bg-red-50/90 text-red-900' : 'border-slate-400 bg-slate-100/90 text-slate-600'}`}
+                              style={{ top: ((g.start - top) / STEP) * ROW + 1, height: ((g.end - g.start) / STEP) * ROW - 2, left: `calc(${(l.lane / l.lanes) * 100}% + 2px)`, width: `calc(${100 / l.lanes}% - 4px)` }}
+                              title={`${g.level} — ${g.code} ${g.type} ${g.group}\n${hhmm(g.start)}–${hhmm(g.end)}${g.room ? ` · ${g.room}` : ''}${clash ? '\n⚠ Conflit : l’enseignant a déjà cours dans ce niveau' : ''}\nCliquer pour aller sur ${g.level}`}
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => { e.stopPropagation(); setSelected(null); load(g.level, data.week, null); }}>
+                              <div className="flex items-center justify-between gap-1 text-[11px] font-semibold"><span>{clash ? '⚠ ' : ''}{hhmm(g.start)}–{hhmm(g.end)}</span><span className="rounded bg-white/80 px-1">{g.level}</span></div>
+                              <div className="truncate font-bold">{g.code} · {g.group}</div>
+                              <div className="truncate">{g.type}{g.room ? ` · ${g.room}` : ''}</div>
+                            </button>
+                          );
+                        })}
                         {dayItems.map((s) => {
                           const l = lay.get(s.id);
                           const st = styleOf(s);
                           const bad = s.conflicts.length > 0;
+                          const warn = !bad && (s.rules || []).length > 0;
                           return (
                             <div key={s.id} id={`s-${s.id}`} data-label=""
                               onPointerDown={(e) => startDrag(e, s, 'move')}
                               onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY, session: s }); }}
-                              title={`${s.kind === 'eval' ? 'Évaluation — ' : ''}${s.code} — ${s.title}\n${s.type} ${s.group} · ${s.teacher}\n${hhmm(s.start)} – ${hhmm(s.end)} · ${s.room || 'sans salle'}${bad ? `\n⚠ ${s.conflicts.join('\n⚠ ')}` : ''}`}
-                              className={`session group absolute cursor-grab overflow-hidden rounded-md border-l-4 px-2 py-1 text-[12px] leading-snug shadow-sm ${bad ? 'border-red-600 bg-red-50 text-red-900' : st.box} ${selected?.id === s.id ? 'ring-2 ring-blue-600' : ''} ${matches(s) ? 'hover:z-10 hover:shadow-md' : 'opacity-25'}`}
+                              title={`${s.kind === 'eval' ? 'Évaluation — ' : ''}${s.code} — ${s.title}\n${s.type} ${s.group} · ${s.teacher}\n${hhmm(s.start)} – ${hhmm(s.end)} · ${s.room || 'sans salle'}${bad ? `\n⚠ ${s.conflicts.join('\n⚠ ')}` : ''}${(s.rules || []).length ? `\n• ${s.rules.join('\n• ')}` : ''}`}
+                              className={`session group absolute cursor-grab overflow-hidden rounded-md border-l-4 px-2 py-1 text-[12px] leading-snug shadow-sm ${bad ? 'border-red-600 bg-red-50 text-red-900 ring-1 ring-red-300' : warn ? `${st.box} !border-amber-500 ring-1 ring-amber-300` : st.box} ${selected?.id === s.id ? 'ring-2 ring-blue-600' : ''} ${matches(s) ? 'hover:z-10 hover:shadow-md' : 'opacity-25'}`}
                               style={{ top: ((s.start - top) / STEP) * ROW + 1, height: ((s.end - s.start) / STEP) * ROW - 2, left: `calc(${(l.lane / l.lanes) * 100}% + 2px)`, width: `calc(${100 / l.lanes}% - 4px)` }}>
                               <div onPointerDown={(e) => startDrag(e, s, 'top')} className="absolute inset-x-0 top-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 group-hover:bg-black/10" />
                               {l.lanes >= 4 ? (
@@ -676,13 +765,13 @@ export default function AdminPlanning() {
                                 <>
                                   {/* 1. horaire + type, 2. code + groupe, 3. intitulé, 4. enseignant, 5. salle */}
                                   <div className="flex items-center justify-between gap-1 text-[11px] font-semibold tabular-nums opacity-90">
-                                    <span className="truncate">{bad ? '⚠ ' : ''}{s.locked ? '🔒 ' : ''}{hhmm(s.start)}–{hhmm(s.end)}</span>
+                                    <span className="truncate">{bad ? '⚠ ' : ''}{s.locked ? <Lock size={11} strokeWidth={2.2} className="mr-0.5 inline -mt-0.5" aria-label="verrouillée" /> : ''}{hhmm(s.start)}–{hhmm(s.end)}</span>
                                     <span className="shrink-0 rounded bg-white/70 px-1 text-[10.5px]">{s.kind === 'eval' ? 'Éval' : s.type}{s.sync ? ' ∥' : ''}</span>
                                   </div>
                                   <div className="truncate text-[13px] font-bold">{s.code} · <TileLink title={`Emploi du temps du groupe ${s.group}`} onGo={() => goGroup(s)}>{data.room && !s.group.startsWith(s.semester) ? `${s.semester} ` : ''}{s.group}</TileLink></div>
                                   <div className="line-clamp-2 opacity-85">{s.title}</div>
                                   <div className="truncate font-medium"><TileLink title={`Emploi du temps de ${s.teacher}`} onGo={() => goTeacher(s)}>{s.teacher}</TileLink></div>
-                                  <div className="truncate opacity-75">{s.online ? '💻 en ligne' : s.room ? <TileLink title={`Occupation de la salle ${s.room}`} onGo={() => goRoom(s)}>📍 {s.room}</TileLink> : (data.rules?.roomMode === 'all' ? 'sans salle' : 'salle à trouver')}</div>
+                                  <div className="truncate opacity-75">{s.online ? <><Laptop size={12} strokeWidth={2} className="mr-0.5 inline -mt-0.5" aria-hidden="true" />en ligne</> : s.room ? <TileLink title={`Occupation de la salle ${s.room}`} onGo={() => goRoom(s)}><MapPin size={12} strokeWidth={2} className="mr-0.5 inline -mt-0.5" aria-hidden="true" />{s.room}</TileLink> : (data.rules?.roomMode === 'all' ? 'sans salle' : 'salle à trouver')}</div>
                                 </>
                               )}
                               <div onPointerDown={(e) => startDrag(e, s, 'bottom')} className="absolute inset-x-0 bottom-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 group-hover:bg-black/10" />
@@ -701,7 +790,8 @@ export default function AdminPlanning() {
               ))}
               {data.evals > 0 && !data.room && <span>· {data.evals} évaluation(s) placée(s) pour {data.level}</span>}
             </div>
-            <WeekStrip weeks={data.weeks} current={data.week} onGo={goWeek} />
+            <WeekStrip weeks={data.weeks} current={data.week} onGo={goWeek} teachers={teacherOptions}
+              teacher={filter.startsWith('t:') ? filter.slice(2) : ''} levels={data.levels} />
             {selected && <SessionPanel s={selectedNow || selected} rooms={data.rooms} onClose={() => setSelected(null)}
               onUpdate={(body, label) => update(selected, body, label)} onGoTeacher={goTeacher} onGoGroup={goGroup} onGoRoom={goRoom}
               showOptions={showOptions} setShowOptions={setShowOptions} options={options?.id === selected.id ? options.list : null} />}
@@ -727,14 +817,28 @@ export default function AdminPlanning() {
                 {[...missingOwn, ...(sharedOpen ? missingShared : [])].map((m, i) => {
                   const why = unplaced?.find((u) => u.assignmentId === m.assignmentId)?.reason;
                   const open = suggest?.item.assignmentId === m.assignmentId;
+                  const det = detail === m.assignmentId;
+                  const done = touched.has(m.assignmentId);
                   return (
-                    <li key={m.assignmentId} className={`rounded-lg bg-slate-50 p-2 ${i === missingOwn.length ? 'mt-3' : ''}`}>
-                      <div className="flex items-center gap-1.5">
-                        <span className={`size-2 rounded-full ${(TYPE_STYLE[m.type] || TYPE_STYLE.TD).dot}`} />
-                        <span className="font-semibold">{m.code} {m.type} {m.group}</span>
-                      </div>
-                      <div className="text-slate-600">{m.teacher} · {fmtH(m.planned - m.placed)} sur {fmtH(m.planned)}</div>
-                      {why && <div className="text-[12px] text-slate-500">{why}</div>}
+                    <li key={m.assignmentId} className={`rounded-lg p-2 ${done ? 'bg-slate-100 text-slate-400' : 'bg-slate-50'} ${i === missingOwn.length ? 'mt-3' : ''}`}>
+                      {/* 3 lignes au plus ; le détail s'ouvre d'un clic */}
+                      <button type="button" className="block w-full text-left" onClick={() => setDetail(det ? null : m.assignmentId)} aria-expanded={det}
+                        title={det ? 'Masquer le détail' : 'Voir le détail'}>
+                        <span className="flex items-center gap-1.5">
+                          <span className={`size-2 shrink-0 rounded-full ${done ? 'bg-slate-300' : (TYPE_STYLE[m.type] || TYPE_STYLE.TD).dot}`} />
+                          <span className="truncate font-semibold">{m.code} {m.type} {m.group}</span>
+                          {done && <span className="ml-auto shrink-0 text-[11px] font-semibold">✓ traité</span>}
+                        </span>
+                        <span className={`block truncate ${done ? '' : 'text-slate-600'}`}>{m.teacher} · reste {fmtH(m.planned - m.placed)} / {fmtH(m.planned)}</span>
+                        {why && <span className={`block ${det ? '' : 'truncate'} text-[12px] ${done ? '' : 'text-slate-500'}`}>{why}</span>}
+                      </button>
+                      {det && (
+                        <div className="mt-1 space-y-0.5 rounded-md bg-white px-2 py-1.5 text-[12px] text-slate-600 ring-1 ring-slate-200">
+                          {m.title && <div><b>{m.code}</b> — {m.title}</div>}
+                          <div>Placé : {fmtH(m.placed)} sur {fmtH(m.planned)}{m.minutes ? ` · séances de ${fmtH(m.minutes / 60)}` : ''}</div>
+                          {!why && <div>Pas encore placé (lancez la génération ou placez à la main).</div>}
+                        </div>
+                      )}
                       <div className="mt-1 flex gap-1.5">
                         <Button size="sm" variant="secondary" onClick={() => (open ? setSuggest(null) : openSuggest(m))}>Suggestions</Button>
                         <Button size="sm" variant="ghost" onClick={() => { setSelected(null); setAdding(m); gridRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }}>Placer à la main</Button>
@@ -771,6 +875,8 @@ export default function AdminPlanning() {
       {blockDialog && <BlockDialog init={blockDialog} data={data} onClose={() => { setBlockDialog(null); setSel(null); }}
         onSaved={(msg) => { setBlockDialog(null); setSel(null); run(() => Promise.resolve(), msg); load(); }} />}
 
+      {bubble && <ConflictBubble bubble={bubble} onClose={() => setBubble(null)}
+        onRevert={bubble.revert ? async () => { const r = bubble.revert; setBubble(null); await r(); } : null} />}
       {menu && <ContextMenu menu={menu} data={data} filter={filter} teachers={teacherOptions} missingOwn={missingOwn} missingShared={missingShared} onClose={() => { setMenu(null); setSel(null); }}
         actions={{
           move: (s, week) => update(s, { week }, 'Déplacer quand même'),
@@ -926,9 +1032,17 @@ function MenuList({ items, onClose, flip, scroll }) {
  * Frise des semaines, en bas de la grille : cliquer pour changer de semaine, faire défiler en glissant,
  * et y déposer une séance (glisser une séance de la grille sur une semaine) pour la déplacer à la même heure.
  */
-function WeekStrip({ weeks, current, onGo }) {
+function WeekStrip({ weeks, current, onGo, teachers = [], teacher = '', levels = [] }) {
   const ref = useRef(null);
   const drag = useRef(null);
+  // Sélection de semaines (glisser sur la frise) : résumé / EDT d'un enseignant pour ces semaines, à exporter
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState([]);
+  const [who, setWho] = useState(teacher);
+  const [lv, setLv] = useState([]); // niveaux de l'EDT (vide : tous)
+  const anchor = useRef(null);
+  useEffect(() => { if (teacher) setWho(teacher); }, [teacher]);
+  const range = (a, b) => { const i = weeks.findIndex((w) => w.week === a); const k = weeks.findIndex((w) => w.week === b); const [x, y] = i < k ? [i, k] : [k, i]; return weeks.slice(x, y + 1).map((w) => w.week); };
   const max = Math.max(1, ...weeks.map((w) => w.count));
   // Molette au-dessus de la frise : défilement horizontal de la frise seulement (la page ne bouge pas)
   useEffect(() => {
@@ -949,24 +1063,38 @@ function WeekStrip({ weeks, current, onGo }) {
   return (
     <div className="space-y-1 print:hidden">
       <div className="flex items-center justify-between text-[12px] text-slate-500">
-        <span className="font-semibold text-slate-600">Semaines</span>
-        <span>Cliquez pour changer de semaine · glissez une séance sur une semaine pour l’y déplacer (même jour, même heure)</span>
+        <span className="flex items-center gap-2">
+          <span className="font-semibold text-slate-600">Semaines</span>
+          <button type="button" className={`rounded-full px-2 py-0.5 font-semibold ring-1 ${picking ? 'bg-blue-900 text-white ring-blue-900' : 'text-blue-900 ring-blue-200 hover:bg-blue-50'}`}
+            onClick={() => { setPicking(!picking); setPicked([]); }}>{picking ? 'Terminer la sélection' : 'Sélectionner des semaines…'}</button>
+        </span>
+        <span>{picking ? 'Glissez sur les semaines à garder (Ctrl + clic : ajouter ou retirer une semaine)' : 'Cliquez pour changer de semaine · glissez une séance sur une semaine pour l’y déplacer (même jour, même heure)'}</span>
       </div>
       <div ref={ref} className="flex cursor-grab gap-1 overflow-x-auto overscroll-x-contain pb-1 [scrollbar-width:thin]"
-        onPointerDown={(e) => { if (e.button === 0) drag.current = { x: e.clientX, left: ref.current.scrollLeft, moved: false }; }}
+        onPointerDown={(e) => { if (e.button === 0 && !picking) drag.current = { x: e.clientX, left: ref.current.scrollLeft, moved: false }; }}
         onPointerMove={(e) => {
           const d = drag.current;
-          if (!d) return;
+          if (!d || picking) return;
           if (Math.abs(e.clientX - d.x) > 5) d.moved = true;
           if (d.moved) ref.current.scrollLeft = d.left - (e.clientX - d.x);
         }}
-        onPointerUp={() => { setTimeout(() => { drag.current = null; }, 0); }}
+        onPointerUp={() => { anchor.current = null; setTimeout(() => { drag.current = null; }, 0); }}
         onPointerLeave={() => { drag.current = null; }}>
         {weeks.map((w) => {
-          const on = w.week === current;
+          const on = picking ? picked.includes(w.week) : w.week === current;
           return (
             <button key={w.week} type="button" data-week={w.week}
-              onClick={() => { if (!drag.current?.moved) onGo(w.week); }}
+              onClick={(e) => {
+                if (picking) { if (e.ctrlKey || e.metaKey) setPicked((p) => (p.includes(w.week) ? p.filter((x) => x !== w.week) : [...p, w.week])); return; }
+                if (!drag.current?.moved) onGo(w.week);
+              }}
+              onPointerDown={(e) => {
+                if (!picking || e.button !== 0 || e.ctrlKey || e.metaKey) return;
+                e.preventDefault();
+                anchor.current = w.week;
+                setPicked([w.week]);
+              }}
+              onPointerEnter={() => { if (picking && anchor.current != null) setPicked(range(anchor.current, w.week)); }}
               aria-current={on ? 'true' : undefined}
               title={`Semaine ${w.week} · lundi ${fmtMonday(w.monday)}${w.exam ? ' · évaluations' : ''} · ${w.count} séance(s)`}
               className={`week-tile flex w-[68px] shrink-0 flex-col items-stretch rounded-lg px-1.5 pt-1 pb-1.5 text-left transition ${on ? 'bg-blue-600 text-white shadow' : w.exam ? 'bg-violet-50 text-violet-900 hover:bg-violet-100' : 'bg-slate-50 text-slate-700 hover:bg-slate-100'}`}>
@@ -980,6 +1108,31 @@ function WeekStrip({ weeks, current, onGo }) {
           );
         })}
       </div>
+      {picking && picked.length > 0 && (() => {
+        const ws = weeks.map((w) => w.week).filter((x) => picked.includes(x));
+        const qs = (extra = '') => `weeks=${ws.join(',')}${who ? `&teacher=${who}` : ''}${extra}`;
+        const lk = 'inline-flex items-center rounded-lg px-2.5 py-1 text-[13px] font-semibold text-blue-900 ring-1 ring-blue-200 hover:bg-blue-50';
+        return (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg bg-blue-50/60 px-3 py-2 text-[13px]">
+            <b>{ws.length} semaine(s) : S{ws.join(', S')}</b>
+            <Select className="max-w-64" value={who} aria-label="Enseignant" onChange={setWho}
+              options={[{ value: '', label: 'Tous les enseignants' }, ...teachers.map(([id, n]) => ({ value: String(id), label: n }))]} />
+            <a className={lk} target="_blank" rel="noreferrer" href={`/api/admin/planning/summary?${qs()}`}>Résumé ↗</a>
+            <a className={lk} href={`/api/admin/planning/summary.xlsx?${qs()}`}>Résumé (Excel)</a>
+            {who && (
+              <>
+                <span className="text-slate-500">EDT :</span>
+                {levels.map((l) => (
+                  <label key={l.level} className="inline-flex items-center gap-1"><input type="checkbox" checked={!lv.length || lv.includes(l.level)}
+                    onChange={(e) => { const all = levels.map((x) => x.level); const cur = lv.length ? lv : all; const n = e.target.checked ? [...cur, l.level] : cur.filter((x) => x !== l.level); setLv(n.length === all.length ? [] : n); }} />{l.level}</label>
+                ))}
+                <a className={lk} target="_blank" rel="noreferrer" href={`/api/admin/planning/print?${qs(lv.length ? `&levels=${lv.join(',')}` : '')}`}>EDT imprimable ↗</a>
+                <a className={lk} href={`/api/admin/planning/edt.xlsx?${qs(lv.length ? `&levels=${lv.join(',')}` : '')}`}>EDT (Excel)</a>
+              </>
+            )}
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -1261,6 +1414,59 @@ function Tally({ tally, filter, setFilter, label }) {
   );
 }
 
+/**
+ * Bulle posée sur une séance : pourquoi elle est en rouge (ou en orange), et « Annuler » juste après un déplacement.
+ * Placée sous la séance (au-dessus si la place manque), toujours dans l'écran — lisible sur petit écran.
+ */
+function ConflictBubble({ bubble, onClose, onRevert }) {
+  const [pos, setPos] = useState(null);
+  const ref = useRef(null);
+  useEffect(() => {
+    const place = () => {
+      const el = document.getElementById(`s-${bubble.id}`);
+      if (!el) { setPos(null); return; }
+      const r = el.getBoundingClientRect();
+      const w = Math.min(320, window.innerWidth - 16);
+      const h = ref.current?.offsetHeight || 140;
+      const below = r.bottom + 8 + h < window.innerHeight;
+      setPos({ left: Math.max(8, Math.min(r.left + r.width / 2 - w / 2, window.innerWidth - w - 8)), top: below ? r.bottom + 8 : Math.max(8, r.top - h - 8), w, below, arrow: Math.max(16, Math.min(r.left + r.width / 2, window.innerWidth - 16)) });
+    };
+    // suit la séance (défilement, grille qui se décale, rechargement) image par image
+    let raf = 0;
+    let last = '';
+    const loop = () => {
+      const el = document.getElementById(`s-${bubble.id}`);
+      const r = el?.getBoundingClientRect();
+      const k = r ? `${r.left}|${r.top}|${r.width}|${r.height}|${window.innerWidth}|${window.innerHeight}` : 'none';
+      if (k !== last) { last = k; place(); }
+      raf = requestAnimationFrame(loop);
+    };
+    loop();
+    return () => cancelAnimationFrame(raf);
+  }, [bubble]);
+  useEffect(() => {
+    const onDown = (e) => { if (!ref.current?.contains(e.target) && !e.target.closest?.(`#s-${bubble.id}`)) onClose(); };
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    document.addEventListener('pointerdown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('pointerdown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [bubble, onClose]);
+  if (!pos) return null;
+  return (
+    <div ref={ref} role="dialog" aria-label="Règles enfreintes" data-keep-sel
+      className="fixed z-50 rounded-xl bg-white p-3 text-[13px] shadow-2xl ring-1 ring-red-300" style={{ left: pos.left, top: pos.top, width: pos.w }}>
+      <span className={`absolute size-3 rotate-45 bg-white ring-1 ring-red-300 ${pos.below ? '-top-1.5 [clip-path:polygon(0_0,100%_0,0_100%)]' : '-bottom-1.5 [clip-path:polygon(100%_0,100%_100%,0_100%)]'}`}
+        style={{ left: pos.arrow - pos.left - 6 }} />
+      <p className="font-semibold text-red-800">{onRevert ? 'Placé, mais une règle n’est pas respectée' : 'Pourquoi cette séance est signalée'}</p>
+      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-700">{bubble.messages.map((m) => <li key={m}>{m}</li>)}</ul>
+      <div className="mt-2 flex flex-wrap justify-end gap-2">
+        {onRevert && <Button size="sm" variant="secondary" onClick={onRevert}>Annuler</Button>}
+        <Button size="sm" variant={onRevert ? 'primary' : 'ghost'} onClick={onClose}>{onRevert ? 'Garder' : 'Fermer'}</Button>
+      </div>
+    </div>
+  );
+}
+
 /** Lien dans une séance de la grille : ne déclenche pas le glisser-déposer. */
 function TileLink({ children, title, onGo }) {
   return (
@@ -1276,13 +1482,14 @@ function SessionPanel({ s, rooms, onClose, onUpdate, onGoTeacher, onGoGroup, onG
   const counts = (options || []).reduce((m, o) => { const k = optionKind(o); if (k) m[k] = (m[k] || 0) + 1; return m; }, {});
   const link = 'font-semibold text-blue-900 hover:underline';
   return (
-    <div className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 p-3 text-[13px]">
+    <div data-keep-sel className="flex flex-wrap items-center gap-2 rounded-xl bg-slate-50 p-3 text-[13px]">
       <div className="min-w-0 grow">
         <div className="font-semibold">{s.code} — {s.title}</div>
         <div className="text-slate-600">{s.type} · <button type="button" className={link} onClick={() => onGoGroup(s)}>{s.group}</button> · <button type="button" className={link} onClick={() => onGoTeacher(s)}>{s.teacher}</button>
           {s.room ? <> · <button type="button" className={link} onClick={() => onGoRoom(s)}>{s.room}</button></> : ''} · {hhmm(t.start)}–{hhmm(t.end)}</div>
         {showOptions && options && <div className="mt-0.5 text-[12px] text-slate-600">Autres créneaux cette semaine : {counts.ideal || 0} idéal(s), {counts.ok || 0} possible(s), {counts.rules || 0} avec une règle à revoir — en couleur sur la grille.</div>}
         {s.conflicts.length > 0 && <ul className="mt-1 list-disc pl-5 text-red-800">{s.conflicts.map((m) => <li key={m}>{m}</li>)}</ul>}
+        {(s.rules || []).length > 0 && <ul className="mt-1 list-disc pl-5 text-amber-800">{s.rules.map((m) => <li key={m}>{m}</li>)}</ul>}
       </div>
       <Select className="max-w-44" value={s.room || ''} onChange={(v) => onUpdate({ room: v || null }, 'Changer de salle quand même')}
         options={[{ value: '', label: 'Sans salle' }, ...rooms.map((r) => ({ value: r, label: r }))]} />

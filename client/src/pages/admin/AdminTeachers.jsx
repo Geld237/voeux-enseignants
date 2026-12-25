@@ -8,6 +8,7 @@ import { Button, Card, Chip, Field, inputClass } from '../../components/ui.jsx';
 import { Badge, Feedback, Loading, PageTitle, Stat, copyText, fmtHours, useAction, useIsPhone, useLoad } from './common.jsx';
 import { Alert } from '../../components/ui.jsx';
 import { Link, useNavigate, useOutletContext } from 'react-router-dom';
+import { FilePen, FileSpreadsheet, Link2, Mail, Pencil, Trash2 } from 'lucide-react';
 
 const STATE = {
   submitted: ['Envoyée', 'green'],
@@ -339,14 +340,14 @@ export default function AdminTeachers() {
                   {show('invited') && <td className="px-3 py-2.5 text-xs text-slate-600">{t.invitedAt ? formatDate(t.invitedAt) : <span className="text-red-700">jamais</span>}</td>}
                   <td className="px-3 py-2.5 text-right whitespace-nowrap">
                     {/* Actions en pictogrammes (libellé au survol et pour les lecteurs d'écran) */}
-                    <Link to={`/admin/fiche/${t.id}`} className="inline-flex size-8 items-center justify-center rounded-full text-[17px] leading-none hover:bg-blue-900/8 disabled:opacity-40"
+                    <Link to={`/admin/fiche/${t.id}`} className="inline-flex size-8 items-center justify-center rounded-full text-slate-500 hover:bg-blue-900/8 hover:text-blue-900 disabled:opacity-40"
                       title={t.state === 'not_started' ? 'Saisir la fiche de vœux' : 'Modifier la fiche de vœux'} aria-label={t.state === 'not_started' ? 'Saisir la fiche de vœux' : 'Modifier la fiche de vœux'}>
-                      {t.state === 'not_started' ? '📝' : '✏️'}
+                      {t.state === 'not_started' ? <FilePen size={17} strokeWidth={1.75} aria-hidden="true" /> : <Pencil size={17} strokeWidth={1.75} aria-hidden="true" />}
                     </Link>
-                    <a href={`/api/admin/excel/fiche.xlsx?teacherId=${t.id}`} className="inline-flex size-8 items-center justify-center rounded-full text-[17px] leading-none hover:bg-blue-900/8 disabled:opacity-40" title="Fiche Excel pré-remplie" aria-label="Fiche Excel pré-remplie">📊</a>
-                    {!localOnly && <button type="button" className="inline-flex size-8 items-center justify-center rounded-full text-[17px] leading-none hover:bg-blue-900/8 disabled:opacity-40" disabled={action.busy} onClick={() => copyLink(t)} title="Copier le lien de la fiche" aria-label="Copier le lien de la fiche">🔗</button>}
-                    <button type="button" className="inline-flex size-8 items-center justify-center rounded-full text-[17px] leading-none hover:bg-blue-900/8 disabled:opacity-40" onClick={() => mailTo(t)} title="Écrire un e-mail" aria-label="Écrire un e-mail">✉️</button>
-                    <button type="button" className="inline-flex size-8 items-center justify-center rounded-full text-[17px] leading-none hover:bg-blue-900/8 disabled:opacity-40 hover:bg-red-50" onClick={() => remove(t)} title="Supprimer l’enseignant" aria-label="Supprimer l’enseignant">🗑️</button>
+                    <a href={`/api/admin/excel/fiche.xlsx?teacherId=${t.id}`} className="inline-flex size-8 items-center justify-center rounded-full text-slate-500 hover:bg-blue-900/8 hover:text-blue-900 disabled:opacity-40" title="Fiche Excel pré-remplie" aria-label="Fiche Excel pré-remplie"><FileSpreadsheet size={17} strokeWidth={1.75} aria-hidden="true" /></a>
+                    {!localOnly && <button type="button" className="inline-flex size-8 items-center justify-center rounded-full text-slate-500 hover:bg-blue-900/8 hover:text-blue-900 disabled:opacity-40" disabled={action.busy} onClick={() => copyLink(t)} title="Copier le lien de la fiche" aria-label="Copier le lien de la fiche"><Link2 size={17} strokeWidth={1.75} aria-hidden="true" /></button>}
+                    <button type="button" className="inline-flex size-8 items-center justify-center rounded-full text-slate-500 hover:bg-blue-900/8 hover:text-blue-900 disabled:opacity-40" onClick={() => mailTo(t)} title="Écrire un e-mail" aria-label="Écrire un e-mail"><Mail size={17} strokeWidth={1.75} aria-hidden="true" /></button>
+                    <button type="button" className="inline-flex size-8 items-center justify-center rounded-full text-slate-500 hover:bg-blue-900/8 hover:text-blue-900 disabled:opacity-40 hover:!bg-red-50 hover:!text-red-700" onClick={() => remove(t)} title="Supprimer l’enseignant" aria-label="Supprimer l’enseignant"><Trash2 size={17} strokeWidth={1.75} aria-hidden="true" /></button>
                   </td>
                 </tr>
               );

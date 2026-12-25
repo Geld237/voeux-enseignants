@@ -19,13 +19,15 @@ const frDate = (iso) => iso.split('-').reverse().join('/');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /** teacherId null : tous les enseignants qui ont au moins une affectation. */
-export function summaryData(campaignId, teacherId = null) {
+export function summaryData(campaignId, teacherId = null, { weeks = null } = {}) {
   const ctx = P.loadContext(campaignId);
   const byId = new Map(ctx.assignments.map((a) => [a.id, a]));
   const weekBy = new Map((ctx.cfg.weeks || []).map((w) => [w.week, w]));
   const dayIdx = new Map(ctx.cfg.days.map((d, i) => [d.key, i]));
   const dayLabel = new Map(ctx.cfg.days.map((d) => [d.key, d.label]));
-  const placements = db.prepare('SELECT * FROM placements WHERE campaign_id = ?').all(campaignId);
+  // weeks : seulement ces semaines (sélection de semaines dans l'emploi du temps)
+  const weekSet = weeks?.length ? new Set(weeks) : null;
+  const placements = db.prepare('SELECT * FROM placements WHERE campaign_id = ?').all(campaignId).filter((p) => !weekSet || weekSet.has(p.week));
   const ids = teacherId ? [Number(teacherId)] : [...new Set(ctx.assignments.map((a) => a.teacherId))];
   const teachers = [];
   for (const id of ids) {
@@ -72,7 +74,9 @@ export function summaryData(campaignId, teacherId = null) {
     });
   }
   teachers.sort((x, y) => x.name.localeCompare(y.name));
-  return { campaign: ctx.campaign.label, teachers };
+  const sel = weekSet ? (ctx.cfg.weeks || []).filter((w) => weekSet.has(w.week)) : [];
+  const period = sel.length ? `${sel.length > 1 ? 'Semaines' : 'Semaine'} ${sel.map((w) => w.week).join(', ')} (du ${frDate(sel[0].monday)} au ${frDate(P.dateOf(sel.at(-1).monday, 5))})` : '';
+  return { campaign: ctx.campaign.label, teachers, period };
 }
 
 export function summaryHtml(data) {
@@ -88,9 +92,9 @@ export function summaryHtml(data) {
         <td><b>${esc(r.code)}</b> ${esc(r.title)}${r.with ? ` <span class="muted">· avec ${esc(r.with)}</span>` : ''}</td><td>${r.eval ? 'Évaluation' : esc(r.type)}</td><td>${esc(r.group)}</td><td>${esc(r.room) || '<span class="muted">—</span>'}</td></tr>`;
     }).join('');
     return `<section class="page">
-  <header><h1>${esc(t.name)}</h1><p>${esc(data.campaign)} · ${esc(t.email || '')}</p></header>
+  <header><h1>${esc(t.name)}</h1><p>${esc(data.campaign)} · ${esc(t.email || '')}${data.period ? ` · <b>${esc(data.period)}</b>` : ''}</p></header>
   <div class="kpi"><div><b>${fmtH(t.placed)}</b> placées</div><div><b>${fmtH(t.planned)}</b> prévues (répartition)</div><div><b>${t.rows.filter((r) => !r.eval).length}</b> séances</div><div><b>${t.days}</b> jours de présence</div>${t.evals ? `<div><b>${t.evals}</b> évaluation(s)</div>` : ''}</div>
-  <h2>Par enseignement</h2>
+  <h2>Par enseignement${data.period ? ' <span class="muted">(placé sur ces semaines, prévu sur le semestre)</span>' : ''}</h2>
   <table><thead><tr><th>Enseignement</th><th>Type</th><th>Groupes</th><th class="n">Séances</th><th class="n">Placé</th><th class="n">Prévu</th><th class="n">Écart</th></tr></thead><tbody>${courseRows || '<tr><td colspan="7" class="muted">Aucune affectation.</td></tr>'}</tbody></table>
   <h2>Toutes les séances</h2>
   <table class="list"><thead><tr><th>Date</th><th class="n">Horaire</th><th class="n">Durée</th><th>Enseignement</th><th>Type</th><th>Groupe</th><th>Salle</th></tr></thead><tbody>${list || '<tr><td colspan="7" class="muted">Aucune séance placée.</td></tr>'}</tbody></table>

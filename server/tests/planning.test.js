@@ -1092,3 +1092,22 @@ test('2.6.21 : import Hyperplanning par code enseignant — Mémo (agent à cré
   db.prepare('DELETE FROM responses WHERE teacher_id IN (?, ?)').run(withCode, noCode);
   await api('PUT', '/api/admin/planning/hp-map', { teachers: {} });
 });
+
+test('2.6.22 : résumé d’un enseignant sur des semaines choisies, EDT tous niveaux, séances des autres niveaux', async () => {
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const p = db.prepare("SELECT p.*, a.teacher_id AS tid FROM placements p JOIN assignments a ON a.id = p.assignment_id ORDER BY p.week, p.id LIMIT 1").get();
+  const other = db.prepare('SELECT DISTINCT week FROM placements p JOIN assignments a ON a.id = p.assignment_id WHERE a.teacher_id = ? AND week <> ?').get(p.tid, p.week);
+  const html = await api('GET', `/api/admin/planning/summary?teacher=${p.tid}&weeks=${p.week}`);
+  assert.equal(html.status, 200);
+  assert.match(html.body, new RegExp(`Semaine ${p.week}`));
+  if (other) assert.ok(!html.body.includes(`<td colspan="7">Semaine ${other.week}</td>`), 'les autres semaines sont exclues');
+  const x = await api('GET', `/api/admin/planning/summary.xlsx?teacher=${p.tid}&weeks=${p.week}`);
+  assert.equal(x.status, 200);
+  const pr = await api('GET', `/api/admin/planning/print?teacher=${p.tid}&weeks=${p.week}&levels=BUT1`);
+  assert.equal(pr.status, 200);
+  assert.match(pr.body, /BUT1/);
+  const tw = await api('GET', `/api/admin/planning/teacher-week?teacher=${p.tid}&week=${p.week}`);
+  assert.equal(tw.status, 200);
+  assert.ok(tw.body.sessions.some((s) => s.id === p.id && s.level === 'BUT1'));
+  assert.equal((await api('GET', '/api/admin/planning/teacher-week?teacher=999999&week=1')).status, 422);
+});

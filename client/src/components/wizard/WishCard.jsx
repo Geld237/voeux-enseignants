@@ -2,6 +2,7 @@
  * Carte d'un vœu : une ressource ou SAÉ, ses interventions CM / TD / TP,
  * l'évaluation, les besoins de salle et la coordination avec d'autres modules.
  */
+import { ChevronDown, ChevronUp, Copy, X } from 'lucide-react';
 import { useState } from 'react';
 import {
   suggestRooms, EVALUATION_KINDS, ROOM_NEEDS, RHYTHMS, fmtH, formatWeeks, groupCount, interventionHours,
@@ -460,10 +461,10 @@ function SessionPlanEditor({ plan, readOnly, sessionLength, colleagues, suggeste
                 <span className="text-[12px] text-slate-500">{x.without ? 'sans moi' : alone ? 'seul' : 'en commun'}</span>
                 {!readOnly && (
                   <span className="ml-auto flex">
-                    <button type="button" className={icon} aria-label="Monter" title="Monter" onClick={() => move(i, -1)}>↑</button>
-                    <button type="button" className={icon} aria-label="Descendre" title="Descendre" onClick={() => move(i, 1)}>↓</button>
-                    <button type="button" className={icon} aria-label="Dupliquer" title="Dupliquer" onClick={() => onChange([...plan.slice(0, i + 1), { ...x, at: 'any' }, ...plan.slice(i + 1)])}>⧉</button>
-                    <button type="button" className={`${icon} hover:text-red-700`} aria-label="Retirer" title="Retirer" onClick={() => onChange(plan.filter((_, k) => k !== i))}>✕</button>
+                    <button type="button" className={icon} aria-label="Monter" title="Monter" onClick={() => move(i, -1)}><ChevronUp size={16} strokeWidth={1.9} aria-hidden="true" /></button>
+                    <button type="button" className={icon} aria-label="Descendre" title="Descendre" onClick={() => move(i, 1)}><ChevronDown size={16} strokeWidth={1.9} aria-hidden="true" /></button>
+                    <button type="button" className={icon} aria-label="Dupliquer" title="Dupliquer" onClick={() => onChange([...plan.slice(0, i + 1), { ...x, at: 'any' }, ...plan.slice(i + 1)])}><Copy size={14} strokeWidth={1.9} aria-hidden="true" /></button>
+                    <button type="button" className={`${icon} hover:text-red-700`} aria-label="Retirer" title="Retirer" onClick={() => onChange(plan.filter((_, k) => k !== i))}><X size={16} strokeWidth={1.9} aria-hidden="true" /></button>
                   </span>
                 )}
               </li>

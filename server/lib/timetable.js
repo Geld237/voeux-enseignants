@@ -17,7 +17,7 @@ const frYear = (iso) => iso.slice(0, 4);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 /** Sessions et semaines à afficher. Renvoie null si la portée est inconnue. */
-export function timetableData(campaignId, { level = null, group = null, teacherId = null, room = null } = {}) {
+export function timetableData(campaignId, { level = null, group = null, teacherId = null, room = null, weeks = null, levels = null } = {}) {
   const ctx = P.loadContext(campaignId);
   const { cfg } = ctx;
   const lvl = level ? ctx.levels.find((l) => l.level === level) : null;
@@ -30,7 +30,10 @@ export function timetableData(campaignId, { level = null, group = null, teacherI
     const t = ctx.teachers.get(teacherId);
     if (!t) return null;
     title = `${t.last_name.toLocaleUpperCase('fr-FR')} ${t.first_name}`;
-    keep = (a) => a.teacherId === teacherId;
+    // ses séances (tous niveaux, ou ceux choisis) et les séances communes où il est co-intervenant
+    const lv = levels?.length ? new Set(ctx.levels.filter((l) => levels.includes(l.level)).map((l) => l.key)) : null;
+    if (lv) { levelsShown = ctx.levels.filter((l) => lv.has(l.key)); title += ` — ${levelsShown.map((l) => l.level).join(', ')}`; }
+    keep = (a, p) => (a.teacherId === teacherId || P.coOf(p).includes(teacherId)) && (!lv || lv.has(ctx.courses.get(a.courseId)?.semester));
   } else if (room) {
     if (!ctx.rooms.some((r) => r.name === room)) return null;
     title = `Salle ${room}`;
@@ -65,11 +68,11 @@ export function timetableData(campaignId, { level = null, group = null, teacherI
     }
   }
   const placements = db.prepare('SELECT * FROM placements WHERE campaign_id = ? ORDER BY week, day, slot').all(campaignId)
-    .filter((p) => byId.has(p.assignment_id) && keep(byId.get(p.assignment_id), p));
+    .filter((p) => byId.has(p.assignment_id) && keep(byId.get(p.assignment_id), p) && (!weeks?.length || weeks.includes(p.week)));
   const dayIdx = new Map(cfg.days.map((d, i) => [d.key, i]));
   // Semaines : toutes celles du calendrier dans la période du niveau (ou de l'un des niveaux), vacances comprises.
   const inRange = (w) => levelsShown.some((l) => !weekOutside(w.monday, { ...l, stage: null }, { forEval: true }));
-  const weeks = cfg.weeks.filter((w) => inRange(w) || placements.some((p) => p.week === w.week)).map((w) => {
+  const weekList = cfg.weeks.filter((w) => (weeks?.length ? weeks.includes(w.week) : inRange(w) || placements.some((p) => p.week === w.week))).map((w) => {
     const days = cfg.days.map((d) => {
       const date = P.dateOf(w.monday, dayIdx.get(d.key));
       const off = (cfg.publicHolidays || []).find((h) => date >= h.date && date <= (h.to || h.date)
@@ -86,10 +89,10 @@ export function timetableData(campaignId, { level = null, group = null, teacherI
     return { week: w.week, monday: w.monday, kind: w.kind, label: w.label || '', stage: Boolean(stage), days };
   });
   const { first, last } = P.dayWindow(cfg);
-  const all = weeks.flatMap((w) => w.days.flatMap((d) => d.sessions));
+  const all = weekList.flatMap((w) => w.days.flatMap((d) => d.sessions));
   const top = Math.min(first, ...all.map((s) => s.start));
   const bottom = Math.max(last, ...all.map((s) => s.end));
-  return { title, program: cfg.program || '', campaign: ctx.campaign.label, weeks, top, bottom, count: all.length };
+  return { title, program: cfg.program || '', campaign: ctx.campaign.label, weeks: weekList, top, bottom, count: all.length };
 }
 
 /** Colonnes côte à côte pour les séances qui se chevauchent dans une journée. */

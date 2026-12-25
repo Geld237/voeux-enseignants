@@ -463,7 +463,11 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
   const out = [];
   // Scénarios : règles assouplies (ctx.relax) — la séance est acceptée, l'entorse est notée dans ctx.lastRelaxed.
   const relaxed = [];
-  const add = (code, msg) => { if (ctx.relax?.has(code)) relaxed.push({ code, msg }); else out.push(msg); };
+  // « soft » : règles de la fiche ou de l'emploi du temps (pause, horaires, jours…) — signalées en orange ;
+  // le reste (déjà en cours au même moment, salle prise, férié, hors calendrier, absence) est un vrai conflit (rouge).
+  const soft = [];
+  const HARD = new Set(['holiday', 'calendar', 'absent', 'block']);
+  const add = (code, msg) => { if (ctx.relax?.has(code)) relaxed.push({ code, msg }); else { out.push(msg); if (!HARD.has(code)) soft.push(msg); } };
   ctx.lastRelaxed = relaxed;
   const { cfg } = ctx;
   const course = ctx.courses.get(a.courseId);
@@ -610,7 +614,9 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
     const ab = absenceAt(draft.exceptions, date, start, end);
     if (ab) add('absent', (ab.period || 'day') === 'day' ? 'L’enseignant est absent ce jour-là.' : `L’enseignant est absent ce jour-là ${absenceLabel(ab)}.`);
   }
-  return [...new Set(out)];
+  const res = [...new Set(out)];
+  res.soft = [...new Set(soft)];
+  return res;
 }
 
 /** Salles possibles (capacité, équipements), salles retenues dans la fiche d'abord, puis la plus juste. */

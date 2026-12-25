@@ -35,7 +35,9 @@ router.get('/planning', (req, res) => {
   const conflicts = P.conflictsMany(ctx, ofWeek);
   const sessions = ofWeek.map((p) => ({
     id: p.id, week: p.week, day: p.day, slot: p.slot, room: p.room, locked: Boolean(p.locked), kind: p.kind || null, sync: byId.get(p.assignment_id)?.syncGroup || null, ...P.describeSession(ctx, byId.get(p.assignment_id), p),
-    conflicts: conflicts.get(p.id) || [],
+    // conflits (rouge) et règles à revoir (orange, ex. pause déjeuner, horaires ou jours de la fiche)
+    conflicts: (conflicts.get(p.id) || []).filter((m) => !(conflicts.get(p.id).soft || []).includes(m)),
+    rules: conflicts.get(p.id)?.soft || [],
     online: byId.get(p.assignment_id) ? P.isOnline(ctx, byId.get(p.assignment_id)) : false,
   }));
   // Séances rangées sur une semaine qui n'est plus une semaine de cours du niveau (calendrier modifié)
@@ -476,6 +478,8 @@ router.get('/planning/hyperplanning.csv', (req, res) => {
 
 /* ---------- emploi du temps de toutes les semaines : impression et Excel ---------- */
 
+/** « 37,38,40 » → [37, 38, 40] (sélection de semaines) */
+const weeksParam = (v) => (typeof v === 'string' && v ? [...new Set(v.split(',').map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 53))] : null);
 function timetableScope(req, res) {
   const q = req.query;
   const opts = {
@@ -483,6 +487,8 @@ function timetableScope(req, res) {
     group: typeof q.group === 'string' && q.group ? q.group : typeof q.groups === 'string' && q.groups ? q.groups : null,
     teacherId: q.teacher ? Number(q.teacher) : null,
     room: typeof q.room === 'string' && q.room ? q.room : null,
+    weeks: weeksParam(q.weeks),
+    levels: typeof q.levels === 'string' && q.levels ? q.levels.split(',').filter(Boolean) : null,
   };
   const data = timetableData(campaignOf().id, opts);
   if (!data) {
@@ -498,17 +504,32 @@ router.get('/planning/print', (req, res) => {
   res.set('Content-Type', 'text/html; charset=utf-8');
   res.send(timetableHtml(r.data));
 });
+/** Séances d'un enseignant cette semaine, tous niveaux (et séances communes) : voir les conflits entre niveaux. */
+router.get('/planning/teacher-week', (req, res) => {
+  const c = campaignOf();
+  const ctx = P.loadContext(c.id);
+  const id = Number(req.query.teacher);
+  const week = Number(req.query.week);
+  if (!ctx.teachers.get(id) || !week) return res.status(422).json({ error: 'invalid', message: 'Enseignant ou semaine inconnu.' });
+  const byId = new Map(ctx.assignments.map((a) => [a.id, a]));
+  const levelOf = new Map(ctx.levels.map((l) => [l.key, l.level]));
+  const sessions = db.prepare('SELECT * FROM placements WHERE campaign_id = ? AND week = ?').all(c.id, week)
+    .filter((p) => byId.has(p.assignment_id) && (byId.get(p.assignment_id).teacherId === id || P.coOf(p).includes(id)))
+    .map((p) => { const d = P.describeSession(ctx, byId.get(p.assignment_id), p); return { id: p.id, day: p.day, slot: p.slot, room: p.room, kind: p.kind || null, level: levelOf.get(d.semester) || d.semester, ...d }; });
+  res.json({ teacher: id, week, sessions });
+});
 /** Résumé par enseignant : liste détaillée des séances (une page par enseignant), ou classeur Excel. */
 router.get('/planning/summary', (req, res) => {
-  const data = summaryData(campaignOf().id, req.query.teacher ? Number(req.query.teacher) : null);
+  const data = summaryData(campaignOf().id, req.query.teacher ? Number(req.query.teacher) : null, { weeks: weeksParam(req.query.weeks) });
   res.set('Content-Type', 'text/html; charset=utf-8');
   res.send(summaryHtml(data));
 });
 router.get('/planning/summary.xlsx', async (req, res, next) => {
   try {
-    const data = summaryData(campaignOf().id, req.query.teacher ? Number(req.query.teacher) : null);
+    const wk = weeksParam(req.query.weeks);
+    const data = summaryData(campaignOf().id, req.query.teacher ? Number(req.query.teacher) : null, { weeks: wk });
     const name = data.teachers.length === 1 ? data.teachers[0].name : 'tous-les-enseignants';
-    const file = `resume-${name}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '-').replace(/-+/g, '-');
+    const file = `resume-${name}${wk?.length ? `-S${wk[0]}-S${wk.at(-1)}` : ''}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w-]+/g, '-').replace(/-+/g, '-');
     res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.set('Content-Disposition', `attachment; filename="${file}.xlsx"`);
     res.send(Buffer.from(await summaryXlsx(data)));
