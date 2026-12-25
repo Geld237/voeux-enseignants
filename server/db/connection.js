@@ -118,7 +118,9 @@ for (const [table, column, type] of [['assignments', 'per_week', 'INTEGER'], ['t
   // v1.17 : sous-groupes de TP (kind = 'sub') et groupes de langue (kind = 'lang', membres, ressources concernées)
   ['groups', 'kind', 'TEXT'], ['groups', 'members', 'TEXT'], ['groups', 'courses', 'TEXT'],
   // v2.4 : statut connu de l'enseignant (liste importée), repris quand sa fiche n'en indique pas
-  ['teachers', 'status', 'TEXT']]) {
+  ['teachers', 'status', 'TEXT'],
+  // v2.6.18 : co-intervenants présents à une séance (rythme « par séance » d'un coordinateur de SAÉ) : [id, …] en JSON
+  ['placements', 'co', 'TEXT']]) {
   try {
     db.prepare(`SELECT ${column} FROM ${table} LIMIT 0`).all();
   } catch {

@@ -70,6 +70,22 @@ export const scheduleEntrySchema = z.object({
   group: z.string().max(20).nullable().default(null), // null : tous les groupes de l'intervention
 });
 
+export const SESSION_AT = { any: 'Semaine indifférente', first: 'La 1re semaine', last: 'La dernière semaine' };
+export const sessionStepSchema = z.object({
+  hours: z.number().min(0.25).max(12),
+  with: z.array(z.number().int().positive()).max(8).default([]), // co-intervenants présents (vide : seul)
+  at: z.enum(['any', 'first', 'last']).default('any'),
+});
+export const sessionPlanHours = (plan = []) => Math.round(plan.reduce((h, s) => h + (s.hours || 0), 0) * 100) / 100;
+/** « Séance 1 : 3h avec Martin (1re semaine) ; séance 2 : 2h seul ; … » — nameOf(id) donne le nom d'un collègue. */
+export function sessionPlanText(plan = [], nameOf = (id) => `#${id}`) {
+  return plan.map((s, i) => {
+    const m = Math.round(s.hours * 60);
+    const h = `${Math.floor(m / 60)}h${m % 60 ? String(m % 60).padStart(2, '0') : ''}`;
+    return `séance ${i + 1} : ${h} ${s.with?.length ? `avec ${s.with.map(nameOf).join(', ')}` : 'seul'}${s.at === 'first' ? ' (1re semaine)' : s.at === 'last' ? ' (dernière semaine)' : ''}`;
+  }).join(' ; ');
+}
+
 export const interventionSchema = z.object({
   type: z.enum(INTERVENTION_TYPES),
   groups: z.array(z.string().max(20)).max(20).default([]),
@@ -80,6 +96,10 @@ export const interventionSchema = z.object({
   weeks: z.array(week).max(30).default([]),
   anyWeeks: z.boolean().default(false),
   schedule: z.array(scheduleEntrySchema).max(80).default([]), // rythme « custom »
+  // Rythme personnalisé « par séance » (coordination de SAÉ…) : séance 1, 2, 3… sans numéro de semaine, chacune avec sa
+  // durée, seul ou avec des co-intervenants ; la 1re / la dernière peut être fixée à la 1re / la dernière semaine.
+  customMode: z.enum(['weeks', 'sessions']).default('weeks'),
+  sessionPlan: z.array(sessionStepSchema).max(40).default([]),
 });
 
 /* ---------- rythme personnalisé ---------- */
@@ -558,7 +578,12 @@ export function validateSubmission(data, { config, courses, profile }) {
       const lab = `${name} ${iv.type}`;
       if (!(iv.hoursPerGroup > 0)) err('wishes', f, `${lab} : indiquez le nombre d’heures.`);
       if (iv.type !== 'CM' && !iv.groups.length && !iv.anyGroups) err('wishes', f, `${lab} : choisissez vos groupes ou « indifférent » avec un nombre de groupes.`);
-      if (iv.rhythm === 'custom') {
+      if (iv.rhythm === 'custom' && iv.customMode === 'sessions') {
+        if (!iv.sessionPlan?.length) err('wishes', f, `${lab} : rythme par séance — ajoutez les séances (durée, seul ou avec qui).`);
+        const tot = sessionPlanHours(iv.sessionPlan);
+        if (iv.sessionPlan?.length && Math.abs(tot - iv.hoursPerGroup) > 0.01) warn('wishes', f, `${lab} : les séances totalisent ${fmtH(tot)} pour ${fmtH(iv.hoursPerGroup)} indiquées.`);
+        if (!iv.anyWeeks && !iv.weeks.length) err('wishes', f, `${lab} : choisissez la période (semaines) ou « Semaines indifférentes ».`);
+      } else if (iv.rhythm === 'custom') {
         if (!iv.schedule?.length) err('wishes', f, `${lab} : rythme personnalisé — indiquez les heures semaine par semaine ou par date.`);
         const total = scheduleHoursPerGroup(iv);
         if (iv.schedule?.length && Math.abs(total - iv.hoursPerGroup) > 0.01) warn('wishes', f, `${lab} : le rythme personnalisé totalise ${fmtH(total)} par groupe pour ${fmtH(iv.hoursPerGroup)} indiquées.`);

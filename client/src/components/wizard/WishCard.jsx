@@ -6,7 +6,7 @@ import { useState } from 'react';
 import {
   suggestRooms, EVALUATION_KINDS, ROOM_NEEDS, RHYTHMS, fmtH, formatWeeks, groupCount, interventionHours,
   newIntervention, sessionsPerGroup,
-  courseGroups, scheduleHours, scheduleHoursPerGroup, scheduleFor, schedulePerGroup, scheduleWeeks, weekOfDate,
+  courseGroups, sessionPlanHours, SESSION_AT, scheduleHours, scheduleHoursPerGroup, scheduleFor, schedulePerGroup, scheduleWeeks, weekOfDate,
 } from '@shared/schemas.js';
 import { Card, Chip, DecimalInput, Field, Segmented, Select, inputClass } from '../ui.jsx';
 import WeekPicker from './WeekPicker.jsx';
@@ -114,6 +114,7 @@ export default function WishCard({ wish, index, count, course, wishes, coursesBy
 
           {wish.interventions.map((iv) => (
             <InterventionEditor key={iv.type} iv={iv} course={course} config={config} readOnly={readOnly}
+              colleagues={colleagues} coIds={wish.coTeacherIds || []} teacherId={teacherId}
               showErrors={showErrors} onChange={(p) => setIv(iv.type, p)} />
           ))}
 
@@ -215,7 +216,7 @@ export default function WishCard({ wish, index, count, course, wishes, coursesBy
   );
 }
 
-function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange }) {
+function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange, colleagues = [], coIds = [], teacherId = null }) {
   // Groupes constitués par l'équipe programme (onglet « Groupes »), filtrés par semestre et parcours.
   const options = courseGroups(config.groupList, course, iv.type);
   const anyMode = iv.anyGroups !== null && iv.anyGroups !== undefined;
@@ -226,7 +227,8 @@ function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange
   const noHours = showErrors && !(iv.hoursPerGroup > 0);
   const noGroups = showErrors && iv.type !== 'CM' && !iv.groups.length && !iv.anyGroups;
   const custom = iv.rhythm === 'custom';
-  const noWeeks = showErrors && !custom && !iv.anyWeeks && !iv.weeks.length;
+  const bySession = custom && iv.customMode === 'sessions';
+  const noWeeks = showErrors && (!custom || bySession) && !iv.anyWeeks && !iv.weeks.length;
   // Rythme personnalisé : les heures et les semaines se déduisent du détail saisi
   const setSchedule = (schedule) => onChange({ schedule, hoursPerGroup: scheduleHoursPerGroup({ ...iv, schedule }), weeks: scheduleWeeks(config, schedule), anyWeeks: false });
 
@@ -276,7 +278,19 @@ function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange
         </Field>
       </div>
 
-      {custom && <ScheduleEditor schedule={iv.schedule || []} config={config} course={course} readOnly={readOnly} sessionLength={iv.sessionLength}
+      {custom && (
+        <Segmented name="Rythme personnalisé" value={iv.customMode || 'weeks'} disabled={readOnly}
+          onChange={(m) => onChange(m === 'sessions'
+            ? { customMode: m, hoursPerGroup: sessionPlanHours(iv.sessionPlan || []), weeks: iv.weeks, anyWeeks: iv.anyWeeks }
+            : { customMode: m, hoursPerGroup: scheduleHoursPerGroup(iv), weeks: scheduleWeeks(config, iv.schedule || []), anyWeeks: false })}
+          options={[{ value: 'weeks', label: 'Par semaine ou par date' }, { value: 'sessions', label: 'Par séance (sans numéro de semaine)' }]} />
+      )}
+
+      {bySession && <SessionPlanEditor plan={iv.sessionPlan || []} readOnly={readOnly} sessionLength={iv.sessionLength} colleagues={colleagues}
+        suggested={coIds} teacherId={teacherId} invalid={showErrors && !(iv.sessionPlan || []).length}
+        onChange={(sessionPlan) => onChange({ sessionPlan, hoursPerGroup: sessionPlanHours(sessionPlan) })} />}
+
+      {custom && !bySession && <ScheduleEditor schedule={iv.schedule || []} config={config} course={course} readOnly={readOnly} sessionLength={iv.sessionLength}
         groups={iv.type === 'CM' ? [] : iv.groups}
         invalid={showErrors && !(iv.schedule || []).length} onChange={setSchedule} />}
 
@@ -293,8 +307,8 @@ function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange
         </p>
       )}
 
-      {!custom && (
-        <Field label="Semaines" required error={noWeeks ? 'Choisissez les semaines ou activez « Semaines indifférentes ».' : null}>
+      {(!custom || bySession) && (
+        <Field label={bySession ? 'Période (semaines où les séances peuvent avoir lieu)' : 'Semaines'} required error={noWeeks ? 'Choisissez les semaines ou activez « Semaines indifférentes ».' : null}>
           <WeekPicker config={config} semester={semesterOf(config, course.semester)} value={iv.weeks} any={iv.anyWeeks} readOnly={readOnly} invalid={noWeeks}
             onChange={(weeks) => onChange({ weeks })} onAnyChange={(anyWeeks) => onChange({ anyWeeks })} />
         </Field>
@@ -366,6 +380,74 @@ function CoTeachers({ ids, colleagues, readOnly, adminMode, onOpenFiche, onChang
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/**
+ * Rythme « par séance » : séance 1, 2, 3… dans l'ordre, sans numéro de semaine. Chacune a sa durée, a lieu seul ou avec
+ * des co-intervenants (présents en même temps), et peut être fixée à la 1re ou à la dernière semaine de la période.
+ */
+function SessionPlanEditor({ plan, readOnly, sessionLength, colleagues, suggested, teacherId, invalid, onChange }) {
+  const byId = new Map(colleagues.map((c) => [c.id, c]));
+  const name = (id) => { const c = byId.get(id); return c ? `${c.lastName} ${c.firstName}` : `#${id}`; };
+  const set = (i, patch) => onChange(plan.map((x, k) => (k === i ? { ...x, ...patch } : x)));
+  const move = (i, d) => { const j = i + d; if (j < 0 || j >= plan.length) return; const n = [...plan]; [n[i], n[j]] = [n[j], n[i]]; onChange(n); };
+  const pickable = [...new Set([...suggested, ...colleagues.map((c) => c.id)])].filter((id) => id !== teacherId && byId.has(id));
+  return (
+    <div className={`space-y-2 rounded-lg bg-blue-50/40 p-3 ring-1 ${invalid ? 'ring-red-400' : 'ring-blue-200'}`}>
+      <p className="text-sm font-semibold text-blue-950">Séances dans l’ordre</p>
+      <p className="text-[13px] text-slate-600">
+        Pour chaque séance : sa durée, seul ou en commun avec un ou plusieurs co-intervenants (présents en même temps), et si elle doit
+        avoir lieu la 1re ou la dernière semaine de la période. Les séances sont placées dans cet ordre, en principe une par semaine.
+      </p>
+      {plan.length > 0 && (
+        <ol className="space-y-2">
+          {plan.map((x, i) => (
+            <li key={i} className="space-y-1.5 rounded-md bg-white p-2 ring-1 ring-slate-200">
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <span className="w-20 font-semibold">Séance {i + 1}</span>
+                <DecimalInput className="!w-20" disabled={readOnly} value={x.hours} onChange={(n) => set(i, { hours: Math.min(12, Math.max(0.25, n || 0.25)) })} />
+                <span className="text-slate-600">h</span>
+                <Select className="!w-48" value={x.at || 'any'} disabled={readOnly} onChange={(v) => set(i, { at: v })}
+                  options={Object.entries(SESSION_AT).map(([value, label]) => ({ value, label }))} />
+                {!readOnly && (
+                  <span className="ml-auto flex gap-1 text-[13px]">
+                    <button type="button" className="px-1 text-slate-600" aria-label="Monter" onClick={() => move(i, -1)}>↑</button>
+                    <button type="button" className="px-1 text-slate-600" aria-label="Descendre" onClick={() => move(i, 1)}>↓</button>
+                    <button type="button" className="px-1 font-semibold text-blue-900" onClick={() => onChange([...plan.slice(0, i + 1), { ...x, at: 'any' }, ...plan.slice(i + 1)])}>Dupliquer</button>
+                    <button type="button" className="px-1 font-semibold text-red-700" onClick={() => onChange(plan.filter((_, k) => k !== i))}>Retirer</button>
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
+                <Chip active={!x.with?.length} disabled={readOnly} onClick={() => set(i, { with: [] })}>Seul</Chip>
+                {pickable.filter((id) => suggested.includes(id) || (x.with || []).includes(id)).map((id) => (
+                  <Chip key={id} active={(x.with || []).includes(id)} disabled={readOnly}
+                    onClick={() => set(i, { with: (x.with || []).includes(id) ? x.with.filter((y) => y !== id) : [...(x.with || []), id] })}>avec {name(id)}</Chip>
+                ))}
+                {!readOnly && (
+                  <Select className="!w-56" value={null} aria-label="Autre co-intervenant"
+                    onChange={(id) => id && set(i, { with: [...new Set([...(x.with || []), id])] })}
+                    options={[{ value: null, label: '+ autre collègue…' }, ...pickable.filter((id) => !suggested.includes(id) && !(x.with || []).includes(id)).map((id) => ({ value: id, label: name(id) }))]} />
+                )}
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+      {!readOnly && (
+        <div className="flex flex-wrap gap-2">
+          <Chip onClick={() => onChange([...plan, { hours: plan.at(-1)?.hours || sessionLength, with: [], at: 'any' }])}>+ Une séance</Chip>
+          {plan.length === 0 && suggested.length > 0 && (
+            <Chip onClick={() => onChange([{ hours: sessionLength, with: [...suggested], at: 'first' }, { hours: sessionLength, with: [], at: 'any' }, { hours: sessionLength, with: [...suggested], at: 'last' }])}>
+              Exemple : 1re et dernière en commun, une seul entre les deux
+            </Chip>
+          )}
+        </div>
+      )}
+      <p className="text-sm text-blue-900">Total : <strong>{fmtH(sessionPlanHours(plan))}</strong> en {plan.length} séance(s){plan.some((x) => x.with?.length) ? ` · dont ${plan.filter((x) => x.with?.length).length} en commun` : ''}</p>
+      <p className="text-[12px] text-slate-500">Pour plusieurs groupes, ce déroulé vaut pour chacun d’eux. Les co-intervenants viennent de la liste « Co-intervenant(s) » de la ressource ; « + autre collègue » en ajoute un pour une seule séance.</p>
     </div>
   );
 }

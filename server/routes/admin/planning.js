@@ -34,7 +34,7 @@ router.get('/planning', (req, res) => {
   const ofWeek = all.filter((p) => p.week === week);
   const conflicts = P.conflictsMany(ctx, ofWeek);
   const sessions = ofWeek.map((p) => ({
-    id: p.id, week: p.week, day: p.day, slot: p.slot, room: p.room, locked: Boolean(p.locked), kind: p.kind || null, sync: byId.get(p.assignment_id)?.syncGroup || null, ...P.describe(ctx, byId.get(p.assignment_id)),
+    id: p.id, week: p.week, day: p.day, slot: p.slot, room: p.room, locked: Boolean(p.locked), kind: p.kind || null, sync: byId.get(p.assignment_id)?.syncGroup || null, ...P.describeSession(ctx, byId.get(p.assignment_id), p),
     conflicts: conflicts.get(p.id) || [],
     online: byId.get(p.assignment_id) ? P.isOnline(ctx, byId.get(p.assignment_id)) : false,
   }));

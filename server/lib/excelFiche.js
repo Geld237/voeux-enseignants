@@ -9,7 +9,7 @@
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { db } from '../db/connection.js';
-import { EVALUATION_KINDS, RHYTHMS, ROOM_NEEDS, parseSchedule, scheduleHoursPerGroup, scheduleToText, scheduleWeeks, courseGroups, emptyDraft, normalizeDraft, remapAvailability, slotKey, validateSubmission, wishSchema } from '../../shared/schemas.js';
+import { EVALUATION_KINDS, RHYTHMS, ROOM_NEEDS, sessionPlanText, sessionPlanHours, parseSchedule, scheduleHoursPerGroup, scheduleToText, scheduleWeeks, courseGroups, emptyDraft, normalizeDraft, remapAvailability, slotKey, validateSubmission, wishSchema } from '../../shared/schemas.js';
 
 const FORMAT_VERSION = '1';
 const LEVELS = { preferred: 'Préféré', possible: 'Possible', avoid: 'À éviter', unavailable: 'Impossible' };
@@ -55,6 +55,7 @@ function parseMoment(raw) {
   return null;
 }
 const plain = (x) => String(x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z]+/g, ' ').trim();
+const idName = (id) => { const t = db.prepare('SELECT last_name, first_name FROM teachers WHERE id = ?').get(id); return t ? `${t.last_name} ${t.first_name}` : `#${id}`; };
 function coTeacherNames(w) {
   const ids = w.coTeacherIds || [];
   const names = ids.length ? db.prepare(`SELECT last_name, first_name FROM teachers WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids).map((t) => `${t.last_name} ${t.first_name}`) : [];
@@ -110,6 +111,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
     ['   • Ressource : choisissez dans la liste (code — intitulé).'],
     ['   • Groupes : par exemple « TD1, TD2 », ou « Indifférent 2 » pour deux groupes au choix. Laissez vide pour un CM.'],
     ['   • Semaines : par exemple « 37-43, 45 », ou « Indifférent ».'],
+    ['   • Rythme « Personnalisé » par séance (coordination de SAÉ) : « 37-45 | séance 1 : 3h avec NOM Prénom (1re semaine) ; séance 2 : 2h seul ; séance 3 : 3h avec NOM Prénom (dernière semaine) ».'],
     ['   • Rythme « Personnalisé » : écrivez les heures exactes dans la colonne Semaines, par semaine ou par date : « S37 : 3h ; S38 : 1h30 ; 10/09 : 2h ». Pour un seul groupe, mettez-le devant : « [TD1] S37 : 3h ; [TD2] S38 : 1h30 ».'],
     ['3. Onglet « Disponibilités » : choisissez un niveau pour chaque case (Préféré, Possible, À éviter, Impossible). Toutes les cases doivent être remplies.'],
     ['4. Onglet « Organisation » : vos préférences (facultatif).'],
@@ -176,7 +178,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
       // Évaluation, salles, co-intervenants et remarque concernent la ressource : écrits une seule fois.
       V.getRow(r).values = [
         courseLabel(course), iv.type, iv.type === 'CM' ? '' : iv.groups.length ? iv.groups.join(', ') : `Indifférent ${iv.anyGroups || 1}`,
-        iv.hoursPerGroup, fmtH(iv.sessionLength), iv.rhythm === 'custom' ? scheduleToText(iv.schedule) : iv.anyWeeks ? 'Indifférent' : weeksToText(iv.weeks), RHYTHMS[iv.rhythm],
+        iv.hoursPerGroup, fmtH(iv.sessionLength), iv.rhythm === 'custom' && iv.customMode === 'sessions' ? `${iv.anyWeeks ? 'Indifférent' : weeksToText(iv.weeks)} | ${sessionPlanText(iv.sessionPlan, idName)}` : iv.rhythm === 'custom' ? scheduleToText(iv.schedule) : iv.anyWeeks ? 'Indifférent' : weeksToText(iv.weeks), RHYTHMS[iv.rhythm],
         ...(first ? [EVALUATION_KINDS[w.evaluation.kind], w.evaluation.duration || '', weeksToText(w.evaluation.weeks),
           (w.rooms || []).map((k) => ROOM_NEEDS[k]).join(', '), coTeacherNames(w), w.note || ''] : []),
       ];
@@ -474,8 +476,36 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
       issues.push(`${where} : durée de séance « ${cells[4]} » non comprise — durée par défaut utilisée.`);
       len = null;
     }
-    const rhythm = rhythmBy[norm(cells[6])] || (/^(s\d|\d{1,2}\/\d)/i.test(String(cells[5]).trim()) && /[:=]/.test(String(cells[5])) ? 'custom' : 'weekly');
-    if (rhythm === 'custom') {
+    const bySession = /s[eé]ance\s*\d+\s*[:=]/i.test(String(cells[5]));
+    const rhythm = rhythmBy[norm(cells[6])] || (bySession || (/^(s\d|\d{1,2}\/\d)/i.test(String(cells[5]).trim()) && /[:=]/.test(String(cells[5]))) ? 'custom' : 'weekly');
+    if (rhythm === 'custom' && bySession) {
+      // « 37-45 | séance 1 : 3h avec Martin Claire (1re semaine) ; séance 2 : 2h seul ; … »
+      const [left, right] = String(cells[5]).includes('|') ? String(cells[5]).split('|') : ['Indifférent', String(cells[5])];
+      const weeks = parseWeeks(left.trim() || 'Indifférent', cfg);
+      if (weeks.error) issues.push(`${where} : ${weeks.error}.`);
+      const sessionPlan = [];
+      for (const part of right.split(/[;\n]+/).map((x) => x.trim()).filter(Boolean)) {
+        const m = part.match(/^s[eé]ance\s*\d+\s*[:=]\s*(\d+(?:[.,]\d+)?)\s*(?:h\s*(\d{2})?)?\s*(.*)$/i);
+        if (!m) { issues.push(`${where} : séance « ${part} » non comprise (ex. « séance 1 : 3h avec Martin Claire (1re semaine) »).`); continue; }
+        let rest = m[3].trim();
+        const at = /\((?:la )?(1re|1ère|premi)/i.test(rest) ? 'first' : /\((?:la )?derni/i.test(rest) ? 'last' : 'any';
+        rest = rest.replace(/\([^)]*\)/g, '').trim();
+        let ids = [];
+        if (/^avec\b/i.test(rest)) {
+          const r = matchColleagues(rest.replace(/^avec\s+/i, ''));
+          ids = r.ids;
+          if (r.rest.length) issues.push(`${where} : co-intervenant(s) « ${r.rest.join(', ')} » absent(s) de la liste des enseignants — séance gardée sans eux.`);
+        }
+        const hrs = Number(m[1].replace(',', '.')) + (m[2] ? Number(m[2]) / 60 : 0);
+        if (hrs >= 0.25 && hrs <= 12) sessionPlan.push({ hours: Math.round(hrs * 100) / 100, with: ids, at });
+      }
+      w.interventions.push({
+        type, groups, anyGroups, hoursPerGroup: sessionPlanHours(sessionPlan),
+        sessionLength: Number.isFinite(len) && len >= 0.5 ? len : type === 'CM' ? 2 : 1.5,
+        rhythm, weeks: weeks.weeks || [], anyWeeks: Boolean(weeks.any), customMode: 'sessions', sessionPlan,
+      });
+      for (const s of sessionPlan) w.coTeacherIds = [...new Set([...(w.coTeacherIds || []), ...s.with])].slice(0, 10);
+    } else if (rhythm === 'custom') {
       // Rythme personnalisé : « S37 : 3h ; S38 : 1h30 ; 10/09 : 2h » dans la colonne Semaines
       const { schedule, bad } = parseSchedule(cells[5], cfg);
       if (bad.length) issues.push(`${where} : rythme personnalisé, « ${bad.join(' ; ')} » non compris (ex. « S37 : 3h ; 10/09 : 1h30 », ou « [TD1] S37 : 3h » pour un seul groupe).`);

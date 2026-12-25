@@ -210,6 +210,42 @@ function afterTargets(ctx, st, a) {
   return ctx.afterCache.get(a.id);
 }
 
+/** Co-intervenants d'une séance (colonne placements.co, JSON) : identifiants d'enseignants. */
+export function coOf(p) {
+  if (!p?.co) return [];
+  try { const v = JSON.parse(p.co); return Array.isArray(v) ? v.filter((x) => Number.isInteger(x)) : []; } catch { return []; }
+}
+const teacherName = (ctx, id) => { const t = ctx.teachers.get(id); return t ? `${t.last_name} ${t.first_name}` : '?'; };
+const teacherHpName = (ctx, id) => { const t = ctx.teachers.get(id); return t ? `${t.last_name.toLocaleUpperCase('fr-FR')} ${t.first_name}` : '?'; };
+/** Description d'une séance : celle de son affectation, avec ses co-intervenants (« Martin Claire + Durand Paul »). */
+export function describeSession(ctx, a, p) {
+  const d = describe(ctx, a);
+  const co = coOf(p);
+  if (!co.length) return { ...d, co: [] };
+  return { ...d, co: co.map((id) => ({ id, name: teacherName(ctx, id) })), teacher: [d.teacher, ...co.map((id) => teacherName(ctx, id))].join(' + '),
+    teacherHp: [d.teacherHp, ...co.map((id) => teacherHpName(ctx, id))].join(', ') };
+}
+/**
+ * Rythme « par séance » d'un coordinateur : séance commune avec X → X est présent. Si X a sa propre affectation sur
+ * la même ressource et les mêmes étudiants, ses heures sont comptées par ces séances communes (elle n'est pas placée
+ * à part). ctx.coLinks : `${aid}|${X}` → affectation de X ; ctx.coFollowers : affectations ainsi couvertes.
+ */
+function coLinks(ctx) {
+  if (ctx.coLinks) return ctx.coLinks;
+  ctx.coLinks = new Map();
+  ctx.coFollowers = new Map(); // aid de X → aid du coordinateur
+  for (const a of ctx.assignments) {
+    const plan = sessionPlan(ctx, a);
+    if (!plan.seq) continue;
+    for (const X of new Set(plan.seq.flatMap((s) => s.with))) {
+      const mine = ctx.assignments.filter((b) => b.teacherId === X && b.courseId === a.courseId && b.id !== a.id);
+      const bx = mine.find((b) => b.type === a.type && b.groupName === a.groupName) || mine.find((b) => b.groupName === a.groupName) || (mine.length === 1 ? mine[0] : null);
+      if (bx && !ctx.coFollowers.has(bx.id)) { ctx.coLinks.set(`${a.id}|${X}`, bx.id); ctx.coFollowers.set(bx.id, a.id); }
+    }
+  }
+  return ctx.coLinks;
+}
+
 /** Description lisible d'une affectation. */
 export function describe(ctx, a) {
   const c = ctx.courses.get(a.courseId);
@@ -278,6 +314,14 @@ function computePlan(ctx, a) {
   const rhythm = iv?.rhythm || 'weekly';
   // Norme : une séance par semaine pour un même enseignement, sauf si la fiche ou l'équipe en décide autrement.
   const perWeek = a.perWeek || (rhythm === 'twice' || rhythm === 'block' ? 2 : 1);
+  if (rhythm === 'custom' && iv.customMode === 'sessions' && iv.sessionPlan?.length) {
+    // Rythme « par séance » (coordination de SAÉ…) : séance 1, 2, 3… dans l'ordre, chacune avec sa durée et ses
+    // co-intervenants ; la 1re / la dernière peut être fixée à la 1re / la dernière semaine, sans numéro de semaine.
+    const round = (h) => Math.max(STEP, Math.ceil((h * 60) / STEP - 1e-9) * STEP);
+    const seq = iv.sessionPlan.map((s) => ({ minutes: round(s.hours), with: (s.with || []).filter((x) => x !== a.teacherId), at: s.at || 'any' }));
+    const nWeeks = Math.max(1, iv.anyWeeks || !iv.weeks?.length ? ctx.cfg.weeks.filter((w) => w.kind === 'teaching').length : iv.weeks.length);
+    return { length, minutes, hours: a.hours || 0, rhythm: 'custom', perWeek: Math.max(1, Math.ceil(seq.length / nWeeks)), seq };
+  }
   if (rhythm === 'custom' && iv.schedule?.length) {
     // Rythme personnalisé : séances prévues semaine par semaine (une semaine est découpée en séances de la durée
     // choisie, la dernière plus courte ; une date précise donne une séance ce jour-là, de la durée indiquée).
@@ -323,12 +367,22 @@ function buildState(ctx, placements) {
     plans.get(k).push(item);
   };
   const kinds = new Map(); // pid -> 'eval' (séance d'évaluation : hors décompte d'heures et hors norme hebdomadaire)
-  const add = (a, w, d, slot, room, pid = 0, kind = null) => {
+  const links = coLinks(ctx);
+  const add = (a, w, d, slot, room, pid = 0, kind = null, co = []) => {
     const start = toMin(slotStart(slot));
     const end = toMin(slotEnd(slot));
     for (const k of keys(a, room)) for (const m of units(start, end)) busy.set(`${k}|${w}|${d}|${m}`, pid);
     const item = { start, end, aid: a.id, atoms: new Set(atomsOf(a)), pid, eval: kind === 'eval' };
     pushPlan(`T${a.teacherId}|${w}|${d}`, item);
+    // co-intervenants présents : occupés eux aussi ; leurs heures comptent pour leur affectation reliée
+    for (const X of co) {
+      for (const m of units(start, end)) busy.set(`T${X}|${w}|${d}|${m}`, pid);
+      pushPlan(`T${X}|${w}|${d}`, item);
+      if (!days.has(`${X}|${w}`)) days.set(`${X}|${w}`, new Set());
+      days.get(`${X}|${w}`).add(d);
+      const bx = links.get(`${a.id}|${X}`);
+      if (bx && kind !== 'eval') hours.set(bx, (hours.get(bx) || 0) + (end - start) / 60);
+    }
     for (const x of atomsOf(a)) pushPlan(`G${x}|${w}|${d}`, item);
     if (!days.has(`${a.teacherId}|${w}`)) days.set(`${a.teacherId}|${w}`, new Set());
     days.get(`${a.teacherId}|${w}`).add(d);
@@ -362,7 +416,7 @@ function buildState(ctx, placements) {
   };
   for (const p of placements) {
     const a = byId.get(p.assignment_id);
-    if (a && courses.get(a.courseId)) add(a, p.week, p.day, p.slot, p.room, p.id, p.kind);
+    if (a && courses.get(a.courseId)) add(a, p.week, p.day, p.slot, p.room, p.id, p.kind, coOf(p));
   }
   return { byId, atomsOf, busy, plans, perWeek, days, hours, kinds, add, remove, sameCourse, sessionsOf };
 }
@@ -400,7 +454,7 @@ const dayMinutes = (intervals) => intervals.reduce((s, x) => s + (x.end - x.star
  * Vérifie une séance (start, end) pour une affectation un jour donné. Renvoie la liste des règles enfreintes
  * (vide = possible). Utilisé par le placement automatique (strict) et par les modifications à la main (avertissements).
  */
-function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {}) {
+function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: coIds = null } = {}) {
   // kind absent : celui de la séance existante (ignorePid) ; null : un cours ; 'eval' : une évaluation
   const isEval = (kind === undefined ? st.kinds?.get(ignorePid) : kind) === 'eval';
   const out = [];
@@ -516,6 +570,16 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind } = {})
       && Math.abs(ctx.cfg.days.findIndex((x) => x.key === o.d) - di) < 3 && [...o.atoms].some((x) => mineAtoms.has(x)));
     if (close) add('spacing', 'Même matière, même enseignant et même groupe : il faut 2 jours sans cette matière entre les deux séances (ex. lundi et jeudi).');
   }
+  // Séance commune (rythme « par séance ») : chaque co-intervenant doit être libre et disponible
+  for (const X of coIds || []) {
+    const nm = teacherName(ctx, X);
+    if (units(start, end).some((m) => { const pid = st.busy.get(`T${X}|${w}|${d}|${m}`); return pid !== undefined && pid !== ignorePid; })) out.push(`${nm} (séance commune) a déjà cours à ce moment-là.`);
+    const dx = ctx.drafts.get(X) || {};
+    if (availability(ctx.cfg, dx, d, start, end) === 'unavailable') add('unavailable', `${nm} (séance commune) n’est pas disponible sur ce créneau.`);
+    const wkx = ctx.cfg.weeks.find((x) => x.week === w);
+    const datex = wkx && dateOf(wkx.monday, ctx.cfg.days.findIndex((x) => x.key === d));
+    if (datex && absenceAt(dx.exceptions, datex, start, end)) add('absent', `${nm} (séance commune) est absent(e) ce jour-là.`);
+  }
   // « À placer après N séances de … » (fiche) : les séances visées, des mêmes étudiants, doivent avoir eu lieu avant
   const aft = !isEval && afterTargets(ctx, st, a);
   if (aft) {
@@ -588,7 +652,7 @@ const cfgRoomBusy = (cfg, r, d, start, end) => cfg.slots.some((s) => r.busy?.[sl
  * Meilleurs créneaux pour une séance de `minutes` d'une affectation, semaine w. Renvoie [{ day, start, end, room, score }].
  * strict : seulement ceux qui respectent toutes les règles.
  */
-function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind = null } = {}) {
+function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind = null, co = [] } = {}) {
   const { cfg } = ctx;
   const draft = ctx.drafts.get(a.teacherId) || {};
   const org = draft.organisation || {};
@@ -602,7 +666,7 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
     const from = draft.early8h || ctx.relax?.has('early') ? Math.min(8 * 60, first) : first;
     for (let start = Math.ceil(from / STEP) * STEP; start + minutes <= last; start += STEP) {
       const end = start + minutes;
-      if (check(ctx, st, a, w, d, start, end, null, { kind }).length) continue;
+      if (check(ctx, st, a, w, d, start, end, null, { kind, co }).length) continue;
       const room = freeRoom(ctx, st, rooms.list, w, d, start, end);
       if (rooms.list.length && !room && !ctx.relax?.has('noRoom')) continue;
       const lvl = availability(cfg, draft, d, start, end);
@@ -664,7 +728,7 @@ export function staggerStarts(jobs, atomsOf) {
     bundles.get(k).push(job);
   }
   for (const list of bundles.values()) {
-    const fixed = list.filter((j) => j.plan.custom || j.plan.rhythm === 'biweekly' || j.plan.rhythm === 'block' || need(j) <= 0 || need(j) >= j.wk.length);
+    const fixed = list.filter((j) => j.plan.custom || j.plan.seq || j.plan.rhythm === 'biweekly' || j.plan.rhythm === 'block' || need(j) <= 0 || need(j) >= j.wk.length);
     for (const j of fixed) if (need(j) > 0) addLoad(j, j.order.slice(0, need(j)));
     const free = list.filter((j) => !fixed.includes(j));
     if (!free.length) continue;
@@ -706,7 +770,9 @@ export function generate(campaignId, levelKey, scenario = null) {
   const calIdx = new Map(cfg.weeks.map((w, i) => [w.week, i]));
 
   const ofLevel = ctx.assignments.filter((a) => courses.get(a.courseId)?.semester === level.key);
-  const mine = ofLevel.filter((a) => a.hours > 0);
+  coLinks(ctx);
+  // affectations couvertes par les séances communes d'un coordinateur (rythme « par séance ») : pas placées à part
+  const mine = ofLevel.filter((a) => a.hours > 0 && !ctx.coFollowers.has(a.id));
   const levelIds = new Set(ofLevel.map((a) => a.id));
 
   // Repartir de zéro pour ce niveau, en gardant les séances verrouillées.
@@ -720,6 +786,7 @@ export function generate(campaignId, levelKey, scenario = null) {
   let evals = 0;
 
   const ins = db.prepare('INSERT INTO placements (campaign_id, assignment_id, week, day, slot, room, kind) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  const insCo = db.prepare('INSERT INTO placements (campaign_id, assignment_id, week, day, slot, room, co) VALUES (?, ?, ?, ?, ?, ?, ?)');
   const unplaced = [];
   const warnings = [];
   let placed = 0;
@@ -799,8 +866,10 @@ export function generate(campaignId, levelKey, scenario = null) {
         const active = partners.filter((p) => p.job.remaining - p.done > TOL);
         let best = null;
         let partnerRooms = [];
-        const onDay = (list) => (spec?.day ? list.filter((c) => c.day === spec.day) : list);
-        if (!active.length) [best] = spec?.day ? onDay(candidates(ctx, st, a, w, minutes, { usual })) : candidates(ctx, st, a, w, minutes, { usual, limit: 1 });
+        const co = spec?.co || [];
+        // rythme « par séance » : après la séance précédente
+        const onDay = (list) => list.filter((c) => (!spec?.day || c.day === spec.day) && (spec?.after == null || timeKey(ctx, w, c.day, c.start) >= spec.after));
+        if (!active.length) [best] = spec?.day || spec?.after != null ? onDay(candidates(ctx, st, a, w, minutes, { usual, co })) : candidates(ctx, st, a, w, minutes, { usual, limit: 1, co });
         else {
           // Premier créneau où le meneur ET tous ses partenaires sont libres, chacun avec sa salle.
           for (const c of onDay(candidates(ctx, st, a, w, minutes, { usual }))) {
@@ -823,7 +892,7 @@ export function generate(campaignId, levelKey, scenario = null) {
         if (relaxed) {
           // entorses de ce placement (règles assouplies par le scénario)
           const label = `${job.course.code} ${a.type} ${describe(ctx, a).group}`;
-          check(ctx, st, a, w, best.day, best.start, best.end, null);
+          check(ctx, st, a, w, best.day, best.start, best.end, null, { co });
           const codes = new Set(ctx.lastRelaxed.map((x) => x.code));
           if (job.chosenWeeks && !job.chosenWeeks.includes(w)) codes.add('weeks');
           if (plan.rhythm === 'biweekly' && [...used].some((u) => Math.abs(idx.get(u) - idx.get(w)) === 1)) codes.add('rhythm');
@@ -834,9 +903,10 @@ export function generate(campaignId, levelKey, scenario = null) {
             broken.get(code).items.add(label);
           }
         }
-        const r = ins.run(campaignId, a.id, w, best.day, slot, best.room, null);
-        st.add(a, w, best.day, slot, best.room, Number(r.lastInsertRowid));
-        recs.set(Number(r.lastInsertRowid), { aid: a.id, w, d: best.day, slot, room: best.room, movable: !partners.length });
+        const r = co.length ? insCo.run(campaignId, a.id, w, best.day, slot, best.room, JSON.stringify(co)) : ins.run(campaignId, a.id, w, best.day, slot, best.room, null);
+        st.add(a, w, best.day, slot, best.room, Number(r.lastInsertRowid), null, co);
+        recs.set(Number(r.lastInsertRowid), { aid: a.id, w, d: best.day, slot, room: best.room, movable: !partners.length && !co.length });
+        S.lastKey = timeKey(ctx, w, best.day, best.end);
         active.forEach((p, i) => {
           const rr = ins.run(campaignId, p.job.a.id, w, best.day, slot, partnerRooms[i], null);
           st.add(p.job.a, w, best.day, slot, partnerRooms[i], Number(rr.lastInsertRowid));
@@ -851,6 +921,30 @@ export function generate(campaignId, levelKey, scenario = null) {
         return true;
       };
       const left = () => job.remaining - S.doneH;
+      if (plan.seq) {
+        // Rythme « par séance » : dans l'ordre, une séance par semaine en principe, chacune après la précédente ;
+        // « 1re semaine » / « dernière semaine » sans numéro. Une séance impossible arrête la suite (l'ordre compte).
+        S.seqDone ??= 0;
+        S.seqWeek ??= -1;
+        S.lastKey ??= null;
+        const wk = job.wk;
+        for (let i = S.seqDone; i < plan.seq.length && left() > TOL; i++) {
+          const sp = plan.seq[i];
+          const rest = plan.seq.length - i; // séances restantes : laisser assez de semaines aux suivantes
+          const tail = Math.max(S.seqWeek + 1, 0);
+          const idxs = sp.at === 'first' ? [0] : sp.at === 'last' ? [wk.length - 1]
+            : [...Array.from({ length: Math.max(0, wk.length - tail) }, (_, k) => tail + k).filter((k) => k <= wk.length - rest || k === wk.length - 1),
+              ...(S.seqWeek >= 0 ? [S.seqWeek] : [])];
+          let ok = false;
+          for (const wi of [...new Set(idxs)]) {
+            if (wi < 0 || wi >= wk.length) continue;
+            if (place(wk[wi], { minutes: sp.minutes, co: sp.with, after: S.lastKey })) { S.seqWeek = Math.max(S.seqWeek, wi); ok = true; break; }
+          }
+          if (!ok) break;
+          S.seqDone = i + 1;
+        }
+        return;
+      }
       if (plan.custom) {
         // Rythme personnalisé : exactement les séances prévues, semaine par semaine (dates précises comprises).
         // 2e passage (scénario) : seulement celles qui n'ont pas pu être placées, avec les règles assouplies.
@@ -971,7 +1065,7 @@ export function generate(campaignId, levelKey, scenario = null) {
     for (const job of ordered) runJob(job, false);
     // Passe d'amélioration (toujours dans les règles) : pour un enseignement incomplet, on déplace une séance déjà posée
     // qui occupe le seul créneau possible, si elle peut aller ailleurs la même semaine.
-    for (const job of active) if (job.remaining - job.st.doneH > TOL && !(job.partners || []).length && !job.plan.custom) improved += improveJob(job);
+    for (const job of active) if (job.remaining - job.st.doneH > TOL && !(job.partners || []).length && !job.plan.custom && !job.plan.seq) improved += improveJob(job);
     // 2e passage : seulement le reste, règles du scénario assouplies
     if (sc) {
       ctx.relax = saved.relax; ctx.extraPerWeek = saved.extra;
@@ -1356,8 +1450,10 @@ function placeEvaluations(ctx, st, level, ofLevel, insert, warnings) {
 export function coverage(ctx, levelKey) {
   const level = ctx.levels.find((l) => l.level === levelKey);
   const hours = new Map();
-  for (const p of db.prepare("SELECT assignment_id AS id, slot FROM placements WHERE campaign_id = ? AND (kind IS NULL OR kind <> 'eval')").all(ctx.campaign.id)) {
+  const links = coLinks(ctx);
+  for (const p of db.prepare("SELECT assignment_id AS id, slot, co FROM placements WHERE campaign_id = ? AND (kind IS NULL OR kind <> 'eval')").all(ctx.campaign.id)) {
     hours.set(p.id, (hours.get(p.id) || 0) + slotHours(p.slot));
+    for (const X of coOf(p)) { const bx = links.get(`${p.id}|${X}`); if (bx) hours.set(bx, (hours.get(bx) || 0) + slotHours(p.slot)); }
   }
   return ctx.assignments
     .filter((a) => ctx.courses.get(a.courseId)?.semester === level?.key && a.hours > 0)
@@ -1393,7 +1489,8 @@ export function blockOverlaps(ctx, blockId) {
 /** Règles enfreintes si la séance placementId (0 = nouvelle) était à (w, d, slot, room). Vide = possible. */
 export function conflictsFor(ctx, placementId, a, w, d, slot, room, kind) {
   const st = fullState(ctx);
-  return check(ctx, st, a, w, d, toMin(slotStart(slot)), toMin(slotEnd(slot)), room, { ignorePid: placementId || 0, kind });
+  const co = placementId ? coOf(db.prepare('SELECT co FROM placements WHERE id = ?').get(placementId)) : [];
+  return check(ctx, st, a, w, d, toMin(slotStart(slot)), toMin(slotEnd(slot)), room, { ignorePid: placementId || 0, kind, co });
 }
 
 /** Règles enfreintes par chacune des séances données (un seul calcul d'occupation pour toutes). */
@@ -1403,7 +1500,7 @@ export function conflictsMany(ctx, placements) {
   for (const p of placements) {
     const a = st.byId.get(p.assignment_id);
     if (!a) continue;
-    out.set(p.id, check(ctx, st, a, p.week, p.day, toMin(slotStart(p.slot)), toMin(slotEnd(p.slot)), p.room, { ignorePid: p.id }));
+    out.set(p.id, check(ctx, st, a, p.week, p.day, toMin(slotStart(p.slot)), toMin(slotEnd(p.slot)), p.room, { ignorePid: p.id, co: coOf(p) }));
   }
   return out;
 }
@@ -1467,7 +1564,7 @@ export function slotOptions(ctx, placementId, { ignoreWishes = false } = {}) {
         let room = p.room && !rooms.none ? p.room : null;
         if (room && units(start, end).some((m) => { const pid = st.busy.get(`R${room}|${p.week}|${d}|${m}`); return pid !== undefined && pid !== p.id; })) room = null;
         if (!room && rooms.list.length) room = freeRoom(ctx, st, rooms.list, p.week, d, start, end);
-        const problems = check(ctx, st, a, p.week, d, start, end, room, { ignorePid: p.id });
+        const problems = check(ctx, st, a, p.week, d, start, end, room, { ignorePid: p.id, co: coOf(p) });
         out.push({ day: d, start, end, slot: spanOf(start, minutes), teacher, students, wish, room, ok: problems.length === 0, problems });
       }
     }
@@ -1545,7 +1642,7 @@ export function exportRows(campaignId, levelKey, { perSession = false } = {}) {
   // Créneaux consécutifs d'une même séance (bloc de 3 h, 4 h…) → une seule séance, de la 1re heure à la dernière.
   const sessions = new Map();
   for (const p of db.prepare('SELECT * FROM placements WHERE campaign_id = ?').all(campaignId)) {
-    const k = `${p.assignment_id}|${p.week}|${p.day}|${p.room || ''}|${p.kind || ''}`;
+    const k = `${p.assignment_id}|${p.week}|${p.day}|${p.room || ''}|${p.kind || ''}|${p.co || ''}`;
     if (!sessions.has(k)) sessions.set(k, []);
     sessions.get(k).push(p);
   }
@@ -1566,10 +1663,10 @@ export function exportRows(campaignId, levelKey, { perSession = false } = {}) {
   for (const p of blocks) {
     const a = byId.get(p.assignment_id);
     if (!a) continue;
-    const d = describe(ctx, a);
+    const d = describeSession(ctx, a, p);
     const lvl = levelOfSem.get(d.semester);
     if (levelKey && levelKey !== 'all' && lvl !== levelKey) continue;
-    const key = perSession ? `${p.id}` : `${a.id}|${p.day}|${p.slot}|${p.room || ''}|${p.kind || ''}`;
+    const key = perSession ? `${p.id}` : `${a.id}|${p.day}|${p.slot}|${p.room || ''}|${p.kind || ''}|${p.co || ''}`;
     if (!rows.has(key)) rows.set(key, { ...d, level: lvl, email: ctx.teachers.get(a.teacherId)?.email || '', hpAudience: hp.audience(a), teacherCode: hp.teacherCode(a.teacherId), promoCode: hp.promoCode(a), groupCode: hp.groupCode(a), day: p.day, slot: p.slot, room: p.room, kind: p.kind || null, weeks: [] });
     rows.get(key).weeks.push(p.week);
   }

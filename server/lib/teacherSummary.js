@@ -32,9 +32,10 @@ export function summaryData(campaignId, teacherId = null) {
     const t = ctx.teachers.get(id);
     if (!t) continue;
     const mine = ctx.assignments.filter((a) => a.teacherId === id);
-    const rows = placements.filter((p) => byId.get(p.assignment_id)?.teacherId === id).map((p) => {
+    // ses séances, et les séances communes d'un coordinateur où il est co-intervenant
+    const rows = placements.filter((p) => byId.get(p.assignment_id) && (byId.get(p.assignment_id).teacherId === id || P.coOf(p).includes(id))).map((p) => {
       const a = byId.get(p.assignment_id);
-      const d = P.describe(ctx, a);
+      const d = P.describeSession(ctx, a, p);
       const w = weekBy.get(p.week);
       const start = toMin(p.slot.slice(0, 5));
       const end = toMin(p.slot.slice(6));
@@ -42,6 +43,7 @@ export function summaryData(campaignId, teacherId = null) {
         date: w ? P.dateOf(w.monday, dayIdx.get(p.day) || 0) : '', week: p.week, day: dayLabel.get(p.day) || p.day,
         start, end, hours: (end - start) / 60, code: d.code, title: d.title, type: d.type, group: d.group.startsWith(d.semester) ? d.group : `${d.semester} · ${d.group}`,
         room: P.isOnline(ctx, a) ? 'En ligne' : p.room || '', eval: p.kind === 'eval',
+        with: a.teacherId === id ? d.co.map((x) => x.name).join(', ') : [P.describe(ctx, a).teacher, ...d.co.filter((x) => x.id !== id).map((x) => x.name)].join(', '),
       };
     }).sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : x.start - y.start));
     // totaux par enseignement (hors évaluations, comme le service)
@@ -83,7 +85,7 @@ export function summaryHtml(data) {
       const sep = r.week !== lastWeek ? `<tr class="wk"><td colspan="7">Semaine ${r.week}</td></tr>` : '';
       lastWeek = r.week;
       return `${sep}<tr${r.eval ? ' class="ev"' : ''}><td>${esc(r.day)} ${frDate(r.date)}</td><td class="n">${hhmm(r.start)}–${hhmm(r.end)}</td><td class="n">${fmtH(r.hours)}</td>
-        <td><b>${esc(r.code)}</b> ${esc(r.title)}</td><td>${r.eval ? 'Évaluation' : esc(r.type)}</td><td>${esc(r.group)}</td><td>${esc(r.room) || '<span class="muted">—</span>'}</td></tr>`;
+        <td><b>${esc(r.code)}</b> ${esc(r.title)}${r.with ? ` <span class="muted">· avec ${esc(r.with)}</span>` : ''}</td><td>${r.eval ? 'Évaluation' : esc(r.type)}</td><td>${esc(r.group)}</td><td>${esc(r.room) || '<span class="muted">—</span>'}</td></tr>`;
     }).join('');
     return `<section class="page">
   <header><h1>${esc(t.name)}</h1><p>${esc(data.campaign)} · ${esc(t.email || '')}</p></header>
@@ -138,7 +140,7 @@ export async function summaryXlsx(data) {
   for (const t of data.teachers) {
     for (const r of t.rows) {
       all.addRow({ teacher: t.name, week: r.week, date: frDate(r.date), day: r.day, start: hhmm(r.start), end: hhmm(r.end), hours: Math.round(r.hours * 100) / 100,
-        code: r.code, title: r.title, type: r.type, group: r.group, room: r.room, nature: r.eval ? 'Évaluation' : 'Cours' });
+        code: r.code, title: r.with ? `${r.title} (avec ${r.with})` : r.title, type: r.type, group: r.group, room: r.room, nature: r.eval ? 'Évaluation' : 'Cours' });
     }
     for (const c of t.courses) {
       recap.addRow({ teacher: t.name, code: c.code, title: c.title, type: c.type, groups: [...new Set(c.groups)].join(', '), sessions: c.sessions,

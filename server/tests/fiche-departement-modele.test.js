@@ -198,3 +198,22 @@ test('2.6.16 : modèle de l’application — rythme personnalisé relu à l’i
   assert.deepEqual(iv.schedule, schedule.map((e) => ({ ...e, group: null })));
   assert.equal(iv.hoursPerGroup, 4.5);
 });
+
+test('2.6.18 : modèle de l’application — rythme « par séance » relu à l’identique (co-intervenants reliés)', async () => {
+  const c = R.getCurrentCampaign();
+  const courses = R.getCourses(c.id, { activeOnly: true });
+  const r101 = courses.find((x) => x.code === 'R1.01');
+  const id = Number(db.prepare("INSERT INTO teachers (last_name, first_name, email) VALUES ('SEQUENCE', 'Coordo', 'coordo@exemple.fr')").run().lastInsertRowid);
+  const x = Number(db.prepare("INSERT INTO teachers (last_name, first_name, email) VALUES ('COMMUN', 'Intervenant', 'commun@exemple.fr')").run().lastInsertRowid);
+  const tw = c.config.weeks.filter((w) => w.kind === 'teaching');
+  const sessionPlan = [{ hours: 3, with: [x], at: 'first' }, { hours: 1.5, with: [], at: 'any' }, { hours: 2, with: [x], at: 'last' }];
+  R.saveDraft(id, c.id, { wishes: [{ courseId: r101.id, coTeacherIds: [x], interventions: [{ type: 'CM', groups: [], anyGroups: null, hoursPerGroup: 6.5, sessionLength: 1.5, rhythm: 'custom', customMode: 'sessions', sessionPlan, weeks: [tw[0].week, tw[1].week, tw[2].week], anyWeeks: false }] }] }, c.config);
+  const r = await api('GET', `/api/admin/excel/fiche.xlsx?teacherId=${id}`);
+  assert.equal(r.status, 200);
+  const p = await parseFicheWorkbook(r.body, { campaign: c, courses, allCourses: R.getCourses(c.id) });
+  const iv = p.draft.wishes.find((w) => w.courseId === r101.id).interventions[0];
+  assert.equal(iv.customMode, 'sessions');
+  assert.deepEqual(iv.sessionPlan, sessionPlan);
+  assert.deepEqual(iv.weeks, [tw[0].week, tw[1].week, tw[2].week]);
+  assert.equal(iv.hoursPerGroup, 6.5);
+});

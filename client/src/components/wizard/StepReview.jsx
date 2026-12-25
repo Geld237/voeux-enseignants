@@ -1,6 +1,6 @@
 /** Étape « Validation » : problèmes restants, récapitulatif et progression semaine par semaine. */
 import {
-  EVALUATION_KINDS, ROOM_NEEDS, RHYTHMS, scheduleToText, absenceLabel, equivalentTD, fmtH, formatWeeks, groupCount, interventionHours,
+  EVALUATION_KINDS, ROOM_NEEDS, RHYTHMS, scheduleToText, sessionPlanText, absenceLabel, equivalentTD, fmtH, formatWeeks, groupCount, interventionHours,
   sessionsPerGroup, slotKey, weeklyLoad,
 } from '@shared/schemas.js';
 import { Alert, Card } from '../ui.jsx';
@@ -69,7 +69,7 @@ export default function StepReview({ draft, config, courses, teacher, validation
                       <p key={iv.type} className="text-slate-600">
                         <strong>{iv.type}</strong> · {iv.type === 'CM' ? 'promotion' : iv.groups.length ? iv.groups.join(', ') : `${groupCount(iv)} groupe(s) au choix`}
                         {' · '}{sessionsPerGroup(iv)} × {fmtH(iv.sessionLength)}{iv.type !== 'CM' ? ' par groupe' : ''} = {fmtH(interventionHours(iv))}
-                        {iv.rhythm === 'custom' ? ` · rythme personnalisé : ${scheduleToText(iv.schedule)}` : <>
+                        {iv.rhythm === 'custom' && iv.customMode === 'sessions' ? ` · ${iv.anyWeeks ? 'semaines indifférentes' : formatWeeks(iv.weeks, config)} · par séance : ${sessionPlanText(iv.sessionPlan, (id) => { const c = colleagues.find((x) => x.id === id); return c ? `${c.lastName} ${c.firstName}` : 'un collègue'; })}` : iv.rhythm === 'custom' ? ` · rythme personnalisé : ${scheduleToText(iv.schedule)}` : <>
                           {' · '}{iv.anyWeeks ? 'semaines indifférentes' : formatWeeks(iv.weeks, config)}
                           {iv.rhythm !== 'weekly' ? ` · ${RHYTHMS[iv.rhythm].toLowerCase()}` : ''}</>}
                       </p>

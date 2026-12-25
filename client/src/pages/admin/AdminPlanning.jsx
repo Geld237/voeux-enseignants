@@ -226,7 +226,7 @@ export default function AdminPlanning() {
   const tabNames = filterNames(filter, data.groups || []);
   const inTab = (group, shared) => !tabNames || tabNames.has(group) || (shared || []).some((n) => tabNames.has(n));
   const matchesRoom = (s) => !roomF || data.room || (roomF === '-' ? !s.room : s.room === roomF);
-  const matches = (s) => matchesRoom(s) && (!filter || (filter.startsWith('t:') ? String(s.teacherId) === filter.slice(2) : inTab(s.group, data.audience?.[s.id])));
+  const matches = (s) => matchesRoom(s) && (!filter || (filter.startsWith('t:') ? String(s.teacherId) === filter.slice(2) || (s.co || []).some((x) => String(x.id) === filter.slice(2)) : inTab(s.group, data.audience?.[s.id])));
   // Infos de l'onglet sélectionné : « À placer » et décompte des heures limités à ce qui le concerne
   const matchesA = (a) => !filter || (filter.startsWith('t:') ? String(a.teacherId) === filter.slice(2) : inTab(a.group, data.assignmentGroups?.[a.assignmentId]));
   const wIdx = data.weeks.findIndex((w) => w.week === data.week);
