@@ -417,7 +417,8 @@ function hpConfig() {
   return P.HP_DEFAULT;
 }
 router.get('/planning/export-config', (_req, res) => {
-  res.json({ config: hpConfig(), recommended: P.HP_RECOMMENDED, columns: Object.entries(P.HP_COLUMNS).map(([key, c]) => ({ key, label: c.label })) });
+  const ctx = P.loadContext(campaignOf().id);
+  res.json({ config: hpConfig(), recommended: P.HP_RECOMMENDED, byCode: P.HP_BY_CODE, week1Default: P.hpWeek1Default(ctx.cfg), columns: Object.entries(P.HP_COLUMNS).map(([key, c]) => ({ key, label: c.label })) });
 });
 /** Correspondance avec la base Hyperplanning : promotions, groupes, codes des enseignants. */
 router.get('/planning/hp-map', (_req, res) => res.json(hpMapView(P.loadContext(campaignOf().id))));
@@ -436,6 +437,7 @@ router.put('/planning/export-config', (req, res) => {
     columns: z.array(z.enum(Object.keys(P.HP_COLUMNS))).min(1, 'Choisissez au moins une colonne').max(30),
     separator: z.enum([';', ',', '\t']),
     perSession: z.boolean(),
+    week1: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null), // lundi de la semaine 1 Hyperplanning
   }), req.body, res);
   if (!cfg) return;
   cfg.columns = [...new Set(cfg.columns)];
@@ -450,11 +452,12 @@ router.get('/planning/hyperplanning.csv', (req, res) => {
     const cols = [...new Set(String(req.query.columns).split(',').filter((k) => P.HP_COLUMNS[k]))];
     if (cols.length) cfg = { ...cfg, columns: cols, perSession: req.query.perSession === '1' };
   }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(req.query.week1 || ''))) cfg = { ...cfg, week1: String(req.query.week1) };
   const askedSep = { semicolon: ';', comma: ',', tab: '\t' }[req.query.sep];
   if (askedSep) cfg = { ...cfg, separator: askedSep };
   const level = String(req.query.level || 'all');
   if (level !== 'all' && !P.loadContext(c.id).levels.some((l) => l.level === level)) return res.status(422).json({ error: 'invalid', message: 'Niveau inconnu.' });
-  const rows = P.exportRows(c.id, level, { perSession: cfg.perSession });
+  const rows = P.exportRows(c.id, level, { perSession: cfg.perSession, week1: cfg.week1 });
   const cols = cfg.columns.map((k) => P.HP_COLUMNS[k]);
   const sep = cfg.separator;
   const cell = (v) => {

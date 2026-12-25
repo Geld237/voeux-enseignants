@@ -16,7 +16,7 @@
  */
 import { db } from '../db/connection.js';
 import * as R from './responses.js';
-import { normalizeDraft, slotKey, cmAudience, cmPart, timetableRules, fmtH, weekOfDate, absenceAt, absenceLabel } from '../../shared/schemas.js';
+import { normalizeDraft, slotKey, cmAudience, cmPart, timetableRules, fmtH, weekOfDate, absenceAt, absenceLabel, ROOM_NEEDS, EVALUATION_KINDS } from '../../shared/schemas.js';
 import { safeJson } from './safe.js';
 import { hpResolver } from './hpMap.js';
 import { activeSemesters, weekOutside } from '../../shared/levels.js';
@@ -1631,6 +1631,40 @@ const hpDuration = (s) => {
 };
 const frDate = (iso) => iso.split('-').reverse().join('/');
 
+/**
+ * Ce qui accompagne une ligne d'import Hyperplanning : codes des enseignants (co-intervenants compris) et le Mémo —
+ * agent à créer (enseignant sans code Hyperplanning), demande de salle (amphi, salle informatique, grande salle,
+ * n° demandés par l'enseignant), contrôle commun.
+ */
+function hpNotes(ctx, hp, a, p) {
+  const ids = [a.teacherId, ...coOf(p)];
+  const notes = [];
+  const missing = ids.filter((id) => !hp.teacherCode(id));
+  for (const id of missing) {
+    const t = ctx.teachers.get(id);
+    notes.push(`Agent à créer dans Hyperplanning : ${teacherHpName(ctx, id)}${t?.email ? ` (${t.email})` : ''}`);
+  }
+  const { wish } = wishFor(ctx.drafts.get(a.teacherId), a);
+  const course = ctx.courses.get(a.courseId);
+  const wantedRooms = (wish?.preferredRooms || []).filter(Boolean);
+  const needs = (wish?.rooms || []).filter((r) => r !== 'online' && r !== 'projector');
+  if ((wish?.rooms || []).includes('online')) notes.push('Cours en ligne : pas de salle');
+  else {
+    const kinds = [...(a.type === 'CM' ? ['Amphi'] : []), ...needs.map((r) => ROOM_NEEDS[r])];
+    // un CM déjà placé dans une salle, sans demande particulière de la fiche : rien à signaler
+    if ((kinds.length || wantedRooms.length || wish?.roomNote) && !(p.room && !needs.length && !wantedRooms.length && !wish?.roomNote)) {
+      notes.push(`Salle demandée : ${[kinds.join(', '), wantedRooms.length ? `n° ${wantedRooms.join(', ')}` : '', wish?.roomNote].filter(Boolean).join(' — ')}${p.room ? ` (placée : ${p.room})` : ''}`);
+    }
+  }
+  const ev = wish?.evaluation;
+  if (ev && (ev.kind === 'common' || ev.kind === 'oral')) {
+    const what = `${EVALUATION_KINDS[ev.kind]}${ev.duration ? `, ${fmtH(ev.duration)}` : ''}${ev.weeks?.length ? `, S${ev.weeks.join(', S')}` : ''}${ev.note ? ` — ${ev.note}` : ''}`;
+    notes.push(p.kind === 'eval' ? `${what}` : `${ev.kind === 'common' ? 'Contrôle commun prévu' : 'Soutenances prévues'} : ${what.replace(/^[^,]*,?\s*/, '')}`);
+  } else if (p.kind === 'eval') notes.push('Évaluation');
+  if (course?.kind === 'SAE' && coOf(p).length) notes.push(`Co-enseignement : ${coOf(p).map((id) => teacherHpName(ctx, id)).join(', ')}`);
+  return { allCodes: ids.map((id) => hp.teacherCode(id)).filter(Boolean).join(', '), wantedRooms, memo: notes.join(' | ') };
+}
+
 /** label : ce que voit l'équipe ; header : l'en-tête écrit dans le fichier. */
 export const HP_COLUMNS = {
   matiere: { label: 'Matière (code Apogée, ex. VGER101 ; sinon code du programme)', header: 'Matière', get: (r) => r.apogee || r.code },
@@ -1657,16 +1691,35 @@ export const HP_COLUMNS = {
   premiere: { label: 'Date de la 1re séance', header: 'Première séance', get: (r) => frDate(r.firstDate) },
   derniere: { label: 'Date de la dernière séance', header: 'Dernière séance', get: (r) => frDate(r.lastDate) },
   nb: { label: 'Nombre de séances', header: 'Nombre de séances', get: (r) => r.weeks.length },
+  enseignantUid: { label: 'Enseignant – code Hyperplanning (UID-Identifiant) ; vide si pas de code (voir Mémo)', header: 'Enseignant', get: (r) => r.teacherCode },
+  enseignants: { label: 'Enseignants – codes Hyperplanning, co-intervenants compris (séparés par une virgule)', header: 'Enseignants', get: (r) => r.allCodes },
+  salleDemandee: { label: 'Salle – salle placée, sinon n° demandé(s) par l’enseignant', header: 'Salle', get: (r) => r.room || r.wantedRooms[0] || '' },
+  semainesHp: { label: 'Semaines – numérotation Hyperplanning (1 = 1re semaine du calendrier)', header: 'Semaines', get: (r) => r.hpWeeks.join(',') },
+  memo: { label: 'Mémo – agent à créer, demande de salle (amphi, salle info, grande salle, n°), contrôle commun', header: 'Mémo', get: (r) => r.memo },
 };
 export const HP_RECOMMENDED = ['matiere', 'libelle', 'type', 'enseignant', 'hpPromotion', 'codeEtape', 'salle', 'jour', 'debut', 'duree', 'semaines', 'nb'];
-export const HP_DEFAULT = { columns: HP_RECOMMENDED, separator: ';', perSession: false };
+/** Format de l'import Hyperplanning de l'IUT : enseignant par son code, Mémo pour ce qui reste à créer ou à réserver. */
+export const HP_BY_CODE = ['matiere', 'libelle', 'type', 'enseignantUid', 'hpPromotion', 'codeEtape', 'salleDemandee', 'jour', 'debut', 'duree', 'semainesHp', 'nb', 'memo'];
+export const HP_DEFAULT = { columns: HP_RECOMMENDED, separator: ';', perSession: false, week1: null };
+
+/** Lundi de la semaine 1 du calendrier Hyperplanning, par défaut : la semaine du 1er septembre de l'année universitaire. */
+export function hpWeek1Default(cfg) {
+  const first = cfg.weeks[0]?.monday;
+  if (!first) return null;
+  const y = Number(first.slice(0, 4)) - (Number(first.slice(5, 7)) < 8 ? 1 : 0);
+  const d = new Date(Date.UTC(y, 8, 1));
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+  return d.toISOString().slice(0, 10);
+}
 
 /**
  * Lignes d'export : une ligne par cours régulier (même affectation, jour, heure, salle) avec la liste
  * des semaines — c'est ce qu'attend l'import « cours » d'Hyperplanning. perSession : une ligne par séance.
  */
-export function exportRows(campaignId, levelKey, { perSession = false } = {}) {
+export function exportRows(campaignId, levelKey, { perSession = false, week1 = null } = {}) {
   const ctx = loadContext(campaignId);
+  const w1 = Date.parse(`${week1 || hpWeek1Default(ctx.cfg)}T00:00:00Z`);
+  const hpWeek = (w) => { const m = ctx.cfg.weeks.find((x) => x.week === w)?.monday; return m && Number.isFinite(w1) ? Math.round((Date.parse(`${m}T00:00:00Z`) - w1) / 6048e5) + 1 : w; };
   const levelOfSem = new Map(ctx.levels.map((l) => [l.key, l.level]));
   const byId = new Map(ctx.assignments.map((a) => [a.id, a]));
   const weekBy = new Map(ctx.cfg.weeks.map((w, i) => [w.week, { ...w, i }]));
@@ -1699,13 +1752,14 @@ export function exportRows(campaignId, levelKey, { perSession = false } = {}) {
     const lvl = levelOfSem.get(d.semester);
     if (levelKey && levelKey !== 'all' && lvl !== levelKey) continue;
     const key = perSession ? `${p.id}` : `${a.id}|${p.day}|${p.slot}|${p.room || ''}|${p.kind || ''}|${p.co || ''}`;
-    if (!rows.has(key)) rows.set(key, { ...d, level: lvl, email: ctx.teachers.get(a.teacherId)?.email || '', hpAudience: hp.audience(a), teacherCode: hp.teacherCode(a.teacherId), promoCode: hp.promoCode(a), groupCode: hp.groupCode(a), day: p.day, slot: p.slot, room: p.room, kind: p.kind || null, weeks: [] });
+    if (!rows.has(key)) rows.set(key, { ...d, level: lvl, email: ctx.teachers.get(a.teacherId)?.email || '', hpAudience: hp.audience(a), teacherCode: hp.teacherCode(a.teacherId), promoCode: hp.promoCode(a), groupCode: hp.groupCode(a), day: p.day, slot: p.slot, room: p.room, kind: p.kind || null, weeks: [], ...hpNotes(ctx, hp, a, p) });
     rows.get(key).weeks.push(p.week);
   }
   const out = [...rows.values()];
   for (const r of out) {
     r.weeks.sort((x, y) => (weekBy.get(x)?.i ?? 0) - (weekBy.get(y)?.i ?? 0));
     const date = (w) => (weekBy.get(w) ? dateOf(weekBy.get(w).monday, dayIdx.get(r.day) || 0) : '');
+    r.hpWeeks = r.weeks.map(hpWeek);
     r.firstDate = date(r.weeks[0]);
     r.lastDate = date(r.weeks.at(-1));
   }

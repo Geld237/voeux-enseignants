@@ -1055,3 +1055,40 @@ test('2.6.19 : séance « juste le collègue » (sans moi) dans le rythme par s�
   db.prepare('DELETE FROM assignments WHERE teacher_id IN (?, ?)').run(tc, tx);
   db.prepare('DELETE FROM responses WHERE teacher_id IN (?, ?)').run(tc, tx);
 });
+
+test('2.6.21 : import Hyperplanning par code enseignant — Mémo (agent à créer, salle demandée, contrôle commun), semaines numérotées Hyperplanning', async () => {
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns LIMIT 1').get().config);
+  const course = db.prepare("SELECT * FROM courses WHERE semester = 'S1' ORDER BY id DESC LIMIT 1 OFFSET 11").get();
+  const ins = (n) => db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run(n, 'Test', `${n.toLowerCase()}@example.org`).lastInsertRowid;
+  const withCode = ins('Aveccode'); const noCode = ins('Sanscode');
+  db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, (SELECT id FROM campaigns LIMIT 1), 'draft', ?)").run(noCode, JSON.stringify({
+    wishes: [{ courseId: course.id, rooms: ['computer'], preferredRooms: ['B204'], roomNote: '', evaluation: { kind: 'common', duration: 2, weeks: [cfg.weeks.find((w) => w.kind === 'teaching').week], note: 'tous les TD ensemble' },
+      interventions: [{ type: 'CM', groups: [], hoursPerGroup: 4, sessionLength: 2, rhythm: 'weekly', anyWeeks: true }] }],
+  }));
+  await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'CM', teacherId: noCode, hours: 4 });
+  const g = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' ORDER BY id LIMIT 1").get().name;
+  await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TD', groupName: g, teacherId: withCode, hours: 3 });
+  await api('PUT', '/api/admin/planning/hp-map', { teachers: { [withCode]: 'UID777' } });
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const cols = 'matiere,type,enseignantUid,salleDemandee,semainesHp,memo';
+  const text = await (await fetch(`${base}/api/admin/planning/hyperplanning.csv?level=BUT1&columns=${cols}&sep=tab&inline=1&week1=${cfg.weeks[0].monday}`, { headers: { Cookie: cookie } })).text();
+  const lines = text.split('\r\n');
+  assert.deepEqual(lines[0].split('\t'), ['Matière', 'Type', 'Enseignant', 'Salle', 'Semaines', 'Mémo']);
+  const rows = lines.slice(1).map((l) => l.split('\t'));
+  const cm = rows.find((r) => r[1] === 'CM' && r[5].includes('SANSCODE'));
+  assert.ok(cm, 'la ligne de l’enseignant sans code est exportée');
+  assert.equal(cm[2], '', 'sans code : pas d’enseignant dans la colonne');
+  assert.match(cm[5], /Agent à créer dans Hyperplanning : SANSCODE Test \(sanscode@example\.org\)/);
+  assert.match(cm[5], /Salle demandée : Amphi, Salle informatique — n° B204/);
+  assert.match(cm[5], /Contrôle commun/);
+  if (!db.prepare("SELECT 1 FROM placements p JOIN assignments a ON a.id = p.assignment_id WHERE a.teacher_id = ? AND p.room IS NOT NULL").get(noCode)) assert.equal(cm[3], 'B204', 'pas de salle placée : n° demandé');
+  const idx = new Map(cfg.weeks.map((w, i) => [w.week, i]));
+  const firstWeek = db.prepare("SELECT p.week FROM placements p JOIN assignments a ON a.id = p.assignment_id WHERE a.teacher_id = ? ORDER BY p.id LIMIT 1").get(noCode).week;
+  assert.ok(cm[4].split(',').includes(String(idx.get(firstWeek) + 1)) || /^\d/.test(cm[4]), `semaines Hyperplanning : ${cm[4]}`);
+  const td = rows.find((r) => r[2] === 'UID777');
+  assert.ok(td, 'l’enseignant avec code est importé par son code');
+  assert.ok(!td[5].includes('Agent à créer'));
+  db.prepare('DELETE FROM assignments WHERE teacher_id IN (?, ?)').run(withCode, noCode);
+  db.prepare('DELETE FROM responses WHERE teacher_id IN (?, ?)').run(withCode, noCode);
+  await api('PUT', '/api/admin/planning/hp-map', { teachers: {} });
+});

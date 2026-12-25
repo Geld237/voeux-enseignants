@@ -31,8 +31,8 @@ export default function AdminHyperplanning() {
 
   const cfg = data?.config;
   // Copier-coller et fichier .txt : toujours en tabulations (ce qu'attend Hyperplanning) ; le CSV suit le séparateur choisi.
-  const query = (lvl, sep) => cfg && `level=${lvl}&columns=${cfg.columns.join(',')}&sep=${SEP_KEY[sep]}&perSession=${cfg.perSession ? 1 : 0}`;
-  const previewKey = cfg ? `${level}|${cfg.columns.join(',')}|${cfg.perSession}|${previewTick}` : '';
+  const query = (lvl, sep) => cfg && `level=${lvl}&columns=${cfg.columns.join(',')}&sep=${SEP_KEY[sep]}&perSession=${cfg.perSession ? 1 : 0}${cfg.week1 ? `&week1=${cfg.week1}` : ''}`;
+  const previewKey = cfg ? `${level}|${cfg.columns.join(',')}|${cfg.perSession}|${cfg.week1}|${previewTick}` : '';
   useEffect(() => {
     if (!cfg) return;
     let stop = false;
@@ -106,10 +106,11 @@ export default function AdminHyperplanning() {
             <li>Dans Hyperplanning (client, avec le droit de modifier), ouvrez <b>n’importe quel affichage de l’onglet Plannings</b> (par exemple la liste des cours).</li>
             <li>Faites <b>Ctrl+V</b> : la fenêtre d’import s’ouvre.</li>
             <li>En haut, choisissez le type de données <b>Cours</b>. Séparateur de champ : <b>Tabulation</b>. Cochez <b>Ne pas importer la 1re ligne</b> (les titres).</li>
-            <li>Associez chaque colonne : Matière › code, Libellé › Matière › libellé, <b>Type</b>, Enseignant › nom, <b>Promotion</b> › nom
+            <li>Associez chaque colonne : Matière › code (UID-Identifiant), Libellé › Matière › libellé, <b>Type</b>, Enseignant › <b>UID-Identifiant</b> (format par code)
+              ou › nom, <b>Promotion</b> › nom
               (les groupes sont déjà écrits &lt;PROMOTION&gt;&lt;PARTITION&gt;GROUPE), <b>Code promotion › Promotion › code</b>
               (c’est lui qui distingue vos promotions de celles d’un autre institut), Salle › nom, Jour, Heure début, Durée,
-              <b>Période - Semaines</b>, Nombre de séances du cours. Les lignes restent en rouge tant qu’un champ obligatoire manque.</li>
+              <b>Période - Semaines</b>, Nombre de séances du cours, <b>Mémo</b>. Les lignes restent en rouge tant qu’un champ obligatoire manque.</li>
             <li>Cliquez sur <b>Importer</b> (Hyperplanning passe en usage exclusif), lisez le rapport, puis <b>enregistrez le format</b> : la prochaine fois,
               il suffira de le rouvrir.</li>
           </ol>
@@ -146,13 +147,36 @@ export default function AdminHyperplanning() {
             <h2 className="font-semibold">Colonnes du fichier</h2>
             <p className="text-sm text-slate-600">Choisissez les colonnes et leur ordre pour qu’elles correspondent à votre format d’import Hyperplanning.</p>
           </div>
+          <div className="flex flex-wrap gap-2">
+          {data.byCode && cfg.columns.join() !== data.byCode.join() && (
+            <Button size="sm" onClick={() => set({ columns: data.byCode, perSession: false })}
+              title="Matière, Libellé, Type, Enseignant (code), Promotion, Code promotion, Salle, Jour, Heure de début, Durée, Semaines (numérotation Hyperplanning), Nombre de séances, Mémo">
+              Format import par code enseignant (avec Mémo)
+            </Button>
+          )}
           {data.recommended && cfg.columns.join() !== data.recommended.join() && (
             <Button size="sm" variant="secondary" onClick={() => set({ columns: data.recommended, perSession: false })}
               title="Matière, Libellé, Type, Enseignant, Promotion (groupes au format Hyperplanning), Salle, Jour, Heure début, Durée, Semaines, Nombre de séances">
-              Format recommandé pour Hyperplanning
+              Format par nom d’enseignant
             </Button>
           )}
+          </div>
         </div>
+        {cfg.columns.includes('semainesHp') && (
+          <label className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm">
+            <span>Semaine 1 du calendrier Hyperplanning : la semaine du lundi</span>
+            <input type="date" className="rounded-md bg-white px-2 py-1 ring-1 ring-slate-300" value={cfg.week1 || data.week1Default || ''}
+              onChange={(e) => set({ week1: e.target.value || null })} />
+            <span className="text-[12.5px] text-slate-500">(par défaut, la semaine du 1er septembre ; vérifiez dans Hyperplanning › Paramètres › Calendrier)</span>
+          </label>
+        )}
+        {cfg.columns.includes('memo') && (
+          <p className="rounded-lg bg-blue-50 px-3 py-2 text-[13px] text-blue-950">
+            <b>Mémo</b> : « Agent à créer dans Hyperplanning : NOM Prénom (e-mail) » pour un enseignant sans code (la ligne est importée quand même,
+            sans enseignant) ; « Salle demandée : Amphi / Salle informatique / Grande salle — n° … » d’après la fiche ; « Contrôle commun » avec
+            sa durée et sa semaine. Associez cette colonne à la rubrique <b>Mémo</b>.
+          </p>
+        )}
         <ol className="space-y-1">
           {cfg.columns.map((k, i) => (
             <li key={k} className="flex items-center gap-2 rounded-lg bg-slate-50 px-2 py-1 text-sm">
@@ -243,10 +267,15 @@ function HpMapCard({ onSaved }) {
         ))}
       </div>
       <details className="rounded-lg bg-slate-50 p-3">
-        <summary className="cursor-pointer text-[13px] font-semibold text-slate-700">Codes des enseignants dans Hyperplanning (facultatif)</summary>
-        <p className="mt-1 text-[12.5px] text-slate-500">Saisissez le code de chaque enseignant si vous voulez l’envoyer dans le fichier (colonne « Code enseignant »). Vide : rien n’est envoyé.</p>
+        <summary className="cursor-pointer text-[13px] font-semibold text-slate-700">
+          Codes des enseignants dans Hyperplanning — {view.teachers.filter((t) => !val('teachers', t, t.id)).length} sans code
+        </summary>
+        <p className="mt-1 text-[12.5px] text-slate-500">
+          Le code (UID-Identifiant) de chaque enseignant dans Hyperplanning, pour l’import par code. Sans code : la ligne est importée sans
+          enseignant et le Mémo demande la création de l’agent, avec son nom et son e-mail.
+        </p>
         <div className="mt-2 grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
-          {view.teachers.map((t) => (
+          {[...view.teachers].sort((x, y) => Number(Boolean(val('teachers', x, x.id))) - Number(Boolean(val('teachers', y, y.id)))).map((t) => (
             <label key={t.id} className="grid grid-cols-[1fr_110px] items-center gap-2 text-[12.5px]">
               <span className="truncate">{t.name}</span>
               <input className={input} value={val('teachers', t, t.id)} onChange={(e) => put('teachers', t.id, e.target.value)} placeholder="Code" />
