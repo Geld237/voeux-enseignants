@@ -59,7 +59,7 @@ const idName = (id) => { const t = db.prepare('SELECT last_name, first_name FROM
 function coTeacherNames(w) {
   const ids = w.coTeacherIds || [];
   const names = ids.length ? db.prepare(`SELECT last_name, first_name FROM teachers WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids).map((t) => `${t.last_name} ${t.first_name}`) : [];
-  return [...names, w.coTeachers].filter(Boolean).join(', ');
+  return [...names, w.coTeachers, w.coAny ? 'Indifférent' : ''].filter(Boolean).join(', ');
 }
 /** « Martin Claire, M. Dupont, X » → enseignants reconnus (nom + prénom, ou nom seul s'il est unique) et le reste. */
 export function matchColleagues(text) {
@@ -491,14 +491,16 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
         const at = /\((?:la )?(1re|1ère|premi)/i.test(rest) ? 'first' : /\((?:la )?derni/i.test(rest) ? 'last' : 'any';
         rest = rest.replace(/\([^)]*\)/g, '').trim();
         let ids = [];
+        const withAny = /un coll[eè]gue [àa] d[ée]finir/i.test(rest);
+        rest = rest.replace(/,?\s*un coll[eè]gue [àa] d[ée]finir/i, '').trim();
         const without = /^(juste|sans moi)\b/i.test(rest);
         if (/^(avec|juste|sans moi)\b/i.test(rest)) {
-          const r = matchColleagues(rest.replace(/^(avec|juste|sans moi,?)\s+/i, ''));
+          const r = matchColleagues(rest.replace(/^(avec|juste|sans moi,?)\s*/i, ''));
           ids = r.ids;
           if (r.rest.length) issues.push(`${where} : co-intervenant(s) « ${r.rest.join(', ')} » absent(s) de la liste des enseignants — séance gardée sans eux.`);
         }
         const hrs = Number(m[1].replace(',', '.')) + (m[2] ? Number(m[2]) / 60 : 0);
-        if (hrs >= 0.25 && hrs <= 12) sessionPlan.push({ hours: Math.round(hrs * 100) / 100, with: ids, at, without: without && ids.length > 0 });
+        if (hrs >= 0.25 && hrs <= 12) sessionPlan.push({ hours: Math.round(hrs * 100) / 100, with: ids, at, without: without && ids.length > 0, withAny });
       }
       w.interventions.push({
         type, groups, anyGroups, hoursPerGroup: sessionPlanHours(sessionPlan),
@@ -548,7 +550,9 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
       // co-intervenants : ceux de la liste des enseignants sont reliés à leur fiche, les autres gardés en texte
       const { ids, rest } = matchColleagues(cells[11]);
       w.coTeacherIds = [...new Set([...(w.coTeacherIds || []), ...ids])].slice(0, 10);
-      w.coTeachers = rest.join(', ').slice(0, 200);
+      const anyRe = /^(indifferent|a definir|indifférent|à définir)/i;
+      if (rest.some((x) => anyRe.test(x.trim()))) w.coAny = true;
+      w.coTeachers = rest.filter((x) => !anyRe.test(x.trim())).join(', ').slice(0, 200);
     }
     if (cells[12] && !w.note.includes(cells[12])) w.note = [w.note, cells[12]].filter(Boolean).join(' · ').slice(0, 1000);
     if (w.interventions.length > 3) {

@@ -70,12 +70,13 @@ export const scheduleEntrySchema = z.object({
   group: z.string().max(20).nullable().default(null), // null : tous les groupes de l'intervention
 });
 
-export const SESSION_AT = { any: 'Semaine indifférente', first: 'La 1re semaine', last: 'La dernière semaine' };
+export const SESSION_AT = { any: 'Semaine : indifférente', first: '1re semaine', last: 'Dernière semaine' };
 export const sessionStepSchema = z.object({
   hours: z.number().min(0.25).max(12),
   with: z.array(z.number().int().positive()).max(8).default([]), // co-intervenants présents (vide : seul)
   at: z.enum(['any', 'first', 'last']).default('any'),
   without: z.boolean().default(false), // « sans moi » : séance assurée par le(s) co-intervenant(s) seul(s)
+  withAny: z.boolean().default(false), // avec un collègue encore à définir (co-intervenant « indifférent »)
 });
 /** Heures assurées soi-même (les séances « sans moi » sont celles des co-intervenants). */
 export const sessionPlanHours = (plan = []) => Math.round(plan.filter((s) => !(s.without && s.with?.length)).reduce((h, s) => h + (s.hours || 0), 0) * 100) / 100;
@@ -86,7 +87,8 @@ export function sessionPlanText(plan = [], nameOf = (id) => `#${id}`) {
   return plan.map((s, i) => {
     const m = Math.round(s.hours * 60);
     const h = `${Math.floor(m / 60)}h${m % 60 ? String(m % 60).padStart(2, '0') : ''}`;
-    return `séance ${i + 1} : ${h} ${s.with?.length ? `${s.without ? 'juste' : 'avec'} ${s.with.map(nameOf).join(', ')}` : 'seul'}${s.at === 'first' ? ' (1re semaine)' : s.at === 'last' ? ' (dernière semaine)' : ''}`;
+    const who = [...(s.with || []).map(nameOf), ...(s.withAny ? ['un collègue à définir'] : [])];
+    return `séance ${i + 1} : ${h} ${who.length ? `${s.without ? 'juste' : 'avec'} ${who.join(', ')}` : 'seul'}${s.at === 'first' ? ' (1re semaine)' : s.at === 'last' ? ' (dernière semaine)' : ''}`;
   }).join(' ; ');
 }
 
@@ -187,6 +189,7 @@ export const wishSchema = z.object({
   roomNote: text(200).default(''),
   coTeachers: text(200).default(''), // co-intervenants hors liste (texte libre)
   coTeacherIds: z.array(z.number().int().positive()).max(10).default([]), // co-intervenants choisis dans la liste des enseignants
+  coAny: z.boolean().default(false), // co-intervenant(s) indifférent(s) : à définir par l'équipe programme
   parallel: text(200).default(''), // « en même temps qu'un autre groupe » (ex. : mon TP1 pendant le TP2 de M. X)
   afterCourseId: z.number().int().positive().nullable().default(null), // à placer après… (n'importe quelle ressource, y compris celle-ci)
   afterType: z.enum(INTERVENTION_TYPES).nullable().default(null), // … ses CM, TD ou TP (null : toutes ses séances)

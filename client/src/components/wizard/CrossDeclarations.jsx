@@ -56,7 +56,7 @@ export default function CrossDeclarations({ courseId, currentTeacherId, config, 
     ['Salles', (t) => (t.wish?.rooms.length ? t.wish.rooms.map((k) => ROOM_NEEDS[k]).join(', ') : '—')],
     ['Co-intervenants', (t) => {
       const named = (t.wish?.coTeacherIds || []).map((id) => data.teachers.find((x) => x.teacherId === id)?.name || cols.find((x) => x.teacherId === id)?.name).filter(Boolean);
-      const txt = [...named, t.wish?.coTeachers].filter(Boolean).join(', ');
+      const txt = [...named, t.wish?.coTeachers, t.wish?.coAny && 'indifférent (à définir)'].filter(Boolean).join(', ');
       return <>{txt || '—'}{t.citedBy.length ? <div className="text-[12px] text-slate-500">cité(e) par {t.citedBy.join(', ')}</div> : null}</>;
     }],
     ['Après', (t) => (t.wish?.afterCourseId ? `${t.wish.afterSessions || 1} séance(s) de ${t.wish.afterCode || `#${t.wish.afterCourseId}`}${t.wish.afterType ? ` ${t.wish.afterType}` : ''}` : '—')],

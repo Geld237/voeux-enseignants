@@ -112,9 +112,23 @@ export default function WishCard({ wish, index, count, course, wishes, coursesBy
             )}
           </div>
 
+          {/* Co-intervenants : choisis dès le début (ils servent ensuite au déroulé par séance) */}
+          {wish.interventions.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium text-slate-800">Co-intervenant(s) <span className="font-normal text-slate-500">— facultatif</span></p>
+              <CoTeachers ids={wish.coTeacherIds || []} colleagues={colleagues} readOnly={readOnly} adminMode={adminMode} onOpenFiche={onOpenFiche}
+                anyOn={Boolean(wish.coAny)} onAny={(v) => onChange({ coAny: v })}
+                onChange={(coTeacherIds) => onChange({ coTeacherIds })} />
+              {(wish.coTeachers || !readOnly) && (
+                <input className={`${inputClass(false)} !py-1.5 text-sm`} value={wish.coTeachers} disabled={readOnly} maxLength={200} placeholder="Autre personne, hors liste (facultatif)"
+                  onChange={(e) => onChange({ coTeachers: e.target.value })} />
+              )}
+            </div>
+          )}
+
           {wish.interventions.map((iv) => (
             <InterventionEditor key={iv.type} iv={iv} course={course} config={config} readOnly={readOnly}
-              colleagues={colleagues} coIds={wish.coTeacherIds || []} teacherId={teacherId}
+              colleagues={colleagues} coIds={wish.coTeacherIds || []} coAny={Boolean(wish.coAny)} teacherId={teacherId}
               showErrors={showErrors} onChange={(p) => setIv(iv.type, p)} />
           ))}
 
@@ -166,12 +180,6 @@ export default function WishCard({ wish, index, count, course, wishes, coursesBy
 
               {/* Coordination */}
               <section className="grid gap-4 sm:grid-cols-2">
-                <Field label="Co-intervenant(s)" hint="Choisissez vos collègues dans la liste ; autre personne (hors liste) : écrivez son nom dessous.">
-                  <CoTeachers ids={wish.coTeacherIds || []} colleagues={colleagues} readOnly={readOnly} adminMode={adminMode} onOpenFiche={onOpenFiche}
-                    onChange={(coTeacherIds) => onChange({ coTeacherIds })} />
-                  <input className={`${inputClass(false)} mt-2`} value={wish.coTeachers} disabled={readOnly} maxLength={200} placeholder="Autre co-intervenant (hors liste)"
-                    onChange={(e) => onChange({ coTeachers: e.target.value })} />
-                </Field>
                 <Field label="En même temps qu’un autre groupe (facultatif)" hint="Choisissez la ressource, le type et le groupe ; l’équipe programme placera les deux groupes sur le même créneau, chacun dans sa salle.">
                   <CourseTypePicker value={wish.parallelWith} coursesById={coursesById} current={course} config={config} readOnly={readOnly} withGroup
                     emptyLabel="Pas de contrainte" onChange={(v) => onChange({ parallelWith: v })} />
@@ -216,7 +224,7 @@ export default function WishCard({ wish, index, count, course, wishes, coursesBy
   );
 }
 
-function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange, colleagues = [], coIds = [], teacherId = null }) {
+function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange, colleagues = [], coIds = [], coAny = false, teacherId = null }) {
   // Groupes constitués par l'équipe programme (onglet « Groupes »), filtrés par semestre et parcours.
   const options = courseGroups(config.groupList, course, iv.type);
   const anyMode = iv.anyGroups !== null && iv.anyGroups !== undefined;
@@ -287,7 +295,7 @@ function InterventionEditor({ iv, course, config, readOnly, showErrors, onChange
       )}
 
       {bySession && <SessionPlanEditor plan={iv.sessionPlan || []} readOnly={readOnly} sessionLength={iv.sessionLength} colleagues={colleagues}
-        suggested={coIds} teacherId={teacherId} invalid={showErrors && !(iv.sessionPlan || []).length}
+        suggested={coIds} coAny={coAny} teacherId={teacherId} invalid={showErrors && !(iv.sessionPlan || []).length}
         onChange={(sessionPlan) => onChange({ sessionPlan, hoursPerGroup: sessionPlanHours(sessionPlan) })} />}
 
       {custom && !bySession && <ScheduleEditor schedule={iv.schedule || []} config={config} course={course} readOnly={readOnly} sessionLength={iv.sessionLength}
@@ -345,7 +353,7 @@ function CourseTypePicker({ value, coursesById, current, config, readOnly, withG
 }
 
 /** Co-intervenants choisis dans la liste des enseignants ; pour l'équipe programme, un clic ouvre leur fiche. */
-function CoTeachers({ ids, colleagues, readOnly, adminMode, onOpenFiche, onChange }) {
+function CoTeachers({ ids, colleagues, readOnly, adminMode, onOpenFiche, onChange, anyOn = false, onAny = null }) {
   const [q, setQ] = useState('');
   const byId = new Map(colleagues.map((c) => [c.id, c]));
   const label = (c) => `${c.lastName} ${c.firstName}`;
@@ -367,6 +375,9 @@ function CoTeachers({ ids, colleagues, readOnly, adminMode, onOpenFiche, onChang
           })}
         </div>
       )}
+      {onAny && (
+        <Chip active={anyOn} disabled={readOnly} title="Un ou des collègues, à définir par l’équipe programme" onClick={() => onAny(!anyOn)}>Indifférent (à définir)</Chip>
+      )}
       {!readOnly && ids.length < 10 && (
         <div className="relative">
           <input className={inputClass(false)} value={q} placeholder="Rechercher un collègue (nom ou prénom)…" onChange={(e) => setQ(e.target.value)}
@@ -384,64 +395,80 @@ function CoTeachers({ ids, colleagues, readOnly, adminMode, onOpenFiche, onChang
   );
 }
 
+/** Initiales des collègues (prénom + nom), allongées si deux se ressemblent : « HB », « AD »… */
+function initialsOf(people) {
+  const ini = (c, n) => `${c.firstName.slice(0, n)}${c.lastName.slice(0, n)}`.toUpperCase().replace(/[^A-ZÀ-Ý]/g, '');
+  const out = new Map();
+  for (const c of people) {
+    let n = 1;
+    while (n < 3 && people.some((o) => o.id !== c.id && ini(o, n) === ini(c, n))) n += 1;
+    out.set(c.id, ini(c, n) || '?');
+  }
+  return out;
+}
+
 /**
- * Rythme « par séance » : séance 1, 2, 3… dans l'ordre, sans numéro de semaine. Chacune a sa durée, a lieu seul ou avec
- * des co-intervenants (présents en même temps), et peut être fixée à la 1re ou à la dernière semaine de la période.
+ * Rythme « par séance » : une ligne par séance — durée, semaine (indifférente, 1re, dernière) et qui est là :
+ * « Moi » et les initiales des co-intervenants choisis plus haut (« ? » : un collègue à définir).
+ * « Moi » éteint = séance assurée par le(s) collègue(s) seul(s).
  */
-function SessionPlanEditor({ plan, readOnly, sessionLength, colleagues, suggested, teacherId, invalid, onChange }) {
+function SessionPlanEditor({ plan, readOnly, sessionLength, colleagues, suggested, coAny, teacherId, invalid, onChange }) {
   const byId = new Map(colleagues.map((c) => [c.id, c]));
   const name = (id) => { const c = byId.get(id); return c ? `${c.lastName} ${c.firstName}` : `#${id}`; };
+  const people = [...new Set([...suggested, ...plan.flatMap((x) => x.with || [])])].filter((id) => id !== teacherId && byId.has(id)).map((id) => byId.get(id));
+  const ini = initialsOf(people);
   const set = (i, patch) => onChange(plan.map((x, k) => (k === i ? { ...x, ...patch } : x)));
   const move = (i, d) => { const j = i + d; if (j < 0 || j >= plan.length) return; const n = [...plan]; [n[i], n[j]] = [n[j], n[i]]; onChange(n); };
-  const pickable = [...new Set([...suggested, ...colleagues.map((c) => c.id)])].filter((id) => id !== teacherId && byId.has(id));
+  const toggle = (i, id) => {
+    const x = plan[i];
+    const w = (x.with || []).includes(id) ? x.with.filter((y) => y !== id) : [...(x.with || []), id];
+    set(i, { with: w, without: x.without && w.length > 0 });
+  };
+  const pill = (on, extra = '') => `inline-flex h-7 min-w-9 items-center justify-center rounded-full px-2 text-[12.5px] font-bold ring-1 transition ${on ? 'bg-blue-900 text-white ring-blue-900' : 'bg-white text-slate-500 ring-slate-300 hover:ring-blue-400'} ${extra}`;
+  const icon = 'inline-flex size-7 items-center justify-center rounded-full text-[14px] text-slate-500 hover:bg-slate-100';
   return (
     <div className={`space-y-2 rounded-lg bg-blue-50/40 p-3 ring-1 ${invalid ? 'ring-red-400' : 'ring-blue-200'}`}>
-      <p className="text-sm font-semibold text-blue-950">Séances dans l’ordre</p>
-      <p className="text-[13px] text-slate-600">
-        Pour chaque séance : sa durée, seul ou en commun avec un ou plusieurs co-intervenants (présents en même temps), et si elle doit
-        avoir lieu la 1re ou la dernière semaine de la période. Les séances sont placées dans cet ordre, en principe une par semaine.
-      </p>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-sm font-semibold text-blue-950">Séances dans l’ordre</p>
+        <p className="text-[12px] text-slate-600">
+          Qui est là : <b>Moi</b>{people.map((c) => <span key={c.id}> · <b>{ini.get(c.id)}</b> {c.firstName} {c.lastName}</span>)}{coAny ? <span> · <b>?</b> collègue à définir</span> : ''}
+        </p>
+      </div>
+      {people.length === 0 && !coAny && <p className="text-[12px] text-slate-500">Pour des séances en commun, choisissez d’abord vos co-intervenants (en haut de la ressource).</p>}
       {plan.length > 0 && (
-        <ol className="space-y-2">
-          {plan.map((x, i) => (
-            <li key={i} className="space-y-1.5 rounded-md bg-white p-2 ring-1 ring-slate-200">
-              <div className="flex flex-wrap items-center gap-2 text-sm">
-                <span className="w-20 font-semibold">Séance {i + 1}</span>
-                {x.without && x.with?.length > 0 && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[12px] font-semibold text-amber-900">sans moi</span>}
-                <DecimalInput className="!w-20" disabled={readOnly} value={x.hours} onChange={(n) => set(i, { hours: Math.min(12, Math.max(0.25, n || 0.25)) })} />
-                <span className="text-slate-600">h</span>
-                <Select className="!w-48" value={x.at || 'any'} disabled={readOnly} onChange={(v) => set(i, { at: v })}
+        <ol className="divide-y divide-slate-200 rounded-md bg-white ring-1 ring-slate-200">
+          {plan.map((x, i) => {
+            const meOn = !x.without;
+            const alone = !(x.with || []).length && !x.withAny;
+            return (
+              <li key={i} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1.5 text-sm">
+                <span className="w-7 text-center text-[12px] font-bold text-slate-500" title={`Séance ${i + 1}`}>{i + 1}</span>
+                <DecimalInput className="!h-8 !w-16 !px-2" disabled={readOnly} value={x.hours} onChange={(n) => set(i, { hours: Math.min(12, Math.max(0.25, n || 0.25)) })} />
+                <span className="-ml-1 text-slate-500">h</span>
+                <Select className="!h-8 !w-48 !py-0 text-[13px]" value={x.at || 'any'} disabled={readOnly} onChange={(v) => set(i, { at: v })}
                   options={Object.entries(SESSION_AT).map(([value, label]) => ({ value, label }))} />
+                <span className="flex flex-wrap items-center gap-1" role="group" aria-label={`Qui est là à la séance ${i + 1}`}>
+                  <button type="button" className={pill(meOn)} disabled={readOnly || (meOn && alone)} title={meOn && alone ? 'Seul : ajoutez un collègue pour une séance sans vous' : meOn ? 'Je suis là (cliquer : séance sans moi)' : 'Séance sans moi (cliquer : j’y suis)'}
+                    onClick={() => set(i, { without: meOn })}>Moi</button>
+                  {people.map((c) => (
+                    <button key={c.id} type="button" className={pill((x.with || []).includes(c.id))} disabled={readOnly} title={name(c.id)} onClick={() => toggle(i, c.id)}>{ini.get(c.id)}</button>
+                  ))}
+                  {(coAny || x.withAny) && (
+                    <button type="button" className={pill(Boolean(x.withAny))} disabled={readOnly} title="Un collègue à définir" onClick={() => set(i, { withAny: !x.withAny })}>?</button>
+                  )}
+                </span>
+                <span className="text-[12px] text-slate-500">{x.without ? 'sans moi' : alone ? 'seul' : 'en commun'}</span>
                 {!readOnly && (
-                  <span className="ml-auto flex gap-1 text-[13px]">
-                    <button type="button" className="px-1 text-slate-600" aria-label="Monter" onClick={() => move(i, -1)}>↑</button>
-                    <button type="button" className="px-1 text-slate-600" aria-label="Descendre" onClick={() => move(i, 1)}>↓</button>
-                    <button type="button" className="px-1 font-semibold text-blue-900" onClick={() => onChange([...plan.slice(0, i + 1), { ...x, at: 'any' }, ...plan.slice(i + 1)])}>Dupliquer</button>
-                    <button type="button" className="px-1 font-semibold text-red-700" onClick={() => onChange(plan.filter((_, k) => k !== i))}>Retirer</button>
+                  <span className="ml-auto flex">
+                    <button type="button" className={icon} aria-label="Monter" title="Monter" onClick={() => move(i, -1)}>↑</button>
+                    <button type="button" className={icon} aria-label="Descendre" title="Descendre" onClick={() => move(i, 1)}>↓</button>
+                    <button type="button" className={icon} aria-label="Dupliquer" title="Dupliquer" onClick={() => onChange([...plan.slice(0, i + 1), { ...x, at: 'any' }, ...plan.slice(i + 1)])}>⧉</button>
+                    <button type="button" className={`${icon} hover:text-red-700`} aria-label="Retirer" title="Retirer" onClick={() => onChange(plan.filter((_, k) => k !== i))}>✕</button>
                   </span>
                 )}
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
-                <Chip active={!x.with?.length} disabled={readOnly} onClick={() => set(i, { with: [], without: false })}>Seul</Chip>
-                {pickable.filter((id) => suggested.includes(id) || (x.with || []).includes(id)).map((id) => (
-                  <Chip key={id} active={(x.with || []).includes(id)} disabled={readOnly}
-                    onClick={() => set(i, { with: (x.with || []).includes(id) ? x.with.filter((y) => y !== id) : [...(x.with || []), id] })}>avec {name(id)}</Chip>
-                ))}
-                {!readOnly && (
-                  <Select className="!w-56" value={null} aria-label="Autre co-intervenant"
-                    onChange={(id) => id && set(i, { with: [...new Set([...(x.with || []), id])] })}
-                    options={[{ value: null, label: '+ autre collègue…' }, ...pickable.filter((id) => !suggested.includes(id) && !(x.with || []).includes(id)).map((id) => ({ value: id, label: name(id) }))]} />
-                )}
-              </div>
-              {(x.with || []).length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
-                  <span className="text-slate-600">Qui assure la séance :</span>
-                  <Chip active={!x.without} disabled={readOnly} onClick={() => set(i, { without: false })}>Moi avec {x.with.map(name).join(', ')}</Chip>
-                  <Chip active={Boolean(x.without)} disabled={readOnly} onClick={() => set(i, { without: true })}>Juste {x.with.map(name).join(', ')} (sans moi)</Chip>
-                </div>
-              )}
-            </li>
-          ))}
+              </li>
+            );
+          })}
         </ol>
       )}
       {!readOnly && (
@@ -456,11 +483,10 @@ function SessionPlanEditor({ plan, readOnly, sessionLength, colleagues, suggeste
       )}
       <p className="text-sm text-blue-900">
         Vos heures : <strong>{fmtH(sessionPlanHours(plan))}</strong> · déroulé complet : {fmtH(sessionPlanTotal(plan))} en {plan.length} séance(s)
-        {plan.some((x) => x.with?.length && !x.without) ? ` · ${plan.filter((x) => x.with?.length && !x.without).length} en commun` : ''}
-        {plan.some((x) => x.without && x.with?.length) ? ` · ${plan.filter((x) => x.without && x.with?.length).length} sans vous` : ''}
+        {plan.some((x) => (x.with?.length || x.withAny) && !x.without) ? ` · ${plan.filter((x) => (x.with?.length || x.withAny) && !x.without).length} en commun` : ''}
+        {plan.some((x) => x.without) ? ` · ${plan.filter((x) => x.without).length} sans vous` : ''}
       </p>
-      {plan.some((x) => x.without && x.with?.length) && <p className="text-[12px] text-slate-500">Une séance « sans moi » est une séance du collègue : elle compte dans ses heures (sa ligne dans Répartition pour ce groupe), pas dans les vôtres.</p>}
-      <p className="text-[12px] text-slate-500">Pour plusieurs groupes, ce déroulé vaut pour chacun d’eux. Les co-intervenants viennent de la liste « Co-intervenant(s) » de la ressource ; « + autre collègue » en ajoute un pour une seule séance.</p>
+      <p className="text-[12px] text-slate-500">Pour plusieurs groupes, ce déroulé vaut pour chacun d’eux. Une séance sans vous compte dans les heures du collègue (sa ligne dans Répartition pour ce groupe).</p>
     </div>
   );
 }

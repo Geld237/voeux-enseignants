@@ -86,7 +86,7 @@ export default function StepReview({ draft, config, courses, teacher, validation
                       <p className="text-slate-600">Besoins de salle : {[...w.rooms.map((r) => ROOM_NEEDS[r]), w.roomNote].filter(Boolean).join(', ')}</p>
                     )}
                     {w.preferredRooms?.length > 0 && <p className="text-slate-600">Salles souhaitées : {w.preferredRooms.join(', ')}</p>}
-                    {(w.coTeachers || (w.coTeacherIds || []).length > 0) && <p className="text-slate-600">Avec : {[...(w.coTeacherIds || []).map((id) => colleagues.find((c) => c.id === id)).filter(Boolean).map((c) => `${c.lastName} ${c.firstName}`), w.coTeachers].filter(Boolean).join(', ')}</p>}
+                    {(w.coTeachers || w.coAny || (w.coTeacherIds || []).length > 0) && <p className="text-slate-600">Avec : {[...(w.coTeacherIds || []).map((id) => colleagues.find((c) => c.id === id)).filter(Boolean).map((c) => `${c.lastName} ${c.firstName}`), w.coTeachers, w.coAny && 'co-intervenant indifférent (à définir)'].filter(Boolean).join(', ')}</p>}
                     {(w.parallel || w.parallelWith) && <p className="text-slate-600">En même temps que : {[w.parallelWith && `${byId.get(w.parallelWith.courseId)?.code} ${w.parallelWith.type}${w.parallelWith.group ? ` ${w.parallelWith.group}` : ''}`, w.parallel].filter(Boolean).join(' — ')}</p>}
                     {w.afterCourseId && <p className="text-slate-600">Après {w.afterSessions || 1} séance{(w.afterSessions || 1) > 1 ? 's' : ''} de {byId.get(w.afterCourseId)?.code}{w.afterType ? ` (${w.afterType})` : ''}</p>}
                     {w.note && <p className="italic text-slate-500">« {w.note} »</p>}

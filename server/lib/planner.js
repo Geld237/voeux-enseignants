@@ -1122,6 +1122,7 @@ export function generate(campaignId, levelKey, scenario = null) {
       const { wish } = wishFor(ctx.drafts.get(a.teacherId), a);
       if (wish && wish.interventions?.[0]?.type === a.type) {
         if (wish.coTeachers) warnings.push(`${label} : co-intervention « ${wish.coTeachers} » — à coordonner.`);
+        if (wish.coAny) warnings.push(`${label} : co-intervenant indifférent (à définir) — choisissez le collègue et ajoutez-le dans Répartition.`);
         if (wish.roomNote) warnings.push(`${label} : besoin de salle particulier « ${wish.roomNote} » — à vérifier.`);
         if (wish.afterCourseId && !afterTargets(ctx, st, a) && !(wish.afterCourseId === a.courseId && (!wish.afterType || wish.afterType === a.type))) warnings.push(`${label} : doit commencer après ${ctx.courses.get(wish.afterCourseId)?.code || 'une autre ressource'}${wish.afterType ? ` ${wish.afterType}` : ''}, qui n’est pas encore affecté(e) pour ces étudiants — ordre à vérifier.`);
       }
