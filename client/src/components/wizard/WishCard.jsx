@@ -6,7 +6,7 @@ import { useState } from 'react';
 import {
   suggestRooms, EVALUATION_KINDS, ROOM_NEEDS, RHYTHMS, fmtH, formatWeeks, groupCount, interventionHours,
   newIntervention, sessionsPerGroup,
-  courseGroups, sessionPlanHours, SESSION_AT, scheduleHours, scheduleHoursPerGroup, scheduleFor, schedulePerGroup, scheduleWeeks, weekOfDate,
+  courseGroups, sessionPlanHours, sessionPlanTotal, SESSION_AT, scheduleHours, scheduleHoursPerGroup, scheduleFor, schedulePerGroup, scheduleWeeks, weekOfDate,
 } from '@shared/schemas.js';
 import { Card, Chip, DecimalInput, Field, Segmented, Select, inputClass } from '../ui.jsx';
 import WeekPicker from './WeekPicker.jsx';
@@ -407,6 +407,7 @@ function SessionPlanEditor({ plan, readOnly, sessionLength, colleagues, suggeste
             <li key={i} className="space-y-1.5 rounded-md bg-white p-2 ring-1 ring-slate-200">
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <span className="w-20 font-semibold">Séance {i + 1}</span>
+                {x.without && x.with?.length > 0 && <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[12px] font-semibold text-amber-900">sans moi</span>}
                 <DecimalInput className="!w-20" disabled={readOnly} value={x.hours} onChange={(n) => set(i, { hours: Math.min(12, Math.max(0.25, n || 0.25)) })} />
                 <span className="text-slate-600">h</span>
                 <Select className="!w-48" value={x.at || 'any'} disabled={readOnly} onChange={(v) => set(i, { at: v })}
@@ -421,7 +422,7 @@ function SessionPlanEditor({ plan, readOnly, sessionLength, colleagues, suggeste
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
-                <Chip active={!x.with?.length} disabled={readOnly} onClick={() => set(i, { with: [] })}>Seul</Chip>
+                <Chip active={!x.with?.length} disabled={readOnly} onClick={() => set(i, { with: [], without: false })}>Seul</Chip>
                 {pickable.filter((id) => suggested.includes(id) || (x.with || []).includes(id)).map((id) => (
                   <Chip key={id} active={(x.with || []).includes(id)} disabled={readOnly}
                     onClick={() => set(i, { with: (x.with || []).includes(id) ? x.with.filter((y) => y !== id) : [...(x.with || []), id] })}>avec {name(id)}</Chip>
@@ -432,6 +433,13 @@ function SessionPlanEditor({ plan, readOnly, sessionLength, colleagues, suggeste
                     options={[{ value: null, label: '+ autre collègue…' }, ...pickable.filter((id) => !suggested.includes(id) && !(x.with || []).includes(id)).map((id) => ({ value: id, label: name(id) }))]} />
                 )}
               </div>
+              {(x.with || []).length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
+                  <span className="text-slate-600">Qui assure la séance :</span>
+                  <Chip active={!x.without} disabled={readOnly} onClick={() => set(i, { without: false })}>Moi avec {x.with.map(name).join(', ')}</Chip>
+                  <Chip active={Boolean(x.without)} disabled={readOnly} onClick={() => set(i, { without: true })}>Juste {x.with.map(name).join(', ')} (sans moi)</Chip>
+                </div>
+              )}
             </li>
           ))}
         </ol>
@@ -446,7 +454,12 @@ function SessionPlanEditor({ plan, readOnly, sessionLength, colleagues, suggeste
           )}
         </div>
       )}
-      <p className="text-sm text-blue-900">Total : <strong>{fmtH(sessionPlanHours(plan))}</strong> en {plan.length} séance(s){plan.some((x) => x.with?.length) ? ` · dont ${plan.filter((x) => x.with?.length).length} en commun` : ''}</p>
+      <p className="text-sm text-blue-900">
+        Vos heures : <strong>{fmtH(sessionPlanHours(plan))}</strong> · déroulé complet : {fmtH(sessionPlanTotal(plan))} en {plan.length} séance(s)
+        {plan.some((x) => x.with?.length && !x.without) ? ` · ${plan.filter((x) => x.with?.length && !x.without).length} en commun` : ''}
+        {plan.some((x) => x.without && x.with?.length) ? ` · ${plan.filter((x) => x.without && x.with?.length).length} sans vous` : ''}
+      </p>
+      {plan.some((x) => x.without && x.with?.length) && <p className="text-[12px] text-slate-500">Une séance « sans moi » est une séance du collègue : elle compte dans ses heures (sa ligne dans Répartition pour ce groupe), pas dans les vôtres.</p>}
       <p className="text-[12px] text-slate-500">Pour plusieurs groupes, ce déroulé vaut pour chacun d’eux. Les co-intervenants viennent de la liste « Co-intervenant(s) » de la ressource ; « + autre collègue » en ajoute un pour une seule séance.</p>
     </div>
   );

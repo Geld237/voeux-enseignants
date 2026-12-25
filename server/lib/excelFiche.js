@@ -111,7 +111,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
     ['   • Ressource : choisissez dans la liste (code — intitulé).'],
     ['   • Groupes : par exemple « TD1, TD2 », ou « Indifférent 2 » pour deux groupes au choix. Laissez vide pour un CM.'],
     ['   • Semaines : par exemple « 37-43, 45 », ou « Indifférent ».'],
-    ['   • Rythme « Personnalisé » par séance (coordination de SAÉ) : « 37-45 | séance 1 : 3h avec NOM Prénom (1re semaine) ; séance 2 : 2h seul ; séance 3 : 3h avec NOM Prénom (dernière semaine) ».'],
+    ['   • Rythme « Personnalisé » par séance (coordination de SAÉ) : « 37-45 | séance 1 : 3h avec NOM Prénom (1re semaine) ; séance 2 : 2h seul ; séance 3 : 2h juste NOM Prénom (sans moi) ; séance 4 : 3h avec NOM Prénom (dernière semaine) ».'],
     ['   • Rythme « Personnalisé » : écrivez les heures exactes dans la colonne Semaines, par semaine ou par date : « S37 : 3h ; S38 : 1h30 ; 10/09 : 2h ». Pour un seul groupe, mettez-le devant : « [TD1] S37 : 3h ; [TD2] S38 : 1h30 ».'],
     ['3. Onglet « Disponibilités » : choisissez un niveau pour chaque case (Préféré, Possible, À éviter, Impossible). Toutes les cases doivent être remplies.'],
     ['4. Onglet « Organisation » : vos préférences (facultatif).'],
@@ -491,13 +491,14 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
         const at = /\((?:la )?(1re|1ère|premi)/i.test(rest) ? 'first' : /\((?:la )?derni/i.test(rest) ? 'last' : 'any';
         rest = rest.replace(/\([^)]*\)/g, '').trim();
         let ids = [];
-        if (/^avec\b/i.test(rest)) {
-          const r = matchColleagues(rest.replace(/^avec\s+/i, ''));
+        const without = /^(juste|sans moi)\b/i.test(rest);
+        if (/^(avec|juste|sans moi)\b/i.test(rest)) {
+          const r = matchColleagues(rest.replace(/^(avec|juste|sans moi,?)\s+/i, ''));
           ids = r.ids;
           if (r.rest.length) issues.push(`${where} : co-intervenant(s) « ${r.rest.join(', ')} » absent(s) de la liste des enseignants — séance gardée sans eux.`);
         }
         const hrs = Number(m[1].replace(',', '.')) + (m[2] ? Number(m[2]) / 60 : 0);
-        if (hrs >= 0.25 && hrs <= 12) sessionPlan.push({ hours: Math.round(hrs * 100) / 100, with: ids, at });
+        if (hrs >= 0.25 && hrs <= 12) sessionPlan.push({ hours: Math.round(hrs * 100) / 100, with: ids, at, without: without && ids.length > 0 });
       }
       w.interventions.push({
         type, groups, anyGroups, hoursPerGroup: sessionPlanHours(sessionPlan),

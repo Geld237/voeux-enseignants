@@ -318,7 +318,10 @@ function computePlan(ctx, a) {
     // Rythme « par séance » (coordination de SAÉ…) : séance 1, 2, 3… dans l'ordre, chacune avec sa durée et ses
     // co-intervenants ; la 1re / la dernière peut être fixée à la 1re / la dernière semaine, sans numéro de semaine.
     const round = (h) => Math.max(STEP, Math.ceil((h * 60) / STEP - 1e-9) * STEP);
-    const seq = iv.sessionPlan.map((s) => ({ minutes: round(s.hours), with: (s.with || []).filter((x) => x !== a.teacherId), at: s.at || 'any' }));
+    const seq = iv.sessionPlan.map((s) => {
+      const w = (s.with || []).filter((x) => x !== a.teacherId);
+      return { minutes: round(s.hours), with: w, at: s.at || 'any', without: Boolean(s.without && w.length) };
+    });
     const nWeeks = Math.max(1, iv.anyWeeks || !iv.weeks?.length ? ctx.cfg.weeks.filter((w) => w.kind === 'teaching').length : iv.weeks.length);
     return { length, minutes, hours: a.hours || 0, rhythm: 'custom', perWeek: Math.max(1, Math.ceil(seq.length / nWeeks)), seq };
   }
@@ -928,17 +931,45 @@ export function generate(campaignId, levelKey, scenario = null) {
         S.seqWeek ??= -1;
         S.lastKey ??= null;
         const wk = job.wk;
-        for (let i = S.seqDone; i < plan.seq.length && left() > TOL; i++) {
+        S.seqWarned ??= new Set();
+        for (let i = S.seqDone; i < plan.seq.length; i++) {
           const sp = plan.seq[i];
+          if (!sp.without && left() <= TOL) { S.seqDone = i + 1; continue; }
           const rest = plan.seq.length - i; // séances restantes : laisser assez de semaines aux suivantes
           const tail = Math.max(S.seqWeek + 1, 0);
           const idxs = sp.at === 'first' ? [0] : sp.at === 'last' ? [wk.length - 1]
             : [...Array.from({ length: Math.max(0, wk.length - tail) }, (_, k) => tail + k).filter((k) => k <= wk.length - rest || k === wk.length - 1),
               ...(S.seqWeek >= 0 ? [S.seqWeek] : [])];
           let ok = false;
-          for (const wi of [...new Set(idxs)]) {
-            if (wi < 0 || wi >= wk.length) continue;
-            if (place(wk[wi], { minutes: sp.minutes, co: sp.with, after: S.lastKey })) { S.seqWeek = Math.max(S.seqWeek, wi); ok = true; break; }
+          if (sp.without) {
+            // « sans moi » : séance du co-intervenant (sa ligne de Répartition sur ce groupe), les autres éventuels avec lui
+            const bx = coLinks(ctx).get(`${a.id}|${sp.with[0]}`);
+            const bA = bx && st.byId.get(bx);
+            if (!bA) {
+              if (!S.seqWarned.has(i)) { S.seqWarned.add(i); warnings.push(`${job.course.code} ${a.type} ${describe(ctx, a).group} : séance ${i + 1} « juste ${teacherName(ctx, sp.with[0])} » — ${teacherName(ctx, sp.with[0])} n’a pas d’heures dans Répartition pour ce groupe (ajoutez-le avec « + ») ; séance non placée.`); }
+              S.seqDone = i + 1;
+              continue;
+            }
+            const rest = sp.with.slice(1);
+            for (const wi of [...new Set(idxs)]) {
+              if (wi < 0 || wi >= wk.length) continue;
+              const c = candidates(ctx, st, bA, wk[wi], sp.minutes, { co: rest }).find((x) => S.lastKey == null || timeKey(ctx, wk[wi], x.day, x.start) >= S.lastKey);
+              if (!c) continue;
+              const slot = spanOf(c.start, sp.minutes);
+              const r = rest.length ? insCo.run(campaignId, bA.id, wk[wi], c.day, slot, c.room, JSON.stringify(rest)) : ins.run(campaignId, bA.id, wk[wi], c.day, slot, c.room, null);
+              st.add(bA, wk[wi], c.day, slot, c.room, Number(r.lastInsertRowid), null, rest);
+              S.lastKey = timeKey(ctx, wk[wi], c.day, c.end);
+              S.seqWeek = Math.max(S.seqWeek, wi);
+              placed += 1;
+              placedH += sp.minutes / 60;
+              ok = true;
+              break;
+            }
+          } else {
+            for (const wi of [...new Set(idxs)]) {
+              if (wi < 0 || wi >= wk.length) continue;
+              if (place(wk[wi], { minutes: sp.minutes, co: sp.with, after: S.lastKey })) { S.seqWeek = Math.max(S.seqWeek, wi); ok = true; break; }
+            }
           }
           if (!ok) break;
           S.seqDone = i + 1;

@@ -75,14 +75,18 @@ export const sessionStepSchema = z.object({
   hours: z.number().min(0.25).max(12),
   with: z.array(z.number().int().positive()).max(8).default([]), // co-intervenants présents (vide : seul)
   at: z.enum(['any', 'first', 'last']).default('any'),
+  without: z.boolean().default(false), // « sans moi » : séance assurée par le(s) co-intervenant(s) seul(s)
 });
-export const sessionPlanHours = (plan = []) => Math.round(plan.reduce((h, s) => h + (s.hours || 0), 0) * 100) / 100;
+/** Heures assurées soi-même (les séances « sans moi » sont celles des co-intervenants). */
+export const sessionPlanHours = (plan = []) => Math.round(plan.filter((s) => !(s.without && s.with?.length)).reduce((h, s) => h + (s.hours || 0), 0) * 100) / 100;
+/** Heures de toutes les séances du déroulé, y compris « sans moi ». */
+export const sessionPlanTotal = (plan = []) => Math.round(plan.reduce((h, s) => h + (s.hours || 0), 0) * 100) / 100;
 /** « Séance 1 : 3h avec Martin (1re semaine) ; séance 2 : 2h seul ; … » — nameOf(id) donne le nom d'un collègue. */
 export function sessionPlanText(plan = [], nameOf = (id) => `#${id}`) {
   return plan.map((s, i) => {
     const m = Math.round(s.hours * 60);
     const h = `${Math.floor(m / 60)}h${m % 60 ? String(m % 60).padStart(2, '0') : ''}`;
-    return `séance ${i + 1} : ${h} ${s.with?.length ? `avec ${s.with.map(nameOf).join(', ')}` : 'seul'}${s.at === 'first' ? ' (1re semaine)' : s.at === 'last' ? ' (dernière semaine)' : ''}`;
+    return `séance ${i + 1} : ${h} ${s.with?.length ? `${s.without ? 'juste' : 'avec'} ${s.with.map(nameOf).join(', ')}` : 'seul'}${s.at === 'first' ? ' (1re semaine)' : s.at === 'last' ? ' (dernière semaine)' : ''}`;
   }).join(' ; ');
 }
 
@@ -583,6 +587,7 @@ export function validateSubmission(data, { config, courses, profile }) {
         const tot = sessionPlanHours(iv.sessionPlan);
         if (iv.sessionPlan?.length && Math.abs(tot - iv.hoursPerGroup) > 0.01) warn('wishes', f, `${lab} : les séances totalisent ${fmtH(tot)} pour ${fmtH(iv.hoursPerGroup)} indiquées.`);
         if (!iv.anyWeeks && !iv.weeks.length) err('wishes', f, `${lab} : choisissez la période (semaines) ou « Semaines indifférentes ».`);
+        iv.sessionPlan?.forEach((s, k) => { if (s.without && !s.with?.length) err('wishes', f, `${lab} : séance ${k + 1} « sans moi » — choisissez le ou les collègues qui l’assurent.`); });
       } else if (iv.rhythm === 'custom') {
         if (!iv.schedule?.length) err('wishes', f, `${lab} : rythme personnalisé — indiquez les heures semaine par semaine ou par date.`);
         const total = scheduleHoursPerGroup(iv);

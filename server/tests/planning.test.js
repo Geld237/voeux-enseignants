@@ -1025,3 +1025,33 @@ test('2.6.18 : rythme « par séance » d’un coordinateur de SAÉ — ordre, 1
   db.prepare('DELETE FROM assignments WHERE teacher_id IN (?, ?)').run(tc, tx);
   db.prepare('DELETE FROM responses WHERE teacher_id IN (?, ?)').run(tc, tx);
 });
+
+test('2.6.19 : séance « juste le collègue » (sans moi) dans le rythme par séance', async () => {
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns LIMIT 1').get().config);
+  const course = db.prepare("SELECT * FROM courses WHERE semester = 'S1' ORDER BY id DESC LIMIT 1 OFFSET 10").get();
+  const ins = (n) => db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run(n, 'Test', `${n.toLowerCase()}@example.org`).lastInsertRowid;
+  const tc = ins('Coordo2'); const tx = ins('Seulcollegue');
+  const g = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' ORDER BY id DESC LIMIT 1 OFFSET 1").get().name;
+  const plan = [{ hours: 3, with: [tx], at: 'first' }, { hours: 2, with: [tx], at: 'any', without: true }, { hours: 1.5, with: [], at: 'last' }];
+  db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, (SELECT id FROM campaigns LIMIT 1), 'draft', ?)").run(tc, JSON.stringify({
+    wishes: [{ courseId: course.id, coTeacherIds: [tx], interventions: [{ type: 'TD', groups: [g], hoursPerGroup: 4.5, sessionLength: 1.5, rhythm: 'custom', customMode: 'sessions', sessionPlan: plan, anyWeeks: true }] }],
+  }));
+  await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TD', groupName: g, teacherId: tc, hours: 4.5 });
+  await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TD', groupName: `${g}#2`, teacherId: tx, hours: 5 });
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const idx = new Map(cfg.weeks.map((w, i) => [w.week, i]));
+  const days = cfg.days.map((d) => d.key);
+  const key = (p) => (idx.get(p.week) * 7 + days.indexOf(p.day)) * 1440 + Number(p.slot.slice(0, 2)) * 60 + Number(p.slot.slice(3, 5));
+  const aC = db.prepare('SELECT id FROM assignments WHERE teacher_id = ?').get(tc).id;
+  const aX = db.prepare('SELECT id FROM assignments WHERE teacher_id = ?').get(tx).id;
+  const mine = db.prepare("SELECT * FROM placements WHERE assignment_id = ? AND (kind IS NULL OR kind <> 'eval')").all(aC).sort((x, y) => key(x) - key(y));
+  const his = db.prepare("SELECT * FROM placements WHERE assignment_id = ? AND (kind IS NULL OR kind <> 'eval')").all(aX);
+  assert.equal(mine.length, 2, 'les séances du coordinateur : la commune et la sienne seul');
+  assert.equal(his.length, 1, 'la séance « juste le collègue » est une séance du collègue');
+  assert.ok(key(mine[0]) < key(his[0]) && key(his[0]) < key(mine[1]), 'dans l’ordre du déroulé');
+  const v = await api('GET', `/api/admin/planning?level=BUT1&week=${mine[0].week}`);
+  assert.equal(v.body.tally.assignments.find((r) => r.assignmentId === aX)?.placed, 5, '3 h en commun + 2 h seul');
+  assert.equal(v.body.tally.assignments.find((r) => r.assignmentId === aC)?.placed, 4.5);
+  db.prepare('DELETE FROM assignments WHERE teacher_id IN (?, ?)').run(tc, tx);
+  db.prepare('DELETE FROM responses WHERE teacher_id IN (?, ?)').run(tc, tx);
+});
