@@ -97,7 +97,7 @@ test('génère BUT1 sans conflit enseignant / groupe / salle, puis exporte', asy
   // Export : une ligne par cours régulier, colonnes configurables
   const csv = await api('GET', '/api/admin/planning/hyperplanning.csv?level=BUT1');
   assert.match(csv.body, /Semaines/);
-  await api('PUT', '/api/admin/planning/export-config', { columns: ['code', 'type', 'jour', 'debut'], separator: ',', perSession: true });
+  await api('PUT', '/api/admin/planning/export-config', { columns: ['matiere', 'type', 'jour', 'debut'], separator: ',', perSession: true });
   const csv2 = await api('GET', '/api/admin/planning/hyperplanning.csv?level=BUT1');
   const lines = csv2.body.replace('﻿', '').trim().split('\r\n');
   assert.ok(lines.length >= 20 && lines.length <= total + 1);
@@ -224,7 +224,7 @@ test('évaluations placées automatiquement, hors décompte ; vue « salle » ; 
   const rep = await api('POST', `/api/admin/planning/sessions/${evals[0].id}/repeat`, { scope: 'all' });
   assert.equal(rep.status, 422);
   // export : colonne « Nature »
-  const csv = await api('GET', '/api/admin/planning/hyperplanning.csv?level=BUT1&columns=code,type,nature,jour&sep=;');
+  const csv = await api('GET', '/api/admin/planning/hyperplanning.csv?level=BUT1&columns=matiere,type,nature,jour&sep=;');
   assert.equal(csv.status, 200);
   assert.match(csv.body, /Nature/);
   assert.match(csv.body, /Évaluation/);
@@ -417,11 +417,11 @@ test('travail à plusieurs : numéro de version gardé en base, avec le nom de q
 });
 
 test('export Hyperplanning : groupes écrits <PROMOTION><PARTITION>GROUPE, correspondance modifiable, codes enseignants', async () => {
-  const cols = 'matiere,type,enseignant,enseignantCode,hpPromotion,semaines,nb';
+  const cols = 'matiere,type,enseignantNom,enseignant,promotion,semaines,nb';
   const get = async () => (await (await fetch(`${base}/api/admin/planning/hyperplanning.csv?level=BUT1&columns=${cols}&sep=tab&inline=1`, { headers: { Cookie: cookie } })).text())
     .split('\r\n').map((l) => l.split('\t'));
   let rows = await get();
-  assert.deepEqual(rows[0], ['Matière', 'Type', 'Enseignant', 'Code enseignant', 'Promotion', 'Semaines', 'Nombre de séances']);
+  assert.deepEqual(rows[0], ['Matière', 'Type', 'Enseignant (nom)', 'Enseignant', 'Promotion', 'Semaines', 'Nombre de séances']);
   const cm = rows.find((r) => r[1] === 'CM');
   assert.equal(cm[4], 'BUT1 GEA');
   const td1 = rows.find((r) => r[1] === 'TD' && r[4].endsWith('TD1'));
@@ -442,8 +442,8 @@ test('export Hyperplanning : groupes écrits <PROMOTION><PARTITION>GROUPE, corre
   assert.ok(!JSON.parse(db.prepare("SELECT value FROM settings WHERE key = 'hpMap'").get().value).groups['S1|TD1']);
 });
 
-test('export Hyperplanning : codes Apogée des matières, des promotions (étapes) et des groupes', async () => {
-  const get = async () => (await (await fetch(`${base}/api/admin/planning/hyperplanning.csv?level=all&columns=matiere,type,hpPromotion,codeEtape,codeGroupe&sep=tab&inline=1`, { headers: { Cookie: cookie } })).text())
+test('export Hyperplanning : codes Apogée des matières et des promotions (étapes)', async () => {
+  const get = async () => (await (await fetch(`${base}/api/admin/planning/hyperplanning.csv?level=all&columns=matiere,type,promotion,codePromotion&sep=tab&inline=1`, { headers: { Cookie: cookie } })).text())
     .split('\r\n').slice(1).map((l) => l.split('\t'));
   let rows = await get();
   assert.ok(rows.length);
@@ -452,10 +452,10 @@ test('export Hyperplanning : codes Apogée des matières, des promotions (étape
   const map = (await api('GET', '/api/admin/planning/hp-map')).body;
   assert.equal(map.promos.find((p) => p.key === 'BUT2|GC2F').code, 'V2GAF');
   assert.equal(map.promos.find((p) => p.key === 'BUT3|GPRH').code, 'V3GAR');
-  await api('PUT', '/api/admin/planning/hp-map', { promoCodes: { 'BUT1|': 'V1GA-X' }, groupCodes: { 'S1|TD1': 'G-TD1' } });
+  await api('PUT', '/api/admin/planning/hp-map', { promoCodes: { 'BUT1|': 'V1GA-X' } });
   rows = await get();
   assert.ok(rows.some((r) => r[3] === 'V1GA-X'));
-  assert.ok(rows.some((r) => r[2].endsWith('TD1') && r[4] === 'G-TD1'));
+  await api('PUT', '/api/admin/planning/hp-map', { promoCodes: {} });
 });
 
 test('2.6 : trois scénarios sans enregistrer, période sans cours, filtre groupe (TP → TD et CM), blocage plusieurs promotions', async () => {
@@ -1070,7 +1070,7 @@ test('2.6.21 : import Hyperplanning par code enseignant — Mémo (agent à cré
   await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TD', groupName: g, teacherId: withCode, hours: 3 });
   await api('PUT', '/api/admin/planning/hp-map', { teachers: { [withCode]: 'UID777' } });
   await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
-  const cols = 'matiere,type,enseignantUid,salleDemandee,semainesHp,memo';
+  const cols = 'matiere,type,enseignant,salle,semaines,memo';
   const text = await (await fetch(`${base}/api/admin/planning/hyperplanning.csv?level=BUT1&columns=${cols}&sep=tab&inline=1&week1=${cfg.weeks[0].monday}`, { headers: { Cookie: cookie } })).text();
   const lines = text.split('\r\n');
   assert.deepEqual(lines[0].split('\t'), ['Matière', 'Type', 'Enseignant', 'Salle', 'Semaines', 'Mémo']);
@@ -1110,4 +1110,36 @@ test('2.6.22 : résumé d’un enseignant sur des semaines choisies, EDT tous ni
   assert.equal(tw.status, 200);
   assert.ok(tw.body.sessions.some((s) => s.id === p.id && s.level === 'BUT1'));
   assert.equal((await api('GET', '/api/admin/planning/teacher-week?teacher=999999&week=1')).status, 422);
+});
+
+test('2.6.23 : export Hyperplanning — essai avec un seul enseignant, puis tous sauf lui', async () => {
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const t = db.prepare('SELECT a.teacher_id AS id FROM placements p JOIN assignments a ON a.id = p.assignment_id LIMIT 1').get().id;
+  const name = db.prepare('SELECT last_name FROM teachers WHERE id = ?').get(t).last_name.toLocaleUpperCase('fr-FR');
+  const get = async (q) => (await (await fetch(`${base}/api/admin/planning/hyperplanning.csv?level=all&columns=enseignantNom&sep=tab&perSession=1&inline=1${q}`, { headers: { Cookie: cookie } })).text()).split('\r\n').slice(1);
+  const all = await get('');
+  const one = await get(`&teacher=${t}`);
+  const rest = await get(`&teacher=-${t}`);
+  assert.ok(one.length > 0 && one.every((l) => l.includes(name)), 'essai : seulement ses séances');
+  assert.ok(!rest.some((l) => l === one[0]) || rest.every((l) => !l.includes(name)));
+  assert.equal(one.length + rest.length, all.length, 'essai + tous sauf lui = tout, sans doublon');
+  const cfg = await api('GET', '/api/admin/planning/export-config');
+  assert.ok(cfg.body.teachers.some((x) => x.id === t && x.sessions > 0));
+});
+
+test('2.6.23 : format enregistré avant la 2.6.23 converti (doublons et codes inutiles retirés) ; contrôle avant import', async () => {
+  db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('hpExport', ?)").run(JSON.stringify({ columns: ['matiere', 'enseignant', 'enseignantUid', 'hpPromotion', 'codeEtape', 'codeGroupe', 'semainesHp', 'code'], separator: ';', perSession: false }));
+  const cfg = await api('GET', '/api/admin/planning/export-config');
+  assert.deepEqual(cfg.body.config.columns, ['matiere', 'enseignantNom', 'enseignant', 'promotion', 'codePromotion', 'semaines']);
+  assert.ok(cfg.body.columns.every((c) => 'hp' in c));
+  // un format enregistré en 2.6.23 n'est plus converti
+  await api('PUT', '/api/admin/planning/export-config', { columns: ['enseignant', 'jour'], separator: ';', perSession: false });
+  assert.deepEqual((await api('GET', '/api/admin/planning/export-config')).body.config.columns, ['enseignant', 'jour']);
+  await api('PUT', '/api/admin/planning/export-config', { columns: cfg.body.format, separator: ';', perSession: false });
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const chk = await api('GET', '/api/admin/planning/hp-check?level=BUT1');
+  assert.equal(chk.status, 200);
+  assert.ok(chk.body.rows > 0);
+  assert.ok(chk.body.items.some((i) => i.key === 'weeks'));
+  assert.ok(chk.body.items.find((i) => i.key === 'teachers')?.list.length > 0, 'enseignants sans code listés');
 });

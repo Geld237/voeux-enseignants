@@ -414,13 +414,30 @@ router.post('/planning/clear', (req, res) => {
 function hpConfig() {
   try {
     const v = safeJson(getSetting('hpExport'), null, 'réglage export Hyperplanning');
-    if (v?.columns?.length) return { ...P.HP_DEFAULT, ...v, columns: v.columns.filter((k) => P.HP_COLUMNS[k]) };
+    if (v?.columns?.length) return P.hpMigrate(v);
   } catch { /* valeur illisible : défaut */ }
   return P.HP_DEFAULT;
 }
 router.get('/planning/export-config', (_req, res) => {
   const ctx = P.loadContext(campaignOf().id);
-  res.json({ config: hpConfig(), recommended: P.HP_RECOMMENDED, byCode: P.HP_BY_CODE, week1Default: P.hpWeek1Default(ctx.cfg), columns: Object.entries(P.HP_COLUMNS).map(([key, c]) => ({ key, label: c.label })) });
+  // enseignants qui ont des séances placées : pour un essai d'import avec un seul enseignant
+  const counts = new Map();
+  const byId = new Map(ctx.assignments.map((a) => [a.id, a]));
+  for (const p of db.prepare('SELECT assignment_id, co FROM placements WHERE campaign_id = ?').all(ctx.campaign.id)) {
+    const a = byId.get(p.assignment_id);
+    if (!a) continue;
+    for (const id of [a.teacherId, ...P.coOf(p)]) counts.set(id, (counts.get(id) || 0) + 1);
+  }
+  const teachers = [...counts].map(([id, n]) => { const t = ctx.teachers.get(id); return t && { id, name: `${t.last_name} ${t.first_name}`, sessions: n }; })
+    .filter(Boolean).sort((x, y) => x.name.localeCompare(y.name, 'fr'));
+  res.json({ config: hpConfig(), format: P.HP_FORMAT, week1Default: P.hpWeek1Default(ctx.cfg), teachers, columns: Object.entries(P.HP_COLUMNS).map(([key, c]) => ({ key, label: c.label, hp: c.hp })) });
+});
+/** Contrôle avant import (niveau, enseignant d'essai, semaine 1). */
+router.get('/planning/hp-check', (req, res) => {
+  const c = campaignOf();
+  const level = String(req.query.level || 'all');
+  const week1 = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.week1 || '')) ? String(req.query.week1) : hpConfig().week1;
+  res.json(P.hpCheck(c.id, level, { teacherId: Number(req.query.teacher) || null, week1 }));
 });
 /** Correspondance avec la base Hyperplanning : promotions, groupes, codes des enseignants. */
 router.get('/planning/hp-map', (_req, res) => res.json(hpMapView(P.loadContext(campaignOf().id))));
@@ -440,11 +457,12 @@ router.put('/planning/export-config', (req, res) => {
     separator: z.enum([';', ',', '\t']),
     perSession: z.boolean(),
     week1: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().default(null), // lundi de la semaine 1 Hyperplanning
+    v: z.number().optional(),
   }), req.body, res);
   if (!cfg) return;
   cfg.columns = [...new Set(cfg.columns)];
-  setSetting('hpExport', JSON.stringify(cfg));
-  res.json({ config: cfg });
+  setSetting('hpExport', JSON.stringify({ ...cfg, v: 2 }));
+  res.json({ config: { ...cfg, v: 2 } });
 });
 router.get('/planning/hyperplanning.csv', (req, res) => {
   const c = campaignOf();
@@ -459,7 +477,8 @@ router.get('/planning/hyperplanning.csv', (req, res) => {
   if (askedSep) cfg = { ...cfg, separator: askedSep };
   const level = String(req.query.level || 'all');
   if (level !== 'all' && !P.loadContext(c.id).levels.some((l) => l.level === level)) return res.status(422).json({ error: 'invalid', message: 'Niveau inconnu.' });
-  const rows = P.exportRows(c.id, level, { perSession: cfg.perSession, week1: cfg.week1 });
+  const teacherId = Number(req.query.teacher) || null;
+  const rows = P.exportRows(c.id, level, { perSession: cfg.perSession, week1: cfg.week1, teacherId });
   const cols = cfg.columns.map((k) => P.HP_COLUMNS[k]);
   const sep = cfg.separator;
   const cell = (v) => {
@@ -472,7 +491,9 @@ router.get('/planning/hyperplanning.csv', (req, res) => {
   // ?ext=txt : fichier texte (Hyperplanning › Importer un fichier texte) ; ?inline=1 : pour copier-coller
   const txt = req.query.ext === 'txt';
   res.set('Content-Type', `${txt || req.query.inline ? 'text/plain' : 'text/csv'}; charset=utf-8`);
-  if (!req.query.inline) res.set('Content-Disposition', `attachment; filename="hyperplanning-${level}.${txt ? 'txt' : 'csv'}"`);
+  const tn = teacherId && P.loadContext(c.id).teachers.get(Math.abs(teacherId));
+  const fname = `hyperplanning-${level}${tn ? `-${teacherId > 0 ? 'essai' : 'sauf'}-${tn.last_name}` : ''}`.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '-');
+  if (!req.query.inline) res.set('Content-Disposition', `attachment; filename="${fname}.${txt ? 'txt' : 'csv'}"`);
   res.send(req.query.inline ? body : '﻿' + body);
 });
 

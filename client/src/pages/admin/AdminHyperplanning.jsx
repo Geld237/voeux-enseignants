@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api, errorMessage } from '../../api.js';
-import { Alert, Button, Card, Chip, Segmented } from '../../components/ui.jsx';
+import { Alert, Button, Card, Chip, Segmented, Select } from '../../components/ui.jsx';
 import { copyText, Feedback, Loading, PageTitle, useAction } from './common.jsx';
 
 const SEP_KEY = { ';': 'semicolon', ',': 'comma', '\t': 'tab' };
@@ -18,11 +18,13 @@ export default function AdminHyperplanning() {
   const [data, setData] = useState(null);
   const [levels, setLevels] = useState(null);
   const [level, setLevel] = useState('all');
+  const [teacher, setTeacher] = useState(''); // essai avec un seul enseignant avant l'import complet
   const [error, setError] = useState(null);
   const [action, run, clear] = useAction();
   const [dirty, setDirty] = useState(false);
   const [preview, setPreview] = useState(null);
   const [previewTick, setPreviewTick] = useState(0);
+  const [check, setCheck] = useState(null); // contrôle avant import
 
   useEffect(() => {
     api('GET', '/api/admin/planning/export-config').then(setData).catch((e) => setError(errorMessage(e)));
@@ -31,8 +33,8 @@ export default function AdminHyperplanning() {
 
   const cfg = data?.config;
   // Copier-coller et fichier .txt : toujours en tabulations (ce qu'attend Hyperplanning) ; le CSV suit le séparateur choisi.
-  const query = (lvl, sep) => cfg && `level=${lvl}&columns=${cfg.columns.join(',')}&sep=${SEP_KEY[sep]}&perSession=${cfg.perSession ? 1 : 0}${cfg.week1 ? `&week1=${cfg.week1}` : ''}`;
-  const previewKey = cfg ? `${level}|${cfg.columns.join(',')}|${cfg.perSession}|${cfg.week1}|${previewTick}` : '';
+  const query = (lvl, sep) => cfg && `level=${lvl}${teacher ? `&teacher=${teacher}` : ''}&columns=${cfg.columns.join(',')}&sep=${SEP_KEY[sep]}&perSession=${cfg.perSession ? 1 : 0}${cfg.week1 ? `&week1=${cfg.week1}` : ''}`;
+  const previewKey = cfg ? `${level}|${teacher}|${cfg.columns.join(',')}|${cfg.perSession}|${cfg.week1}|${previewTick}` : '';
   useEffect(() => {
     if (!cfg) return;
     let stop = false;
@@ -43,7 +45,16 @@ export default function AdminHyperplanning() {
     return () => { stop = true; };
   }, [previewKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (!cfg) return;
+    let stop = false;
+    api('GET', `/api/admin/planning/hp-check?level=${level}${teacher ? `&teacher=${teacher}` : ''}${cfg.week1 ? `&week1=${cfg.week1}` : ''}`)
+      .then((r) => { if (!stop) setCheck(r); }).catch(() => { if (!stop) setCheck(null); });
+    return () => { stop = true; };
+  }, [previewKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const label = useMemo(() => Object.fromEntries((data?.columns || []).map((c) => [c.key, c.label])), [data]);
+  const target = useMemo(() => Object.fromEntries((data?.columns || []).map((c) => [c.key, c.hp])), [data]);
   if (!data) return <Loading error={error} />;
   const set = (patch) => { setDirty(true); setData((d) => ({ ...d, config: { ...d.config, ...patch } })); };
   const move = (i, dir) => {
@@ -72,8 +83,27 @@ export default function AdminHyperplanning() {
         <div className="flex flex-wrap items-center gap-3">
           <Segmented name="Niveau" value={level} onChange={setLevel}
             options={[{ value: 'all', label: 'Tous les niveaux' }, ...(levels || []).map((l) => ({ value: l.level, label: `${l.level} · ${l.key}` }))]} />
+          <Select className="max-w-72" value={teacher} aria-label="Enseignant" onChange={setTeacher}
+            options={[{ value: '', label: 'Tous les enseignants' },
+              ...(data.teachers || []).map((t) => ({ value: String(t.id), label: `Essai : ${t.name} (${t.sessions} séance${t.sessions > 1 ? 's' : ''})` })),
+              ...(data.teachers || []).map((t) => ({ value: String(-t.id), label: `Tous sauf ${t.name} (déjà importé en essai)` }))]} />
           <span className="text-[13px] text-slate-500">{preview ? `${rows} ligne(s) à envoyer` : ''}</span>
         </div>
+        {Number(teacher) < 0 ? (
+          <Alert tone="info">
+            <b>Import complet, sans l’enseignant de l’essai</b> (ni les séances communes où il intervient) : ses cours sont déjà dans
+            Hyperplanning, ils ne seront pas créés une deuxième fois.
+          </Alert>
+        ) : teacher ? (
+          <Alert tone="info">
+            <b>Essai avec un seul enseignant.</b> Importez ces lignes dans Hyperplanning, vérifiez son emploi du temps (matières, groupes,
+            salles, semaines, Mémo), puis revenez sur « Tous les enseignants » pour le reste. Pour la suite, choisissez « Tous sauf … (déjà importé en essai) » :
+            ses cours ne seront pas créés en double.
+          </Alert>
+        ) : (
+          <p className="text-[13px] text-slate-500">Conseil : faites d’abord un essai avec un seul enseignant (liste ci-dessus) pour vérifier l’association des colonnes dans Hyperplanning.</p>
+        )}
+        {check && rows > 0 && <HpCheck check={check} />}
         <Feedback state={action} onClose={clear} />
         <div className="flex flex-wrap gap-2">
           <Button disabled={action.busy || !cfg.columns.length || rows === 0} onClick={copy}>Copier pour Hyperplanning</Button>
@@ -106,14 +136,12 @@ export default function AdminHyperplanning() {
             <li>Dans Hyperplanning (client, avec le droit de modifier), ouvrez <b>n’importe quel affichage de l’onglet Plannings</b> (par exemple la liste des cours).</li>
             <li>Faites <b>Ctrl+V</b> : la fenêtre d’import s’ouvre.</li>
             <li>En haut, choisissez le type de données <b>Cours</b>. Séparateur de champ : <b>Tabulation</b>. Cochez <b>Ne pas importer la 1re ligne</b> (les titres).</li>
-            <li>Associez chaque colonne : Matière › code (UID-Identifiant), Libellé › Matière › libellé, <b>Type</b>, Enseignant › <b>UID-Identifiant</b> (format par code)
-              ou › nom, <b>Promotion</b> › nom
-              (les groupes sont déjà écrits &lt;PROMOTION&gt;&lt;PARTITION&gt;GROUPE), <b>Code promotion › Promotion › code</b>
-              (c’est lui qui distingue vos promotions de celles d’un autre institut), Salle › nom, Jour, Heure début, Durée,
-              <b>Période - Semaines</b>, Nombre de séances du cours, <b>Mémo</b>. Les lignes restent en rouge tant qu’un champ obligatoire manque.</li>
+            <li>Associez les colonnes <b>dans l’ordre</b>, de gauche à droite, avec le tableau ci-dessous : la 1re colonne du fichier à la 1re rubrique, etc.
+              Les lignes restent en rouge tant qu’un champ obligatoire manque.</li>
             <li>Cliquez sur <b>Importer</b> (Hyperplanning passe en usage exclusif), lisez le rapport, puis <b>enregistrez le format</b> : la prochaine fois,
               il suffira de le rouvrir.</li>
           </ol>
+          <HpMapping columns={cfg.columns} label={label} target={target} sample={preview?.[1]} />
           <p className="text-[13px] text-slate-500">
             Sans copier-coller : téléchargez le <b>fichier texte (.txt)</b> puis, dans Hyperplanning, menu <b>Imports/Exports › TXT/CSV/XML/SQL ›
             Importer un fichier texte</b> ; mêmes étapes ensuite. Les matières, enseignants, groupes et salles absents de votre base sont créés :
@@ -145,24 +173,15 @@ export default function AdminHyperplanning() {
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="font-semibold">Colonnes du fichier</h2>
-            <p className="text-sm text-slate-600">Choisissez les colonnes et leur ordre pour qu’elles correspondent à votre format d’import Hyperplanning.</p>
+            <p className="text-sm text-slate-600">Le format de l’IUT convient tel quel. Modifiez-le seulement si votre format d’import Hyperplanning est différent.</p>
           </div>
-          <div className="flex flex-wrap gap-2">
-          {data.byCode && cfg.columns.join() !== data.byCode.join() && (
-            <Button size="sm" onClick={() => set({ columns: data.byCode, perSession: false })}
-              title="Matière, Libellé, Type, Enseignant (code), Promotion, Code promotion, Salle, Jour, Heure de début, Durée, Semaines (numérotation Hyperplanning), Nombre de séances, Mémo">
-              Format import par code enseignant (avec Mémo)
+          {cfg.columns.join() !== data.format.join() && (
+            <Button size="sm" onClick={() => set({ columns: data.format, perSession: false })} title={data.format.map((k) => label[k]).join(' · ')}>
+              Revenir au format de l’IUT
             </Button>
           )}
-          {data.recommended && cfg.columns.join() !== data.recommended.join() && (
-            <Button size="sm" variant="secondary" onClick={() => set({ columns: data.recommended, perSession: false })}
-              title="Matière, Libellé, Type, Enseignant, Promotion (groupes au format Hyperplanning), Salle, Jour, Heure début, Durée, Semaines, Nombre de séances">
-              Format par nom d’enseignant
-            </Button>
-          )}
-          </div>
         </div>
-        {cfg.columns.includes('semainesHp') && (
+        {cfg.columns.includes('semaines') && (
           <label className="flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm">
             <span>Semaine 1 du calendrier Hyperplanning : la semaine du lundi</span>
             <input type="date" className="rounded-md bg-white px-2 py-1 ring-1 ring-slate-300" value={cfg.week1 || data.week1Default || ''}
@@ -182,6 +201,7 @@ export default function AdminHyperplanning() {
             <li key={k} className="flex items-center gap-2 rounded-lg bg-slate-50 px-2 py-1 text-sm">
               <span className="w-5 text-right text-slate-400">{i + 1}</span>
               <span className="grow">{label[k]}</span>
+              <span className={`hidden text-[12px] sm:inline ${target[k] ? 'text-blue-900' : 'text-slate-400'}`}>{target[k] ? `→ ${target[k]}` : 'ne pas importer'}</span>
               <Button size="sm" variant="ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label="Monter">↑</Button>
               <Button size="sm" variant="ghost" disabled={i === cfg.columns.length - 1} onClick={() => move(i, 1)} aria-label="Descendre">↓</Button>
               <Button size="sm" variant="ghost" onClick={() => set({ columns: cfg.columns.filter((x) => x !== k) })} aria-label="Retirer">✕</Button>
@@ -209,6 +229,55 @@ export default function AdminHyperplanning() {
   );
 }
 
+/** Contrôle avant import : ce qui serait créé en double, mal rangé ou oublié dans Hyperplanning. */
+function HpCheck({ check }) {
+  const tone = { error: 'bg-red-50 ring-red-200 text-red-950', warn: 'bg-amber-50 ring-amber-200 text-amber-950', info: 'bg-slate-50 ring-slate-200 text-slate-700' };
+  const dot = { error: 'bg-red-600', warn: 'bg-amber-500', info: 'bg-slate-400' };
+  const errors = check.items.filter((i) => i.tone === 'error').length;
+  return (
+    <div className="space-y-2">
+      <p className={`text-[13px] font-semibold ${errors ? 'text-red-800' : 'text-emerald-800'}`}>
+        Contrôle avant import : {check.rows} ligne(s){check.evals ? `, dont ${check.evals} évaluation(s)` : ''}
+        {errors ? ` — ${errors} point(s) à corriger avant d’importer` : check.items.some((i) => i.tone === 'warn') ? ' — prêt, avec des points à vérifier' : ' — prêt à importer'}
+      </p>
+      {check.items.map((i) => (
+        <details key={i.key} className={`rounded-lg px-3 py-2 text-[13px] ring-1 ${tone[i.tone]}`} open={i.tone === 'error'}>
+          <summary className="flex cursor-pointer items-center gap-2 font-semibold"><span className={`size-2 shrink-0 rounded-full ${dot[i.tone]}`} />{i.title}</summary>
+          <p className="mt-1">{i.text}</p>
+          {i.list?.length > 0 && (
+            <ul className="mt-1 columns-1 gap-6 sm:columns-2">
+              {i.list.slice(0, 40).map((x) => <li key={x.label} className="truncate">• {x.label} <span className="opacity-60">({x.rows} ligne{x.rows > 1 ? 's' : ''})</span></li>)}
+              {i.list.length > 40 && <li>… et {i.list.length - 40} autre(s)</li>}
+            </ul>
+          )}
+        </details>
+      ))}
+    </div>
+  );
+}
+
+/** Ordre d'association dans la fenêtre d'import d'Hyperplanning : colonne n° → rubrique (évite les décalages). */
+function HpMapping({ columns, label, target, sample }) {
+  return (
+    <div className="overflow-x-auto rounded-lg ring-1 ring-slate-200">
+      <table className="w-full text-[12.5px]">
+        <thead className="bg-slate-50 text-left text-slate-600">
+          <tr><th className="px-2 py-1.5">N°</th><th className="px-2 py-1.5">Colonne du fichier (exemple)</th><th className="px-2 py-1.5">Rubrique à choisir dans Hyperplanning</th></tr>
+        </thead>
+        <tbody>
+          {columns.map((k, i) => (
+            <tr key={k} className="border-t border-slate-100">
+              <td className="px-2 py-1 text-slate-400">{i + 1}</td>
+              <td className="max-w-64 truncate px-2 py-1" title={label[k]}>{label[k].split(' : ')[0].split(' (')[0]}{sample?.[i] ? <span className="text-slate-500"> — {sample[i]}</span> : ''}</td>
+              <td className={`px-2 py-1 font-semibold ${target[k] ? 'text-blue-900' : 'text-slate-400'}`}>{target[k] || 'à ne pas importer (laisser « A associer »)'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 /** Correspondance avec la base Hyperplanning : promotions, groupes et codes des enseignants (modifiables). */
 function HpMapCard({ onSaved }) {
   const [view, setView] = useState(null);
@@ -226,7 +295,6 @@ function HpMapCard({ onSaved }) {
       groups: Object.fromEntries(view.groups.map((g) => [g.key, val('groups', g)])),
       teachers: Object.fromEntries(view.teachers.map((t) => [String(t.id), val('teachers', t, t.id)])),
       promoCodes: Object.fromEntries(view.promos.map((p) => [p.key, val('promoCodes', p, p.key, 'code') || ''])),
-      groupCodes: Object.fromEntries(view.groups.map((g) => [g.key, val('groupCodes', g, g.key, 'code') || ''])),
     };
     run(() => api('PUT', '/api/admin/planning/hp-map', body), 'Correspondance enregistrée pour toute l’équipe.')
       .then((r) => { if (r) { setView(r); setEdits(EMPTY); onSaved(); } });
@@ -238,8 +306,8 @@ function HpMapCard({ onSaved }) {
       <div>
         <h2 className="font-semibold">Correspondance avec votre base Hyperplanning</h2>
         <p className="text-sm text-slate-600">
-          Nom et <b>code Apogée</b> de chaque promotion (code étape : V1GA, V2GAF…) et de chaque groupe, tels qu’ils sont dans Hyperplanning
-          (pré-remplis d’après votre base). Le code distingue vos promotions de celles d’un autre institut qui porteraient le même nom.
+          Nom et code (code étape : V1GA, V2GAF…) de chaque promotion, et nom de chaque groupe, tels qu’ils sont dans Hyperplanning
+          (pré-remplis d’après votre base). Un groupe encadré en orange n’a pas d’équivalent : ses cours partent sur toute la promotion.
           Les codes Apogée des matières (VGER101…) se règlent dans le catalogue de la Répartition.
         </p>
       </div>
@@ -256,11 +324,10 @@ function HpMapCard({ onSaved }) {
               </div>
             ))}
             {view.groups.filter((g) => g.level === lvl).map((g) => (
-              <div key={g.key} className="grid grid-cols-[88px_1fr_72px] items-center gap-2 text-[12.5px]">
+              <div key={g.key} className="grid grid-cols-[88px_1fr] items-center gap-2 text-[12.5px]">
                 <span className="text-slate-600">{g.type} {g.name}</span>
-                <input className={input} aria-label={`Nom Hyperplanning ${lvl} ${g.name}`} value={val('groups', g)} onChange={(e) => put('groups', g.key, e.target.value)} />
-                <input className={input} aria-label={`Code Apogée du groupe ${lvl} ${g.name}`} title="Code Apogée du groupe (facultatif)"
-                  value={val('groupCodes', g, g.key, 'code')} onChange={(e) => put('groupCodes', g.key, e.target.value)} placeholder="code" />
+                <input className={`${input} ${val('groups', g).includes('<') ? '' : 'ring-1 ring-amber-400'}`} aria-label={`Nom Hyperplanning ${lvl} ${g.name}`}
+                  title={val('groups', g).includes('<') ? '' : 'Pas de groupe Hyperplanning : la ligne part sur toute la promotion'} value={val('groups', g)} onChange={(e) => put('groups', g.key, e.target.value)} />
               </div>
             ))}
           </div>
