@@ -223,7 +223,7 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
   D.getCell(row - 1, 4).numFmt = '@';
   field('Précisions', draft?.availabilityNote || '');
   row += 1;
-  ['Absence : du (jj/mm/aaaa)', 'au (jj/mm/aaaa)', 'Motif', 'Moment (journée, matin, midi, après-midi, fin de journée ou 10h-12h)'].forEach((h, i) => {
+  ['Absence : du (jj/mm/aaaa)', 'au (jj/mm/aaaa)', 'Motif', 'Moment (journée, matin, midi, après-midi, fin de journée ou 10h-12h)', 'Type : Absence ou Disponible (disponibilité exceptionnelle)'].forEach((h, i) => {
     const c = D.getCell(row, i + 1);
     c.value = h;
     headerStyle(c);
@@ -232,9 +232,10 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
   row += 1;
   for (let k = 0; k < 6; k += 1, row += 1) {
     const ex = draft?.exceptions?.[k];
-    [1, 2, 3, 4].forEach((col) => inputFill(D.getCell(row, col)));
+    [1, 2, 3, 4, 5].forEach((col) => inputFill(D.getCell(row, col)));
     [1, 2].forEach((col) => (D.getCell(row, col).numFmt = 'dd/mm/yyyy'));
-    if (ex) D.getRow(row).values = [isoToFr(ex.from), isoToFr(ex.to), ex.note || '', absenceMoment(ex)];
+    D.getCell(row, 5).dataValidation = { type: 'list', allowBlank: true, formulae: ['"Absence,Disponible"'] };
+    if (ex) D.getRow(row).values = [isoToFr(ex.from), isoToFr(ex.to), ex.note || '', absenceMoment(ex), ex.kind === 'available' ? 'Disponible' : 'Absence'];
   }
 
   /* --- Organisation --- */
@@ -597,7 +598,8 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
     if (f) {
       const m = parseMoment(text(D.getCell(row, 4)));
       if (!m) issues.push(`Disponibilités : moment d'absence « ${text(D.getCell(row, 4))} » non compris (journée, matin, midi, après-midi, fin de journée ou 10h-12h) — toute la journée retenue.`);
-      draft.exceptions.push({ from: f, to: t, note: text(D.getCell(row, 3)).slice(0, 200), ...(m || { period: 'day', start: null, end: null }) });
+      const kind = /^dispo/i.test(norm(text(D.getCell(row, 5)))) ? 'available' : 'absent'; // colonne ajoutée en 2.6.25
+      draft.exceptions.push({ from: f, to: t, note: text(D.getCell(row, 3)).slice(0, 200), ...(m || { period: 'day', start: null, end: null }), kind });
     }
     else if (text(D.getCell(row, 1))) issues.push(`Disponibilités : date d'absence « ${text(D.getCell(row, 1))} » illisible (format jj/mm/aaaa).`);
   }

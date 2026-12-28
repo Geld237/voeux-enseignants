@@ -106,7 +106,7 @@ export default function StepReview({ draft, config, courses, teacher, validation
           {draft.early8h && <p>Peut commencer à 8h00</p>}
           {draft.availableFromWeek && <p>Disponible à partir de la S{draft.availableFromWeek}</p>}
           {draft.exceptions.map((e, i) => (
-            <p key={i}>Absent {e.to && e.to !== e.from ? `du ${fmtDate(e.from)} au ${fmtDate(e.to)}` : `le ${fmtDate(e.from)}`}{(e.period || 'day') !== 'day' ? `, ${absenceLabel(e)}` : ''}{e.note ? ` (${e.note})` : ''}</p>
+            <p key={i} className={e.kind === 'available' ? 'text-emerald-800' : ''}>{e.kind === 'available' ? 'Disponible exceptionnellement' : 'Absent'} {e.to && e.to !== e.from ? `du ${fmtDate(e.from)} au ${fmtDate(e.to)}` : `le ${fmtDate(e.from)}`}{(e.period || 'day') !== 'day' ? `, ${absenceLabel(e)}` : ''}{e.note ? ` (${e.note})` : ''}</p>
           ))}
           {draft.availabilityNote && <p className="italic">« {draft.availabilityNote} »</p>}
         </div>

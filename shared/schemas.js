@@ -217,6 +217,7 @@ export const exceptionSchema = z.object({
   period: z.enum(Object.keys(ABSENCE_PERIODS)).default('day'),
   start: z.string().regex(hhmmRe).nullable().default(null), // « hours » : de…
   end: z.string().regex(hhmmRe).nullable().default(null), // … à
+  kind: z.enum(['absent', 'available']).default('absent'), // absence, ou disponibilité exceptionnelle
 });
 const hm = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
 /** Plage horaire d'une absence, en minutes [début, fin] ; null = toute la journée. */
@@ -227,11 +228,13 @@ export function absenceRange(e) {
   return [hm(ABSENCE_PERIODS[p].from), hm(ABSENCE_PERIODS[p].to)];
 }
 /** L'absence (de la fiche) qui tombe sur cette date et ce créneau, s'il y en a une. */
-export function absenceAt(exceptions, date, start, end) {
+export function absenceAt(exceptions, date, start, end, kind = 'absent') {
   return (exceptions || []).find((e) => {
+    if ((e.kind || 'absent') !== kind) return false;
     if (!e.from || date < e.from || date > (e.to || e.from)) return false;
     const r = absenceRange(e);
-    return !r || (start < r[1] && end > r[0]);
+    // absence : le moindre chevauchement compte ; disponibilité : toute la séance doit tenir dans le moment indiqué
+    return !r || (kind === 'available' ? start >= r[0] && end <= r[1] : start < r[1] && end > r[0]);
   }) || null;
 }
 /** « le matin », « de 10h00 à 12h00 », « toute la journée » */
@@ -673,10 +676,14 @@ export function validateSubmission(data, { config, courses, profile }) {
   }
   // Pas de nombre minimum de créneaux disponibles : certains enseignants n'ont qu'une demi-journée (v2.4.4).
   // Pas de justification demandée quand il y a peu de disponibilités (v2.6) : la précision reste facultative.
+  const nums = { absent: 0, available: 0 };
   for (const [i, e] of (data.exceptions || []).entries()) {
-    if (!e.from) err('availability', `exception-${i}`, `Absence n°${i + 1} : indiquez la date de début.`);
-    else if (e.to && e.to < e.from) err('availability', `exception-${i}`, `Absence n°${i + 1} : la date de fin précède la date de début.`);
-    if (e.period === 'hours' && !absenceRange(e)) err('availability', `exception-${i}`, `Absence n°${i + 1} : indiquez l’heure de début et l’heure de fin (fin après le début).`);
+    const k = e.kind || 'absent';
+    nums[k] += 1;
+    const lab = `${k === 'available' ? 'Disponibilité exceptionnelle' : 'Absence'} n°${nums[k]}`;
+    if (!e.from) err('availability', `exception-${i}`, `${lab} : indiquez la date${k === 'available' ? '' : ' de début'}.`);
+    else if (e.to && e.to < e.from) err('availability', `exception-${i}`, `${lab} : la date de fin précède la date de début.`);
+    if (e.period === 'hours' && !absenceRange(e)) err('availability', `exception-${i}`, `${lab} : indiquez l’heure de début et l’heure de fin (fin après le début).`);
   }
   if (stats.preferred === 0 && stats.unset === 0) {
     warn('availability', 'grid', 'Aucun créneau « préféré » : tous vos créneaux possibles seront traités à égalité.');

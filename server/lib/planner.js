@@ -287,7 +287,9 @@ const units = (start, end) => {
 
 /** Niveau de disponibilité de l'enseignant sur [start, end[ : le plus restrictif des créneaux de sa fiche qui chevauchent. */
 const RANK = { preferred: 3, possible: 2, avoid: 1, unavailable: 0 };
-function availability(cfg, draft, day, start, end) {
+function availability(cfg, draft, day, start, end, date = null) {
+  // disponibilité exceptionnelle déclarée dans la fiche pour cette date (et ce moment) : proposée en priorité
+  if (date && absenceAt(draft?.exceptions, date, start, end, 'available')) return 'preferred';
   const avail = draft?.availability || {};
   let worst = null;
   for (const s of cfg.slots) {
@@ -500,16 +502,19 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
   }
   // Créneaux bloqués (réunion, sport, journée banalisée…)
   for (const b of blockHits(ctx, st, a, w, d, start, end, room)) add('block', `Créneau bloqué${b.label ? ` « ${b.label} »` : ''} pour ${blockScopeLabel(ctx, b)}.`);
-  // Fiche de l'enseignant
-  const lvl = availability(cfg, draft, d, start, end);
+  // Fiche de l'enseignant (une disponibilité exceptionnelle ce jour-là passe avant sa grille et ses horaires habituels)
+  const wkX = cfg.weeks.find((x) => x.week === w);
+  const dateX = wkX ? dateOf(wkX.monday, cfg.days.findIndex((x) => x.key === d)) : null;
+  const exAvail = Boolean(dateX && absenceAt(draft.exceptions, dateX, start, end, 'available'));
+  const lvl = availability(cfg, draft, d, start, end, dateX);
   if (lvl === 'unavailable') add('unavailable', 'L’enseignant a indiqué ce créneau comme impossible.');
   const { first, last } = dayWindow(cfg);
   if (start < (draft.early8h ? 8 * 60 : first)) add('early', draft.early8h ? 'Avant 8h00.' : `Avant ${fmt(first).replace(':', 'h')} (l’enseignant n’a pas accepté 8h00).`);
   if (end > last) add('late', `Après ${fmt(last).replace(':', 'h')}.`);
-  if (org.earliestStart && start < toMin(org.earliestStart)) add('earliest', `L’enseignant ne peut pas commencer avant ${org.earliestStart.replace(':', 'h')}.`);
-  if (org.latestEnd && end > toMin(org.latestEnd)) add('latest', `L’enseignant doit finir avant ${org.latestEnd.replace(':', 'h')}.`);
+  if (!exAvail && org.earliestStart && start < toMin(org.earliestStart)) add('earliest', `L’enseignant ne peut pas commencer avant ${org.earliestStart.replace(':', 'h')}.`);
+  if (!exAvail && org.latestEnd && end > toMin(org.latestEnd)) add('latest', `L’enseignant doit finir avant ${org.latestEnd.replace(':', 'h')}.`);
   const daysSet = st.days.get(`${a.teacherId}|${w}`) || new Set();
-  if (org.maxDays && !daysSet.has(d) && daysSet.size >= org.maxDays) add('maxDays', `L’enseignant a demandé ${org.maxDays} jour(s) de présence au maximum.`);
+  if (!exAvail && org.maxDays && !daysSet.has(d) && daysSet.size >= org.maxDays) add('maxDays', `L’enseignant a demandé ${org.maxDays} jour(s) de présence au maximum.`);
   // Journée de l'enseignant : pauses, durée d'affilée avec un groupe
   const others = (k) => (st.plans.get(k) || []).filter((x) => x.pid !== ignorePid || !ignorePid);
   const today = others(`T${a.teacherId}|${w}|${d}`);
@@ -582,9 +587,9 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
     const nm = teacherName(ctx, X);
     if (units(start, end).some((m) => { const pid = st.busy.get(`T${X}|${w}|${d}|${m}`); return pid !== undefined && pid !== ignorePid; })) out.push(`${nm} (séance commune) a déjà cours à ce moment-là.`);
     const dx = ctx.drafts.get(X) || {};
-    if (availability(ctx.cfg, dx, d, start, end) === 'unavailable') add('unavailable', `${nm} (séance commune) n’est pas disponible sur ce créneau.`);
     const wkx = ctx.cfg.weeks.find((x) => x.week === w);
     const datex = wkx && dateOf(wkx.monday, ctx.cfg.days.findIndex((x) => x.key === d));
+    if (availability(ctx.cfg, dx, d, start, end, datex) === 'unavailable') add('unavailable', `${nm} (séance commune) n’est pas disponible sur ce créneau.`);
     if (datex && absenceAt(dx.exceptions, datex, start, end)) add('absent', `${nm} (séance commune) est absent(e) ce jour-là.`);
   }
   // « À placer après N séances de … » (fiche) : les séances visées, des mêmes étudiants, doivent avoir eu lieu avant
@@ -669,8 +674,10 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
   const rooms = roomCandidates(ctx, a);
   const online = isOnline(ctx, a);
   const out = [];
-  for (const dd of cfg.days) {
+  const wkC = cfg.weeks.find((x) => x.week === w);
+  for (const [diC, dd] of cfg.days.entries()) {
     const d = dd.key;
+    const dateC = wkC ? dateOf(wkC.monday, diC) : null;
     const daysSet = st.days.get(`${a.teacherId}|${w}`) || new Set();
     const from = draft.early8h || ctx.relax?.has('early') ? Math.min(8 * 60, first) : first;
     for (let start = Math.ceil(from / STEP) * STEP; start + minutes <= last; start += STEP) {
@@ -678,7 +685,7 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
       if (check(ctx, st, a, w, d, start, end, null, { kind, co }).length) continue;
       const room = freeRoom(ctx, st, rooms.list, w, d, start, end);
       if (rooms.list.length && !room && !ctx.relax?.has('noRoom')) continue;
-      const lvl = availability(cfg, draft, d, start, end);
+      const lvl = availability(cfg, draft, d, start, end, dateC);
       let score = lvl === 'preferred' ? 3 : lvl === 'avoid' ? -4 : 0;
       score += 5 * (usual.get(`${d}|${start}`) || 0); // même créneau d'une semaine à l'autre
       if (!daysSet.has(d)) score -= 1;
@@ -1595,7 +1602,7 @@ export function slotOptions(ctx, placementId, { ignoreWishes = false } = {}) {
       for (let start = Math.ceil(Math.min(first, 8 * 60) / 30) * 30; start + minutes <= last; start += 30) {
         const end = start + minutes;
         if (d === p.day && start === toMin(slotStart(p.slot))) continue; // la place actuelle
-        const wish = availability(cfg, draft, d, start, end);
+        const wish = availability(cfg, draft, d, start, end, date);
         const absent = date && absenceAt(draft.exceptions, date, start, end);
         const teacher = busyKey(`T${a.teacherId}`, d, start, end) ? 'busy' : absent || wish === 'unavailable' ? 'unavailable' : 'free';
         const students = st.atomsOf(a).some((x) => busyKey(`G${x}`, d, start, end)) ? 'busy' : 'free';

@@ -133,55 +133,12 @@ export default function StepAvailability({ draft, update, config, readOnly, show
         </Field>
       </Card>
 
-      <Card className="space-y-3 p-5">
-        <div>
-          <p className="font-medium">Absences ponctuelles</p>
-          <p className="text-sm text-slate-500">Colloque, jury, congé, jours pris par un autre établissement… (dates comprises) — toute la journée, ou seulement le matin, le midi, l’après-midi, en fin de journée ou de telle heure à telle heure.</p>
-        </div>
-        {draft.exceptions.map((e, i) => {
-          const badHours = (e.period || 'day') === 'hours' && !absenceRange(e);
-          const bad = showErrors && (!e.from || (e.to && e.to < e.from) || badHours);
-          const setE = (patch) => setEx((xs) => xs.map((x, k) => (k === i ? { ...x, ...patch } : x)));
-          return (
-            <div key={i} className={`grid gap-2 rounded-lg p-3 ring-1 sm:grid-cols-[auto_auto_1fr] sm:items-end ${bad ? 'ring-red-300' : 'ring-slate-200'}`}>
-              <Field label="Du">
-                <input type="date" className={inputClass(bad && !e.from)} value={e.from} disabled={readOnly}
-                  min={config.weeks[0].monday} onChange={(ev) => setEx((xs) => xs.map((x, k) => (k === i ? { ...x, from: ev.target.value } : x)))} />
-              </Field>
-              <Field label="Au (inclus)">
-                <input type="date" className={inputClass(bad && e.to && e.to < e.from)} value={e.to} disabled={readOnly}
-                  min={e.from || config.weeks[0].monday} onChange={(ev) => setEx((xs) => xs.map((x, k) => (k === i ? { ...x, to: ev.target.value } : x)))} />
-              </Field>
-              <Field label="Moment">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Select className="!w-48" value={e.period || 'day'} disabled={readOnly}
-                    onChange={(v) => setE({ period: v, ...(v === 'hours' && !e.start ? { start: '10:00', end: '12:00' } : {}) })}
-                    options={Object.entries(ABSENCE_PERIODS).map(([value, p]) => ({ value, label: p.from ? `${p.label} (${p.from.replace(':', 'h')}–${p.to.replace(':', 'h')})` : p.label }))} />
-                  {(e.period || 'day') === 'hours' && (
-                    <>
-                      <input type="time" step={900} className={`${inputClass(showErrors && badHours)} !w-28`} value={e.start || ''} disabled={readOnly} aria-label="De" onChange={(ev) => setE({ start: ev.target.value || null })} />
-                      <span className="text-sm text-slate-500">à</span>
-                      <input type="time" step={900} className={`${inputClass(showErrors && badHours)} !w-28`} value={e.end || ''} disabled={readOnly} aria-label="À" onChange={(ev) => setE({ end: ev.target.value || null })} />
-                    </>
-                  )}
-                </div>
-              </Field>
-              <div className="sm:col-span-2">
-              <Field label="Motif (facultatif)">
-                <input className={inputClass(false)} value={e.note} maxLength={200} disabled={readOnly}
-                  onChange={(ev) => setEx((xs) => xs.map((x, k) => (k === i ? { ...x, note: ev.target.value } : x)))} />
-              </Field>
-              </div>
-              {!readOnly && (
-                <Button variant="ghost" size="sm" onClick={() => setEx((xs) => xs.filter((_, k) => k !== i))}>Retirer</Button>
-              )}
-            </div>
-          );
-        })}
-        {!readOnly && (
-          <Button variant="secondary" size="sm" onClick={() => setEx((xs) => [...xs, { from: '', to: '', note: '', period: 'day', start: null, end: null }])}>+ Ajouter une absence</Button>
-        )}
-      </Card>
+      <DatedList kind="absent" title="Absences ponctuelles" addLabel="+ Ajouter une absence"
+        text="Colloque, jury, congé, jours pris par un autre établissement… (dates comprises) — toute la journée, ou seulement le matin, le midi, l’après-midi, en fin de journée ou de telle heure à telle heure."
+        draft={draft} config={config} readOnly={readOnly} showErrors={showErrors} setEx={setEx} />
+      <DatedList kind="available" title="Disponibilités exceptionnelles" addLabel="+ Ajouter une disponibilité exceptionnelle"
+        text="Des jours où vous êtes disponible alors que votre grille dit « impossible » ou « à éviter » (ex. un mercredi précis, une semaine sans votre autre établissement) — toute la journée ou seulement le matin, le midi, l’après-midi, en fin de journée ou de telle heure à telle heure. Ces créneaux seront proposés en priorité."
+        draft={draft} config={config} readOnly={readOnly} showErrors={showErrors} setEx={setEx} />
 
       <Card className="p-5">
         <Field
@@ -193,5 +150,61 @@ export default function StepAvailability({ draft, update, config, readOnly, show
         </Field>
       </Card>
     </div>
+  );
+}
+
+/**
+ * Dates précises de la fiche (tableau « exceptions ») : absences (kind « absent ») ou disponibilités exceptionnelles
+ * (kind « available »), du … au …, toute la journée ou une partie (matin, midi, après-midi, fin de journée, plage horaire).
+ */
+function DatedList({ kind, title, text, addLabel, draft, config, readOnly, showErrors, setEx }) {
+  const mine = draft.exceptions.map((e, i) => ({ e, i })).filter(({ e }) => (e.kind || 'absent') === kind);
+  return (
+    <Card className={`space-y-3 p-5 ${kind === 'available' ? 'ring-1 ring-emerald-200' : ''}`}>
+      <div>
+        <p className="font-medium">{title}</p>
+        <p className="text-sm text-slate-500">{text}</p>
+      </div>
+      {mine.map(({ e, i }) => {
+        const badHours = (e.period || 'day') === 'hours' && !absenceRange(e);
+        const bad = showErrors && (!e.from || (e.to && e.to < e.from) || badHours);
+        const setE = (patch) => setEx((xs) => xs.map((x, k) => (k === i ? { ...x, ...patch } : x)));
+        return (
+          <div key={i} className={`grid gap-2 rounded-lg p-3 ring-1 sm:grid-cols-[auto_auto_1fr] sm:items-end ${bad ? 'ring-red-300' : kind === 'available' ? 'bg-emerald-50/50 ring-emerald-200' : 'ring-slate-200'}`}>
+            <Field label={kind === 'available' ? 'Le (ou du)' : 'Du'}>
+              <input type="date" className={inputClass(bad && !e.from)} value={e.from} disabled={readOnly}
+                min={config.weeks[0].monday} onChange={(ev) => setE({ from: ev.target.value })} />
+            </Field>
+            <Field label="Au (inclus, facultatif)">
+              <input type="date" className={inputClass(bad && e.to && e.to < e.from)} value={e.to} disabled={readOnly}
+                min={e.from || config.weeks[0].monday} onChange={(ev) => setE({ to: ev.target.value })} />
+            </Field>
+            <Field label="Moment">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Select className="!w-48" value={e.period || 'day'} disabled={readOnly}
+                  onChange={(v) => setE({ period: v, ...(v === 'hours' && !e.start ? { start: '10:00', end: '12:00' } : {}) })}
+                  options={Object.entries(ABSENCE_PERIODS).map(([value, p]) => ({ value, label: p.from ? `${p.label} (${p.from.replace(':', 'h')}–${p.to.replace(':', 'h')})` : p.label }))} />
+                {(e.period || 'day') === 'hours' && (
+                  <>
+                    <input type="time" step={900} className={`${inputClass(showErrors && badHours)} !w-28`} value={e.start || ''} disabled={readOnly} aria-label="De" onChange={(ev) => setE({ start: ev.target.value || null })} />
+                    <span className="text-sm text-slate-500">à</span>
+                    <input type="time" step={900} className={`${inputClass(showErrors && badHours)} !w-28`} value={e.end || ''} disabled={readOnly} aria-label="À" onChange={(ev) => setE({ end: ev.target.value || null })} />
+                  </>
+                )}
+              </div>
+            </Field>
+            <div className="sm:col-span-2">
+              <Field label={kind === 'available' ? 'Précision (facultatif)' : 'Motif (facultatif)'}>
+                <input className={inputClass(false)} value={e.note} maxLength={200} disabled={readOnly} onChange={(ev) => setE({ note: ev.target.value })} />
+              </Field>
+            </div>
+            {!readOnly && <Button variant="ghost" size="sm" onClick={() => setEx((xs) => xs.filter((_, k) => k !== i))}>Retirer</Button>}
+          </div>
+        );
+      })}
+      {!readOnly && (
+        <Button variant="secondary" size="sm" onClick={() => setEx((xs) => [...xs, { from: '', to: '', note: '', period: 'day', start: null, end: null, kind }])}>{addLabel}</Button>
+      )}
+    </Card>
   );
 }

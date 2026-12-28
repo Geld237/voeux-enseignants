@@ -1143,3 +1143,31 @@ test('2.6.23 : format enregistré avant la 2.6.23 converti (doublons et codes in
   assert.ok(chk.body.items.some((i) => i.key === 'weeks'));
   assert.ok(chk.body.items.find((i) => i.key === 'teachers')?.list.length > 0, 'enseignants sans code listés');
 });
+
+test('2.6.25 : disponibilité exceptionnelle (un jour précis, l’après-midi) malgré « impossible » dans la grille', async () => {
+  const S = await import('../../shared/schemas.js');
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns LIMIT 1').get().config);
+  const course = db.prepare("SELECT * FROM courses WHERE semester = 'S1' ORDER BY id DESC LIMIT 1 OFFSET 12").get();
+  const t = db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run('Exceptionnel', 'Test', 'exc@example.org').lastInsertRowid;
+  const g = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' ORDER BY id LIMIT 1 OFFSET 2").get().name;
+  const tw = cfg.weeks.filter((w) => w.kind === 'teaching');
+  // tout est « impossible », sauf un mercredi précis l'après-midi (disponibilité exceptionnelle)
+  const avail = {}; for (const d of cfg.days) for (const sl of cfg.slots) avail[S.slotKey(d.key, sl)] = 'unavailable';
+  const wed = new Date(`${tw[2].monday}T00:00:00Z`); wed.setUTCDate(wed.getUTCDate() + 2);
+  const date = wed.toISOString().slice(0, 10);
+  db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, (SELECT id FROM campaigns LIMIT 1), 'draft', ?)").run(t, JSON.stringify({
+    availability: avail, exceptions: [{ from: date, to: '', note: '', period: 'afternoon', kind: 'available' }],
+    wishes: [{ courseId: course.id, interventions: [{ type: 'TD', groups: [g], hoursPerGroup: 1.5, sessionLength: 1.5, rhythm: 'weekly', anyWeeks: true }] }],
+  }));
+  await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TD', groupName: g, teacherId: t, hours: 1.5 });
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const ps = db.prepare("SELECT p.* FROM placements p JOIN assignments a ON a.id = p.assignment_id WHERE a.teacher_id = ? AND (p.kind IS NULL OR p.kind <> 'eval')").all(t);
+  assert.equal(ps.length, 1, 'placé grâce à la disponibilité exceptionnelle');
+  assert.equal(ps[0].week, tw[2].week);
+  assert.equal(ps[0].day, 'WED');
+  assert.ok(ps[0].slot.slice(0, 5) >= '13:30', ps[0].slot);
+  // une absence n'est pas confondue avec une disponibilité
+  assert.equal(S.absenceAt([{ from: date, to: '', period: 'day', kind: 'available' }], date, 600, 690), null);
+  db.prepare('DELETE FROM assignments WHERE teacher_id = ?').run(t);
+  db.prepare('DELETE FROM responses WHERE teacher_id = ?').run(t);
+});
