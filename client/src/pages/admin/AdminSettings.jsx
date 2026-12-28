@@ -183,7 +183,7 @@ function AccountsSection({ s, run }) {
             <input type="password" placeholder="Nouveau (10 caractères minimum)" autoComplete="new-password" className={inputClass(false)} value={pwForm.next} onChange={(e) => setPwForm((f) => ({ ...f, next: e.target.value }))} />
           </div>
           <Button size="sm" className="mt-2" disabled={!pwForm.current || !pwForm.next}
-            onClick={() => run(() => api('PUT', '/api/admin/users/me/password', pwForm), 'Mot de passe changé : reconnectez-vous.').then((r) => r && setTimeout(() => window.location.reload(), 1200))}>Enregistrer</Button>
+            onClick={() => run(() => api('PUT', '/api/admin/users/me/password', pwForm), 'Mot de passe changé. Vos autres connexions ont été fermées.').then((r) => r && setPwForm({ current: '', next: '' }))}>Enregistrer</Button>
         </details>
       )}
     </Section>

@@ -204,3 +204,32 @@ test('liens de tous les enseignants d’un coup ; secours refusé hors logiciel 
   const exp = await (await fetch(base + '/api/admin/transfer/export.json', { headers: { Cookie: ck } })).json();
   assert.ok(!exp.tables.settings.some((s) => s.key === 'smtpPass'), 'mot de passe SMTP exporté');
 });
+
+test('2.6.24 : mon compte — changer son nom, son adresse et son mot de passe une fois connecté', async () => {
+  const call = async (method, url, body, ck) => {
+    const r = await fetch(base + url, { method, headers: { 'Content-Type': 'application/json', Origin: base, ...(ck ? { Cookie: ck } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    return { status: r.status, body: await r.json().catch(() => ({})), ck: r.headers.get('set-cookie')?.split(';')[0] };
+  };
+  const login = (email, password) => call('POST', '/api/auth/admin-login', { email, password });
+  const a = await login('moi@iut.fr', 'motdepasse-solide');
+  assert.equal(a.status, 200);
+  const other = await login('moi@iut.fr', 'motdepasse-solide'); // une autre connexion du même compte
+  // mauvais mot de passe actuel : refusé
+  assert.equal((await call('PUT', '/api/admin/users/me', { email: 'vrai@iut.fr', name: 'Vrai Nom', current: 'faux-faux-faux' }, a.ck)).status, 422);
+  // adresse déjà prise par un collègue : refusée
+  assert.equal((await call('PUT', '/api/admin/users/me', { email: 'george@iut.fr', current: 'motdepasse-solide' }, a.ck)).status, 422);
+  const up = await call('PUT', '/api/admin/users/me', { email: 'Vrai@IUT.fr', name: 'Vrai Nom', current: 'motdepasse-solide' }, a.ck);
+  assert.equal(up.status, 200, JSON.stringify(up.body));
+  assert.equal(up.body.user.email, 'vrai@iut.fr');
+  assert.equal(up.body.user.name, 'Vrai Nom');
+  assert.equal((await login('moi@iut.fr', 'motdepasse-solide')).status, 401, 'l’ancienne adresse ne sert plus');
+  // mot de passe : cette connexion reste ouverte, les autres sont fermées
+  const pw = await call('PUT', '/api/admin/users/me/password', { current: 'motdepasse-solide', next: 'nouveau-motdepasse' }, a.ck);
+  assert.equal(pw.status, 200, JSON.stringify(pw.body));
+  assert.equal((await call('GET', '/api/auth/admin', null, a.ck)).body.admin, true, 'cette connexion reste ouverte');
+  assert.equal((await call('GET', '/api/auth/admin', null, other.ck)).body.admin, false, 'les autres connexions sont fermées');
+  assert.equal((await login('vrai@iut.fr', 'nouveau-motdepasse')).status, 200);
+  // remise en état
+  await call('PUT', '/api/admin/users/me/password', { current: 'nouveau-motdepasse', next: 'motdepasse-solide' }, a.ck);
+  await call('PUT', '/api/admin/users/me', { email: 'moi@iut.fr', name: 'Moi', current: 'motdepasse-solide' }, a.ck);
+});

@@ -50,9 +50,20 @@ router.put('/users/me/password', (req, res) => {
   const me = U.userOfSession(req.cookies?.sid);
   if (!me) return res.status(409).json({ error: 'validation', message: 'Session sans compte : reconnectez-vous avec votre adresse e-mail.' });
   try {
-    U.changePassword(me.id, req.body?.current, req.body?.next);
-    // la session actuelle a été fermée avec les autres : on la rouvre
-    res.json({ ok: true, relogin: true });
+    // les autres sessions de ce compte sont fermées ; celle-ci reste ouverte
+    U.changePassword(me.id, req.body?.current, req.body?.next, req.cookies?.sid);
+    res.json({ ok: true });
+  } catch (e) {
+    res.status(422).json({ error: 'validation', message: e.message });
+  }
+});
+/** Mon compte : nom et adresse e-mail de connexion (mot de passe actuel demandé). */
+router.put('/users/me', (req, res) => {
+  const me = U.userOfSession(req.cookies?.sid);
+  if (!me) return res.status(409).json({ error: 'validation', message: 'Session sans compte : reconnectez-vous avec votre adresse e-mail.' });
+  try {
+    const user = U.updateProfile(me.id, { email: req.body?.email, name: req.body?.name, current: req.body?.current });
+    res.json({ ok: true, user, users: U.listUsers() });
   } catch (e) {
     res.status(422).json({ error: 'validation', message: e.message });
   }

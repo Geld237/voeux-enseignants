@@ -171,7 +171,7 @@ export default function AdminLayout() {
               <span className="2xl:hidden">{unsent ? unsent : '✓'}</span>
             </Link>
           )}
-          <UserMenu auth={auth} onLogout={logout} />
+          <UserMenu auth={auth} onLogout={logout} onChanged={loadAuth} />
         </div>
       </header>
       {/* Barre du haut (téléphone) */}
@@ -222,8 +222,9 @@ export default function AdminLayout() {
 }
 
 /** Menu du compte (en haut à droite) : qui est connecté, page enseignants, déconnexion. */
-function UserMenu({ auth, onLogout }) {
+function UserMenu({ auth, onLogout, onChanged }) {
   const [open, setOpen] = useState(false);
+  const [account, setAccount] = useState(false);
   useEffect(() => {
     if (!open) return undefined;
     const close = () => setOpen(false);
@@ -242,12 +243,87 @@ function UserMenu({ auth, onLogout }) {
       {open && (
         <div role="menu" className="absolute right-0 mt-1 w-60 rounded-lg border border-slate-200 bg-white p-1 text-[13px] shadow-lg">
           {auth.user && <div className="px-3 py-2 text-slate-500"><div className="font-medium text-slate-800">{auth.user.name || '—'}</div>{auth.user.email}</div>}
+          <button type="button" onClick={() => { setOpen(false); setAccount(true); }} className="block w-full rounded-md px-3 py-1.5 text-left hover:bg-slate-100">
+            Mon compte et mot de passe
+          </button>
           <Link to="/admin/reglages" className="block rounded-md px-3 py-1.5 hover:bg-slate-100">Réglages et comptes</Link>
           <Link to="/" className="block rounded-md px-3 py-1.5 hover:bg-slate-100">Page d’accueil enseignants</Link>
           <div className="my-1 border-t border-slate-200" />
           <button type="button" onClick={onLogout} className="block w-full rounded-md px-3 py-1.5 text-left text-red-700 hover:bg-red-50">Se déconnecter</button>
         </div>
       )}
+      {account && <AccountDialog auth={auth} onClose={() => setAccount(false)} onChanged={onChanged} />}
+    </div>
+  );
+}
+
+/**
+ * Mon compte : nom, adresse e-mail de connexion et mot de passe, modifiables une fois connecté
+ * (ex. compte créé avec la mauvaise adresse). Le mot de passe actuel est demandé pour toute modification.
+ * Sans comptes (mot de passe unique de l'équipe) : seulement le mot de passe.
+ */
+function AccountDialog({ auth, onClose, onChanged }) {
+  const u = auth.user;
+  const [form, setForm] = useState({ name: u?.name || '', email: u?.email || '', current: '', next: '', confirm: '' });
+  const [msg, setMsg] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const set = (p) => setForm((f) => ({ ...f, ...p }));
+  const min = u ? 10 : 8;
+  const identityChanged = u && (form.name.trim() !== (u.name || '') || form.email.trim().toLowerCase() !== u.email);
+  const pwWanted = form.next.length > 0;
+  const pwError = pwWanted && (form.next.length < min ? `${min} caractères minimum.` : form.next !== form.confirm ? 'Les deux saisies ne sont pas identiques.' : null);
+  const can = form.current && (identityChanged || pwWanted) && !pwError && !busy;
+  const save = async () => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      if (identityChanged) await api('PUT', '/api/admin/users/me', { name: form.name, email: form.email, current: form.current });
+      if (pwWanted) {
+        if (u) await api('PUT', '/api/admin/users/me/password', { current: form.current, next: form.next });
+        else await api('PUT', '/api/admin/password', { current: form.current, next: form.next });
+      }
+      await onChanged();
+      setMsg({ ok: true, text: `${identityChanged ? 'Compte mis à jour' : ''}${identityChanged && pwWanted ? ' et ' : ''}${pwWanted ? `${identityChanged ? 'm' : 'M'}ot de passe changé` : ''}. ${pwWanted ? 'Vos autres connexions ont été fermées.' : ''}` });
+      set({ current: '', next: '', confirm: '' });
+    } catch (e) {
+      setMsg({ ok: false, text: errorMessage(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/40 p-4" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-label="Mon compte" className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold">Mon compte</h2>
+            <p className="text-[13px] text-slate-500">{u ? 'L’adresse e-mail sert à vous connecter ; le code « Mot de passe oublié » du compte principal part à l’adresse de récupération.' : 'Mot de passe unique de l’espace équipe programme.'}</p>
+          </div>
+          <button type="button" className="rounded-full px-2 text-xl leading-none text-slate-500 hover:bg-slate-100" onClick={onClose} aria-label="Fermer">×</button>
+        </div>
+        {u && (
+          <>
+            <Field label="Nom"><input className={inputClass(false)} value={form.name} onChange={(e) => set({ name: e.target.value })} autoComplete="name" /></Field>
+            <Field label="Adresse e-mail de connexion"><input type="email" className={inputClass(false)} value={form.email} onChange={(e) => set({ email: e.target.value })} autoComplete="username" /></Field>
+          </>
+        )}
+        <Field label="Nouveau mot de passe" hint={`Facultatif — ${min} caractères minimum`}>
+          <input type="password" className={inputClass(Boolean(pwError))} value={form.next} onChange={(e) => set({ next: e.target.value })} autoComplete="new-password" />
+        </Field>
+        {pwWanted && (
+          <Field label="Nouveau mot de passe, encore une fois" error={pwError}>
+            <input type="password" className={inputClass(Boolean(pwError))} value={form.confirm} onChange={(e) => set({ confirm: e.target.value })} autoComplete="new-password" />
+          </Field>
+        )}
+        <Field label="Mot de passe actuel" hint="Demandé pour enregistrer une modification">
+          <input type="password" className={inputClass(false)} value={form.current} onChange={(e) => set({ current: e.target.value })} autoComplete="current-password" />
+        </Field>
+        {msg && <Alert tone={msg.ok ? 'success' : 'error'}>{msg.text}</Alert>}
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>Fermer</Button>
+          <Button disabled={!can} onClick={save}>{busy ? 'Enregistrement…' : 'Enregistrer'}</Button>
+        </div>
+      </div>
     </div>
   );
 }

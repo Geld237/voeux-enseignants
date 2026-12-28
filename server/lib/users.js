@@ -80,14 +80,30 @@ export function acceptInvitation(token, password) {
   return view(db.prepare('SELECT * FROM users WHERE id = ?').get(u.id));
 }
 
-export function changePassword(userId, current, next) {
+export function changePassword(userId, current, next, keepSessionId = null) {
   const u = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
   if (!u || !verify(current, u.password_hash)) throw new Error('Mot de passe actuel incorrect.');
   const bad = passwordProblem(next);
   if (bad) throw new Error(bad);
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(next), u.id);
-  // Les autres sessions de ce compte sont fermées.
-  db.prepare('DELETE FROM sessions WHERE id_hash IN (SELECT session_hash FROM user_sessions WHERE user_id = ?)').run(u.id);
+  // Les autres sessions de ce compte sont fermées (celle d'où l'on change le mot de passe reste ouverte).
+  const keep = keepSessionId ? hashToken(keepSessionId) : '';
+  db.prepare('DELETE FROM sessions WHERE id_hash <> ? AND id_hash IN (SELECT session_hash FROM user_sessions WHERE user_id = ?)').run(keep, u.id);
+}
+
+/**
+ * Mon compte : nom et adresse e-mail de connexion (ex. compte créé avec la mauvaise adresse). Le mot de passe actuel
+ * est demandé, comme pour le changer. L'adresse doit rester unique.
+ */
+export function updateProfile(userId, { email, name, current }) {
+  const u = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  if (!u || !verify(current, u.password_hash)) throw new Error('Mot de passe actuel incorrect.');
+  const e = email === undefined ? u.email : normEmail(email);
+  if (!validEmail(e)) throw new Error('Adresse e-mail invalide.');
+  if (e !== u.email && db.prepare('SELECT 1 FROM users WHERE email = ? AND id <> ?').get(e, u.id)) throw new Error('Un autre compte utilise déjà cette adresse.');
+  const n = name === undefined ? u.name : String(name || '').trim().slice(0, 80);
+  db.prepare('UPDATE users SET email = ?, name = ? WHERE id = ?').run(e, n, u.id);
+  return view(db.prepare('SELECT * FROM users WHERE id = ?').get(u.id));
 }
 
 /** Secours (mot de passe oublié) : redéfinit le mot de passe d'un compte, ou crée le compte s'il n'existe pas. */
