@@ -165,16 +165,7 @@ export default function AdminTeachers() {
 
   return (
     <>
-      <PageTitle title="Suivi des réponses"
-        actions={
-          <>
-            <Button variant="secondary" size="sm" onClick={() => setPanel(panel === 'add' ? null : 'add')}>+ Ajouter un enseignant</Button>
-            <Button variant="secondary" size="sm" onClick={() => setPanel(panel === 'import' ? null : 'import')}>Importer une liste</Button>
-            <Button variant="secondary" size="sm" onClick={() => setPanel(panel === 'excel' ? null : 'excel')}>Importer des fiches Excel</Button>
-            <a href="/api/admin/export.csv" className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Export CSV</a>
-            <a href="/api/admin/export.json" className="inline-flex items-center rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-800 ring-1 ring-slate-300 hover:bg-slate-50">Export JSON</a>
-          </>
-        }>
+      <PageTitle title="Suivi des réponses">
         {localOnly
           ? 'Importez la liste des enseignants, envoyez-leur la fiche Excel pré-remplie (bouton Excel, ou onglet Messages : e-mails prêts à copier), importez les fiches reçues et suivez qui a répondu.'
           : 'Importez la liste des enseignants, transmettez-leur leur lien personnel (onglet Messages : e-mails prêts à copier) et suivez qui a répondu.'} L&apos;export CSV (point-virgule, UTF-8) s&apos;ouvre dans Excel et sert à préparer l&apos;import Hyperplanning.
@@ -187,9 +178,25 @@ export default function AdminTeachers() {
         <Stat label="Pas commencées" value={counts.not_started} tone={counts.not_started ? 'red' : 'slate'} />
       </div>
 
+      <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 print:hidden" role="tablist" aria-label="Ajouter, importer, exporter">
+        {[['add', '+ Ajouter un enseignant'], ['import', 'Importer une liste'], ['excel', 'Importer des fiches Excel'], ['export', 'Exporter']].map(([k, l]) => (
+          <button key={k} type="button" role="tab" aria-selected={panel === k} onClick={() => setPanel(panel === k ? null : k)}
+            className={`-mb-px rounded-t-lg border-b-2 px-3 py-1.5 text-[13px] font-medium transition ${panel === k ? 'border-blue-700 bg-blue-50 text-blue-900' : 'border-transparent text-slate-600 hover:bg-slate-50 hover:text-slate-900'}`}>
+            {l}
+          </button>
+        ))}
+        {panel && <button type="button" className="ml-auto px-2 text-[12px] text-slate-500 hover:text-slate-800" onClick={() => setPanel(null)}>Fermer ✕</button>}
+      </div>
       <Feedback state={action} onClose={clear} />
       {panel === 'add' && <AddTeacher onDone={(r) => { update(r); setPanel(null); }} run={run} onExcel={() => setPanel('excel')} />}
       {panel === 'excel' && <ExcelFiches teachers={teachers} onDone={update} />}
+      {panel === 'export' && (
+        <Card className="flex flex-wrap items-center gap-2 p-3 text-[13px]">
+          <span className="text-slate-600">Liste des enseignants et de leurs réponses :</span>
+          <a href="/api/admin/export.csv" className="rounded-lg px-2.5 py-1 font-medium text-blue-900 ring-1 ring-blue-200 hover:bg-blue-50">Export CSV (Excel)</a>
+          <a href="/api/admin/export.json" className="rounded-lg px-2.5 py-1 font-medium text-blue-900 ring-1 ring-blue-200 hover:bg-blue-50">Export JSON</a>
+        </Card>
+      )}
       {panel === 'import' && <ImportTeachers onDone={(r) => { update(r); }} run={run} />}
 
       <Card className="space-y-3 p-4">

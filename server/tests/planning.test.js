@@ -1171,3 +1171,18 @@ test('2.6.25 : disponibilité exceptionnelle (un jour précis, l’après-midi) 
   db.prepare('DELETE FROM assignments WHERE teacher_id = ?').run(t);
   db.prepare('DELETE FROM responses WHERE teacher_id = ?').run(t);
 });
+
+test('2.6.26 : supprimer les séances non verrouillées (un niveau ou tous), les verrouillées restent', async () => {
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const p = db.prepare('SELECT id FROM placements ORDER BY id LIMIT 1').get();
+  db.prepare('UPDATE placements SET locked = 1 WHERE id = ?').run(p.id);
+  const before = db.prepare('SELECT COUNT(*) n FROM placements').get().n;
+  assert.ok(before > 1);
+  const r = await api('POST', '/api/admin/planning/clear', { level: 'all', keepLocked: true });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.removed, before - db.prepare('SELECT COUNT(*) n FROM placements WHERE locked = 1').get().n);
+  assert.ok(db.prepare('SELECT 1 FROM placements WHERE id = ?').get(p.id), 'la séance verrouillée reste');
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM placements WHERE locked = 0').get().n, 0);
+  assert.equal((await api('POST', '/api/admin/planning/clear', { level: 'all' })).status, 422, 'tout effacer partout : refusé');
+  db.prepare('UPDATE placements SET locked = 0').run();
+});

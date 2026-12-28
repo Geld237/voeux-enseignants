@@ -403,12 +403,16 @@ router.delete('/planning/sessions/:id', (req, res) => {
 router.post('/planning/clear', (req, res) => {
   const c = campaignOf();
   const ctx = P.loadContext(c.id);
+  // level « all » : tous les niveaux (seulement avec keepLocked : on garde toujours les séances verrouillées)
+  const all = req.body?.level === 'all' && req.body?.keepLocked;
   const level = ctx.levels.find((l) => l.level === req.body?.level);
-  if (!level) return res.status(422).json({ error: 'invalid', message: 'Niveau inconnu.' });
-  const ids = ctx.assignments.filter((a) => ctx.courses.get(a.courseId)?.semester === level.key).map((a) => a.id);
+  if (!level && !all) return res.status(422).json({ error: 'invalid', message: 'Niveau inconnu.' });
+  const keys = all ? new Set(ctx.levels.map((l) => l.key)) : new Set([level.key]);
+  const ids = ctx.assignments.filter((a) => keys.has(ctx.courses.get(a.courseId)?.semester)).map((a) => a.id);
   const del = db.prepare(`DELETE FROM placements WHERE campaign_id = ? AND assignment_id = ?${req.body?.keepLocked ? ' AND locked = 0' : ''}`);
-  db.transaction(() => ids.forEach((id) => del.run(c.id, id)))();
-  res.json({ ok: true });
+  let removed = 0;
+  db.transaction(() => ids.forEach((id) => { removed += del.run(c.id, id).changes; }))();
+  res.json({ ok: true, removed });
 });
 
 function hpConfig() {
