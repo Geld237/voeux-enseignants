@@ -267,8 +267,8 @@ function createWindow() {
     // Pas de barre « Fichier, Édition… » non plus : les raccourcis (Ctrl+C, Ctrl+F, Ctrl+1…) restent actifs.
     titleBarStyle: 'hidden',
     ...(process.platform === 'darwin'
-      ? { trafficLightPosition: { x: 16, y: 20 } }
-      : { titleBarOverlay: { color: '#f2f2f7', symbolColor: '#3a3a3c', height: 56 } }),
+      ? { trafficLightPosition: { x: 14, y: 14 } }
+      : { titleBarOverlay: { color: '#ffffff', symbolColor: '#3a3a3c', height: 44 } }),
     autoHideMenuBar: true,
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     show: false,

@@ -63,7 +63,7 @@ router.get('/planning', (req, res) => {
     // créneaux bloqués actifs cette semaine (l'écran n'affiche que ceux de la vue : niveau, groupe, enseignant, salle)
     blocks: ctx.blocks.filter((b) => !b.weeks.length || b.weeks.includes(week))
       .map(({ atoms, ...b }) => ({ ...b, scopeLabel: P.blockScopeLabel(ctx, b) })),
-    groups: ctx.groups.filter((g) => g.semester === level.key).map((g) => ({ name: g.name, type: g.type, kind: g.kind, parent: g.parentName || null, parcours: g.parcours || null })),
+    groups: ctx.groups.filter((g) => g.semester === level.key).map((g) => ({ name: g.name, type: g.type, kind: g.kind, parent: g.parentName || null, parcours: g.parcours || null, ...(g.kind === 'lang' ? { members: g.members || [] } : {}) })),
     // Vue filtrée sur un groupe : les mêmes étudiants suivent aussi les CM et le TD parent (et les TP d'un TD).
     // Pour chaque séance, les groupes du filtre dont elle concerne des étudiants.
     ...(() => { const au = audienceOf(ctx, level, sessions); return { audience: au.bySession, assignmentGroups: au.byAssignment }; })(),
@@ -293,13 +293,17 @@ router.put('/planning/sessions/:id', (req, res) => {
   const slot = b.slot || (Number.isInteger(b.start) && Number.isInteger(b.minutes) ? P.spanOf(b.start, b.minutes) : p.slot);
   const next = { week: Number(b.week ?? p.week), day: b.day ?? p.day, slot, room: b.room === undefined ? p.room : b.room || null };
   const ctx = P.loadContext(c.id);
-  const a = ctx.assignments.find((x) => x.id === p.assignment_id);
+  // « Modifier » : la séance peut passer à un autre enseignement (autre enseignant, groupe ou matière)
+  const aid = b.assignmentId ? Number(b.assignmentId) : p.assignment_id;
+  const a = ctx.assignments.find((x) => x.id === aid);
+  if (!a) return res.status(404).json({ error: 'not_found', message: 'Enseignement introuvable.' });
+  const reassigned = aid !== p.assignment_id;
   // Vue périmée : la séance a été déplacée par un collègue depuis l'affichage.
   if (b.from && (b.from.week !== p.week || b.from.day !== p.day || b.from.slot !== p.slot)) {
     return res.status(409).json({ error: 'stale', message: 'Cette séance vient d’être déplacée par un collègue : la page a été actualisée.' });
   }
   const kind = b.kind === undefined ? p.kind || null : b.kind === 'eval' ? 'eval' : null;
-  const moved = next.week !== p.week || next.day !== p.day || next.slot !== p.slot || next.room !== p.room || kind !== (p.kind || null);
+  const moved = reassigned || next.week !== p.week || next.day !== p.day || next.slot !== p.slot || next.room !== p.room || kind !== (p.kind || null);
   // Groupes en parallèle : les séances partenaires (même moment) suivent le déplacement, chacune dans sa salle.
   const timeMoved = next.week !== p.week || next.day !== p.day || next.slot !== p.slot;
   const partners = timeMoved && a?.syncGroup && b.together !== false
@@ -319,7 +323,7 @@ router.put('/planning/sessions/:id', (req, res) => {
   }
   const locked = b.locked === undefined ? (moved ? 1 : p.locked) : b.locked ? 1 : 0;
   db.transaction(() => {
-    db.prepare('UPDATE placements SET week = ?, day = ?, slot = ?, room = ?, locked = ?, kind = ? WHERE id = ?').run(next.week, next.day, next.slot, next.room, locked, kind, p.id);
+    db.prepare('UPDATE placements SET assignment_id = ?, week = ?, day = ?, slot = ?, room = ?, locked = ?, kind = ?, co = ? WHERE id = ?').run(aid, next.week, next.day, next.slot, next.room, locked, kind, reassigned ? null : p.co ?? null, p.id);
     for (const q of partners) db.prepare('UPDATE placements SET week = ?, day = ?, slot = ?, locked = 1 WHERE id = ?').run(next.week, next.day, next.slot, q.id);
   })();
   res.json({ ok: true, movedWith: partners.length });

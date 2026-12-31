@@ -1429,3 +1429,43 @@ test('2.6.29 : affichage — jours fériés de la semaine et moments impossibles
   }
   db.prepare('DELETE FROM responses WHERE teacher_id = ?').run(t);
 });
+
+test('2.6.30 : « Modifier » une séance (autre enseignement, jour, heure) ; jour « impossible » interdit dans les propositions', async () => {
+  const P = await import('../lib/planner.js');
+  const S = await import('../../shared/schemas.js');
+  const cid = db.prepare('SELECT id FROM campaigns LIMIT 1').get().id;
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns WHERE id = ?').get(cid).config);
+  db.prepare('DELETE FROM placements').run();
+  db.prepare('DELETE FROM assignments').run();
+  const ins = (n) => db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run(n, 'Test', `${n.toLowerCase()}@example.org`).lastInsertRowid;
+  const t1 = ins('Modifun'); const t2 = ins('Modifdeux');
+  const avail = {}; for (const sl of cfg.slots) avail[S.slotKey('MON', sl)] = 'unavailable';
+  db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, ?, 'draft', ?)").run(t1, cid, JSON.stringify({ availability: avail }));
+  const course = db.prepare("SELECT id FROM courses WHERE semester = 'S1' ORDER BY id LIMIT 1 OFFSET 3").get().id;
+  const td = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' AND kind IS NULL ORDER BY id LIMIT 1").get().name;
+  await api('PUT', '/api/admin/assignments', { courseId: course, type: 'TD', groupName: td, teacherId: t1, hours: 3 });
+  await api('PUT', '/api/admin/assignments', { courseId: course, type: 'TD', groupName: `${td}#2`, teacherId: t2, hours: 3 });
+  const a1 = db.prepare('SELECT id FROM assignments WHERE teacher_id = ?').get(t1).id;
+  const a2 = db.prepare('SELECT id FROM assignments WHERE teacher_id = ?').get(t2).id;
+  const week = cfg.weeks.find((w) => w.kind === 'teaching').week;
+  const c = await api('POST', '/api/admin/planning/sessions', { assignmentId: a1, week, day: 'TUE', slot: '10:00-11:30', force: true });
+  assert.equal(c.status, 200, JSON.stringify(c.body));
+  const pid = db.prepare('SELECT id FROM placements WHERE assignment_id = ?').get(a1).id;
+  // propositions : le lundi (impossible pour l'enseignant) est interdit
+  const opts = P.slotOptions(P.loadContext(cid), pid).options;
+  assert.ok(opts.filter((o) => o.day === 'MON').every((o) => o.forbidden), 'lundi impossible : jamais proposé');
+  assert.ok(opts.some((o) => o.day === 'WED' && !o.forbidden));
+  // lundi à la main : conflit (rouge)
+  const m = await api('PUT', `/api/admin/planning/sessions/${pid}`, { day: 'MON', slot: '10:00-11:30' });
+  assert.equal(m.status, 409);
+  // « Modifier » : passer la séance au collègue, le jeudi à 9h00
+  const r = await api('PUT', `/api/admin/planning/sessions/${pid}`, { assignmentId: a2, day: 'THU', slot: '09:00-10:30' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const p = db.prepare('SELECT * FROM placements WHERE id = ?').get(pid);
+  assert.equal(p.assignment_id, a2);
+  assert.equal(p.day, 'THU');
+  assert.equal(p.slot, '09:00-10:30');
+  db.prepare('DELETE FROM placements').run();
+  db.prepare('DELETE FROM assignments').run();
+  db.prepare('DELETE FROM responses WHERE teacher_id = ?').run(t1);
+});

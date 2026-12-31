@@ -550,7 +550,8 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
   // « soft » : règles de la fiche ou de l'emploi du temps (pause, horaires, jours…) — signalées en orange ;
   // le reste (déjà en cours au même moment, salle prise, férié, hors calendrier, absence) est un vrai conflit (rouge).
   const soft = [];
-  const HARD = new Set(['holiday', 'calendar', 'absent', 'block']);
+  // « impossible » dans la fiche : un vrai conflit aussi (rouge), comme une absence
+  const HARD = new Set(['holiday', 'calendar', 'absent', 'block', 'unavailable']);
   const add = (code, msg) => { if (ctx.relax?.has(code)) relaxed.push({ code, msg }); else { out.push(msg); if (!HARD.has(code)) soft.push(msg); } };
   ctx.lastRelaxed = relaxed;
   const { cfg } = ctx;
@@ -1756,7 +1757,9 @@ export function slotOptions(ctx, placementId, { ignoreWishes = false } = {}) {
         if (room && units(start, end).some((m) => { const pid = st.busy.get(`R${room}|${p.week}|${d}|${m}`); return pid !== undefined && pid !== p.id; })) room = null;
         if (!room && rooms.list.length) room = freeRoom(ctx, st, rooms.list, p.week, d, start, end);
         const problems = check(ctx, st, a, p.week, d, start, end, room, { ignorePid: p.id, co: coOf(p) });
-        out.push({ day: d, start, end, slot: spanOf(start, minutes), teacher, students, wish, room, ok: problems.length === 0, problems });
+        // interdit : enseignant « impossible » ou absent, créneau bloqué, jour sans cours, hors calendrier
+        const forbidden = teacher === 'unavailable' || problems.some((m) => !problems.soft?.includes(m) && !/a déjà cours|est prise|séance commune/.test(m));
+        out.push({ day: d, start, end, slot: spanOf(start, minutes), teacher, students, wish, room, ok: problems.length === 0, problems, forbidden });
       }
     }
   } finally { ctx.relax = null; }

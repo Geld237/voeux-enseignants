@@ -44,9 +44,10 @@ const OPTION_STYLE = {
   rules: { short: 'Libres, règle à revoir', tag: '!', cls: 'bg-[repeating-linear-gradient(135deg,#fde68a_0_5px,#fef3c7_5px_10px)] border-amber-500 text-amber-950', label: 'Enseignant et étudiants libres, mais une règle n’est pas respectée (voir l’infobulle)' },
   students: { short: 'Étudiants pris', tag: 'étud.', cls: 'bg-rose-200 border-rose-600 text-rose-950', label: 'Enseignant disponible, mais les étudiants ont déjà cours' },
   teacher: { short: 'Enseignant indisponible', tag: 'ens.', cls: 'bg-violet-200 border-violet-600 text-violet-950', label: 'Étudiants libres, mais l’enseignant n’est pas disponible (déjà en cours, « impossible » ou absent)' },
+  forbidden: { short: 'Impossible', tag: '⛔', cls: 'bg-[repeating-linear-gradient(135deg,#fca5a5_0_5px,#fee2e2_5px_10px)] border-red-600 text-red-800', label: 'Impossible : enseignant indisponible ou absent, créneau bloqué, jour sans cours' },
   both: { short: 'Tous deux pris', tag: '×', cls: 'bg-[repeating-linear-gradient(45deg,#cbd5e1_0_3px,#f1f5f9_3px_7px)] border-slate-500 text-slate-600', label: 'Enseignant et étudiants pris (ou indisponibles)' },
 };
-const optionKind = (o) => (o.teacher === 'free' && o.students === 'free' ? (o.ok ? (o.wish === 'preferred' ? 'ideal' : 'ok') : 'rules')
+const optionKind = (o) => (o.forbidden ? 'forbidden' : o.teacher === 'free' && o.students === 'free' ? (o.ok ? (o.wish === 'preferred' ? 'ideal' : 'ok') : 'rules')
   : o.teacher === 'free' ? 'students' : o.students === 'free' ? 'teacher' : 'both');
 const WISH_LABEL = { preferred: 'souhaité', possible: 'possible', avoid: 'à éviter', unavailable: 'impossible' };
 
@@ -96,6 +97,7 @@ export default function AdminPlanning() {
   const [error, setError] = useState(null);
   const [action, run, clear] = useAction();
   const [selected, setSelected] = useState(null);
+  const [editing, setEditing] = useState(null); // « Modifier… » (clic droit sur une séance)
   const [adding, setAdding] = useState(null); // enseignement incomplet à placer (clic sur la grille)
   const [unplaced, setUnplaced] = useState(null);
   const [warnings, setWarnings] = useState([]);
@@ -187,9 +189,12 @@ export default function AdminPlanning() {
   // vue d'un enseignant : ses moments impossibles (grille, heures, absences), hachurés en rouge
   const [tOff, setTOff] = useState([]);
   useEffect(() => {
-    if (!filter.startsWith('t:') || !data?.week) { setTOff([]); return; }
-    api('GET', `/api/admin/planning/teacher-off?teacher=${filter.slice(2)}&week=${data.week}`).then((r) => setTOff(r.spans)).catch(() => setTOff([]));
-  }, [filter, data]);
+    // enseignant affiché, ou enseignant de la séance sélectionnée
+    const sel = selected && data?.sessions?.find((x) => x.id === selected.id);
+    const t = filter.startsWith('t:') ? filter.slice(2) : sel ? String(sel.teacherId) : null;
+    if (!t || !data?.week) { setTOff([]); return; }
+    api('GET', `/api/admin/planning/teacher-off?teacher=${t}&week=${data.week}`).then((r) => setTOff(r.spans)).catch(() => setTOff([]));
+  }, [filter, data, selected?.id]);
   // Travail à plusieurs : la page se met à jour toute seule quand un collègue modifie l'emploi du temps.
   useEffect(() => {
     const on = (e) => {
@@ -357,6 +362,13 @@ export default function AdminPlanning() {
   // et aussi les CM / TD / TP qu'il suit (mêmes étudiants). Filtre « t: » : un enseignant.
   const tabNames = filterNames(filter, data.groups || []);
   const langNames = new Set((data.groups || []).filter((g) => g.kind === 'lang').map((g) => g.name));
+  // groupe de langue : « Langue · Espagnol débutant (TD1, TD2…) » ou « (toute la promotion) »
+  const langWho = (name) => {
+    const g = (data.groups || []).find((x) => x.name === name && x.kind === 'lang');
+    if (!g) return '';
+    const m = g.members || [];
+    return !m.length || m.includes('*') ? 'toute la promotion' : m.map((x) => (x.startsWith('parcours:') ? `parcours ${x.slice(9)}` : x)).join(', ');
+  };
   // sous-groupes de l'onglet (TP d'un TD, moitiés d'un TP) : une colonne chacun
   const tabParts = (() => {
     if (!filter.startsWith('g:') || showOthers) return null;
@@ -523,7 +535,7 @@ export default function AdminPlanning() {
     if (data.room) return b.scope === 'room' && b.ref === data.room.name;
     if (b.scope === 'level') return b.ref === data.semester;
     if (b.scope === 'group') return b.ref.startsWith(`${data.semester}|`);
-    if (b.scope === 'teacher') return filter === `t:${b.ref}`;
+    if (b.scope === 'teacher') return filter === `t:${b.ref}` || (selected && String(data.sessions.find((x) => x.id === selected.id)?.teacherId) === b.ref);
     return false;
   });
 
@@ -959,8 +971,8 @@ export default function AdminPlanning() {
                           const k = optionKind(o);
                           if (!k) return null;
                           return (
-                            <button key={`o${o.start}`} type="button" data-keep-sel aria-label={`Déplacer ici : ${hhmm(o.start)}–${hhmm(o.end)}`}
-                              className={`absolute inset-x-1 rounded-sm border-l-4 text-left text-[10px] font-semibold leading-none hover:z-30 hover:ring-2 hover:ring-blue-700 ${OPTION_STYLE[k].cls}`}
+                            <button key={`o${o.start}`} type="button" data-keep-sel aria-label={`Déplacer ici : ${hhmm(o.start)}–${hhmm(o.end)}`} disabled={k === 'forbidden'}
+                              className={`absolute inset-x-1 rounded-sm border-l-4 text-left text-[10px] font-semibold leading-none ${k === 'forbidden' ? 'cursor-not-allowed' : 'hover:z-30 hover:ring-2 hover:ring-blue-700'} ${OPTION_STYLE[k].cls}`}
                               style={{ top: ((o.start - top) / STEP) * ROW + 1, height: (30 / STEP) * ROW - 2 }}
                               title={`Déplacer ${selectedNow.code} ${selectedNow.type} ${selectedNow.group} ici : ${dayDate(o.day) ? `${data.days.find((x) => x.key === o.day)?.label} ${dayDate(o.day)} ` : ''}${hhmm(o.start)}–${hhmm(o.end)}\n${OPTION_STYLE[k].label}\nFiche : ${WISH_LABEL[o.wish] || o.wish}${o.room ? ` · salle ${o.room}` : ''}${o.problems.length ? `\n⚠ ${o.problems.join('\n⚠ ')}` : ''}`}
                               onPointerDown={(e) => e.stopPropagation()}
@@ -1009,10 +1021,11 @@ export default function AdminPlanning() {
                                   {/* 1. horaire + type, 2. code + groupe, 3. intitulé, 4. enseignant, 5. salle */}
                                   <div className="flex items-center justify-between gap-1 text-[10px] font-semibold tabular-nums opacity-90">
                                     <span className="truncate">{bad ? '⚠ ' : ''}{s.locked ? <span className="mr-1 inline-grid size-[15px] place-items-center rounded-[4px] bg-red-600 align-[-3px] text-white" title="Séance verrouillée : le calcul ne la déplace pas"><Lock size={10} strokeWidth={2.6} aria-label="verrouillée" /></span> : ''}{hhmm(s.start)}–{hhmm(s.end)}</span>
-                                    <span className="shrink-0 rounded bg-white/70 px-1 text-[9.5px]" title={langNames.has(s.group) ? 'Groupe de langue : une partie des étudiants de la promotion' : undefined}>{s.kind === 'eval' ? 'Éval' : langNames.has(s.group) ? 'Langue' : s.type}{s.sync ? ' ∥' : ''}</span>
+                                    <span className="shrink-0 rounded bg-white/70 px-1 text-[9.5px]" title={langNames.has(s.group) ? `Groupe de langue — étudiants concernés : ${langWho(s.group)}` : undefined}>{s.kind === 'eval' ? 'Éval' : langNames.has(s.group) ? 'Langue' : s.type}{s.sync ? ' ∥' : ''}</span>
                                   </div>
                                   <div className="truncate text-[11.5px] font-bold">{s.code} · <TileLink title={`Emploi du temps du groupe ${s.group}`} onGo={() => goGroup(s)}>{data.room && !s.group.startsWith(s.semester) ? `${s.semester} ` : ''}{s.group}</TileLink></div>
-                                  {s.end - s.start >= 90 && <div className="line-clamp-1 opacity-85">{s.title}</div>}
+                                  {langNames.has(s.group) && <div className="truncate text-[10.5px] font-semibold text-violet-800" title={`Étudiants concernés : ${langWho(s.group)}`}>Langue · {langWho(s.group)}</div>}
+                                  {s.end - s.start >= 90 && !langNames.has(s.group) && <div className="line-clamp-1 opacity-85">{s.title}</div>}
                                   <div className="truncate font-medium"><TileLink title={`Emploi du temps de ${s.teacher}`} onGo={() => goTeacher(s)}>{s.teacher}</TileLink></div>
                                   <div className="truncate opacity-75">{s.online ? <><Laptop size={12} strokeWidth={2} className="mr-0.5 inline -mt-0.5" aria-hidden="true" />en ligne</> : s.room ? <TileLink title={`Occupation de la salle ${s.room}`} onGo={() => goRoom(s)}><MapPin size={12} strokeWidth={2} className="mr-0.5 inline -mt-0.5" aria-hidden="true" />{s.room}</TileLink> : (data.rules?.roomMode === 'all' ? 'sans salle' : 'salle à trouver')}</div>
                                 </>
@@ -1041,6 +1054,8 @@ export default function AdminPlanning() {
       {order && <OrderDialog order={order} onClose={() => setOrder(null)} />}
       {scenarios && <ScenarioDialog scenarios={scenarios} busy={action.busy} onApply={applyScenario} onClose={() => setScenarios(null)} />}
 
+      {editing && <EditSessionDialog s={editing} data={data} onClose={() => setEditing(null)}
+        onSave={(body) => { const s0 = editing; setEditing(null); update(s0, body, 'Modifier quand même'); }} />}
       {blockDialog && <BlockDialog init={blockDialog} data={data} onClose={() => { setBlockDialog(null); setSel(null); }}
         onSaved={(msg) => { setBlockDialog(null); setSel(null); run(() => Promise.resolve(), msg); load(); }} />}
 
@@ -1059,6 +1074,7 @@ export default function AdminPlanning() {
           removeBlock: (b) => window.confirm(`Supprimer ce blocage${b.label ? ` « ${b.label} »` : ''} sur toutes ses semaines ?`)
             && run(() => api('DELETE', `/api/admin/planning/blocks/${b.id}`), 'Créneau débloqué.').then(() => load()),
           lock: (s) => update(s, { locked: !s.locked }),
+          edit: (s) => setEditing(s),
           kind: (s) => update(s, { kind: s.kind === 'eval' ? null : 'eval' }, s.kind === 'eval' ? 'En faire un cours quand même' : 'En faire une évaluation quand même'),
           room: (s, r) => update(s, { room: r }, 'Changer de salle quand même'),
           duration: (s, minutes) => update(s, { slot: slotOf(s.start, s.start + minutes) }, 'Changer la durée quand même'),
@@ -1111,6 +1127,7 @@ function ContextMenu({ menu, data, filter, teachers, missingOwn, missingShared, 
   } else if (s) {
     items = [
       { header: `${s.kind === 'eval' ? 'Évaluation · ' : ''}${s.code} ${s.type} ${s.group} · ${hhmm(s.start)}–${hhmm(s.end)}` },
+      { label: 'Modifier… (jour, heure, durée, semaine, salle, enseignant, groupe)', onClick: () => actions.edit(menu.session) },
       { label: s.locked ? 'Déverrouiller' : 'Verrouiller (garder au recalcul)', onClick: () => actions.lock(s) },
       '-',
       { label: 'Déplacer vers la semaine', sub: data.weeks.map((w) => ({ label: `Semaine ${w.week} · ${fmtMonday(w.monday)}${w.exam ? ' · éval.' : ''}`, check: w.week === s.week, disabled: w.week === s.week, hint: String(w.count), onClick: () => actions.move(s, w.week) })) },
@@ -1530,10 +1547,11 @@ function GroupTabs({ groups, level, filter, onPick }) {
   // 1. promotion (+ parcours ou TD)
   const tops = usePar ? parcours.map((p) => tab(`p:${p}`, p, selParcours === p, `Parcours ${p}`))
     : [...tds, ...orphanTps].map((g) => tab(`g:${g.name}`, g.name, chain[0]?.name === g.name));
-  rows.push([tab('', `Toute la promotion ${level}`, !filter), ...tops, ...(langs.length ? [tab('lang', 'Langues', filter === 'lang' || sel?.kind === 'lang')] : [])]);
-  // 2. TD du parcours, ou groupes de langue
+  // (pas d'onglet « Langues » : les cours de langue apparaissent dans les onglets des promotions et TD concernés)
+  rows.push([tab('', `Toute la promotion ${level}`, !filter), ...tops]);
+  // 2. TD du parcours ; un groupe de langue ouvert depuis une séance (lien) : affiché seul
   if (filter === 'lang' || sel?.kind === 'lang') {
-    rows.push([tab('lang', 'Toutes les langues', filter === 'lang'), ...langs.map((g) => tab(`g:${g.name}`, g.name, sel?.name === g.name))]);
+    rows.push(langs.filter((g) => filter === 'lang' || sel?.name === g.name).map((g) => tab(`g:${g.name}`, `Langue · ${g.name}`, true)));
   } else {
     if (usePar && selParcours) {
       const list = [...tds, ...orphanTps].filter((g) => g.parcours === selParcours);
@@ -1698,6 +1716,77 @@ function SessionPanel({ s, rooms, onClose, onUpdate, onGoTeacher, onGoGroup, onG
         </button>
         <button type="button" onClick={onClose} aria-label="Fermer" title="Fermer (Échap)"
           className="grid size-7 shrink-0 place-items-center rounded-full bg-red-50 text-red-600 hover:bg-red-100"><X className="size-4" /></button>
+      </div>
+    </div>
+  );
+}
+
+/** « Modifier… » : tout changer d'une séance (enseignement, semaine, jour, heure, durée, salle, verrou, évaluation). */
+function EditSessionDialog({ s, data, onClose, onSave }) {
+  const t0 = span(s.slot);
+  const [f, setF] = useState({ assignmentId: s.assignmentId, week: s.week, day: s.day, start: t0.start, minutes: t0.end - t0.start, room: s.room || '', locked: Boolean(s.locked), eval: s.kind === 'eval' });
+  const set = (patch) => setF((x) => ({ ...x, ...patch }));
+  const { first, last } = data.grid;
+  const starts = [];
+  for (let m = Math.min(first, 7 * 60 + 30); m <= Math.max(last, 20 * 60) - 15; m += 15) starts.push(m);
+  const durations = [30, 45, 60, 75, 90, 105, 120, 135, 150, 180, 210, 240, 270, 300, 360, 420, 480];
+  if (!durations.includes(f.minutes)) durations.push(f.minutes);
+  const list = (data.tally?.assignments || []).slice().sort((x, y) => `${x.code}${x.type}${x.group}`.localeCompare(`${y.code}${y.type}${y.group}`));
+  const sel = 'h-9 w-full rounded-lg bg-slate-100 px-2 text-[13px]';
+  const save = () => {
+    const body = { week: Number(f.week), day: f.day, slot: slotOf(f.start, f.start + f.minutes), room: f.room || null, locked: f.locked, kind: f.eval ? 'eval' : null };
+    if (Number(f.assignmentId) !== s.assignmentId) body.assignmentId = Number(f.assignmentId);
+    onSave(body);
+  };
+  return (
+    <div className="fixed inset-0 z-[60] grid place-items-center bg-black/30 p-4" role="dialog" aria-modal="true" aria-label="Modifier la séance" onClick={onClose}>
+      <div className="w-full max-w-lg space-y-3 rounded-2xl bg-white p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between">
+          <h2 className="text-[15px] font-semibold">Modifier la séance</h2>
+          <button type="button" onClick={onClose} aria-label="Fermer" className="grid size-7 place-items-center rounded-full bg-red-50 text-red-600 hover:bg-red-100"><X className="size-4" /></button>
+        </div>
+        <label className="block text-[12px] font-medium text-slate-600">Enseignement (matière, type, groupe, enseignant)
+          <select className={sel} value={f.assignmentId} onChange={(e) => set({ assignmentId: Number(e.target.value) })}>
+            {list.map((a) => <option key={a.assignmentId} value={a.assignmentId}>{a.code} {a.type} {a.group} · {a.teacher}</option>)}
+          </select>
+        </label>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="block text-[12px] font-medium text-slate-600">Semaine
+            <select className={sel} value={f.week} onChange={(e) => set({ week: Number(e.target.value) })}>
+              {data.weeks.map((w) => <option key={w.week} value={w.week}>S{w.week} · {fmtMonday(w.monday)}{w.exam ? ' · éval.' : ''}</option>)}
+            </select>
+          </label>
+          <label className="block text-[12px] font-medium text-slate-600">Jour
+            <select className={sel} value={f.day} onChange={(e) => set({ day: e.target.value })}>
+              {data.days.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}
+            </select>
+          </label>
+          <label className="block text-[12px] font-medium text-slate-600">Début
+            <select className={sel} value={f.start} onChange={(e) => set({ start: Number(e.target.value) })}>
+              {starts.map((m) => <option key={m} value={m}>{hhmm(m)}</option>)}
+            </select>
+          </label>
+          <label className="block text-[12px] font-medium text-slate-600">Durée (fin à {hhmm(f.start + f.minutes)})
+            <select className={sel} value={f.minutes} onChange={(e) => set({ minutes: Number(e.target.value) })}>
+              {durations.sort((x, y) => x - y).map((m) => <option key={m} value={m}>{hhmm(m).replace(/^0/, '')}</option>)}
+            </select>
+          </label>
+          <label className="col-span-2 block text-[12px] font-medium text-slate-600">Salle
+            <select className={sel} value={f.room} onChange={(e) => set({ room: e.target.value })}>
+              <option value="">Sans salle</option>
+              {data.rooms.map((r) => <option key={r} value={r}>{r}</option>)}
+            </select>
+          </label>
+        </div>
+        <div className="flex flex-wrap gap-4 text-[13px]">
+          <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={f.locked} onChange={(e) => set({ locked: e.target.checked })} /> Verrouillée (le calcul ne la déplace pas)</label>
+          <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={f.eval} onChange={(e) => set({ eval: e.target.checked })} /> Séance d’évaluation</label>
+        </div>
+        <p className="text-[12px] text-slate-500">Si la modification enfreint une règle (enseignant pris, indisponible…), elle vous est signalée avant d’être appliquée.</p>
+        <div className="flex justify-end gap-2">
+          <Button variant="ghost" onClick={onClose}>Annuler</Button>
+          <Button onClick={save}>Enregistrer</Button>
+        </div>
       </div>
     </div>
   );
