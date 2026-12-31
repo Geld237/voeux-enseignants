@@ -170,7 +170,7 @@ function nextLangName(groups) {
 /**
  * Groupes de langue (Espagnol débutant, Allemand…) : formés de sous-groupes de TP (moitiés) ou de TP entiers,
  * et rattachés aux ressources de langue. Pour ces ressources, la répartition, la fiche de vœux et l'emploi du
- * temps proposent ces groupes à la place des TP. Leurs étudiants (toute la promotion, un parcours, des TD…) sont occupés pendant
+ * temps proposent ces groupes à la place des TD et des TP (comme un CM par niveau). Leurs étudiants (toute la promotion, un parcours, des TD…) sont occupés pendant
  * leurs cours ; deux groupes de langue d’une même ressource (débutants, intermédiaires) peuvent avoir cours en même temps.
  */
 function LanguageGroups({ langs, groups, courses, onSave, onRemove }) {

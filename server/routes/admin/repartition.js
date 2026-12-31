@@ -219,7 +219,7 @@ function cmGroupName(campaignId, courseId, raw) {
   if (!course) return '';
   const aud = cmAudience(raw);
   if (!aud) return withCmPart('', part);
-  const tds = courseGroups(R.getGroups(campaignId), course, 'TD').map((g) => g.name);
+  const tds = courseGroups(R.getGroups(campaignId), course, 'TD', { lang: false }).map((g) => g.name);
   const wanted = new Set(aud.split(',').map((x) => x.trim()).filter(Boolean));
   const list = tds.filter((n) => wanted.has(n));
   return withCmPart(!list.length || list.length === tds.length ? '' : list.join(','), part);

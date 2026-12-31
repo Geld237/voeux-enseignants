@@ -526,13 +526,15 @@ export function availabilityStats(availability, config) {
 /* ======================= Salles ======================= */
 
 /**
- * Groupes d'une ressource pour un type d'intervention. TP : si des groupes de langue sont rattachés à la ressource
- * (onglet Groupes), ce sont eux (Espagnol débutant, Allemand…) ; sinon les TP du semestre / parcours. Les sous-groupes
- * de TP et les groupes de langue n'apparaissent jamais comme des TD / TP ordinaires.
+ * Groupes d'une ressource pour un type d'intervention. Ressource de langue (des groupes de langue lui sont rattachés
+ * dans l'onglet Groupes) : ses heures de TD comme de TP se font par groupe de langue (Espagnol débutant, Espagnol
+ * intermédiaire…), comme un CM pour chaque niveau, et non TD par TD. Sinon : les TD / TP du semestre / parcours.
+ * Les sous-groupes de TP et les groupes de langue n'apparaissent jamais comme des TD / TP ordinaires.
+ * { lang: false } : les TD ordinaires (public d'un CM).
  */
-export function courseGroups(groupList, course, type) {
+export function courseGroups(groupList, course, type, { lang: useLang = true } = {}) {
   const sem = (groupList || []).filter((g) => g.semester === course.semester);
-  if (type === 'TP') {
+  if (useLang && (type === 'TP' || type === 'TD')) {
     const lang = sem.filter((g) => g.kind === 'lang' && (g.courses || []).includes(course.code));
     if (lang.length) return lang;
   }
@@ -542,7 +544,7 @@ export function courseGroups(groupList, course, type) {
 /** Effectif concerné par une intervention (CM = tous les TD du semestre / parcours). */
 export function audienceSize(iv, course, groupList = []) {
   const sizeOf = (type) => courseGroups(groupList, course, type);
-  if (iv.type === 'CM') return sizeOf('TD').reduce((s, g) => s + (g.size || 0), 0);
+  if (iv.type === 'CM') return courseGroups(groupList, course, 'TD', { lang: false }).reduce((s, g) => s + (g.size || 0), 0);
   const chosen = sizeOf(iv.type).filter((g) => iv.groups.includes(g.name));
   const pool = chosen.length ? chosen : sizeOf(iv.type);
   return Math.max(0, ...pool.map((g) => g.size || 0));

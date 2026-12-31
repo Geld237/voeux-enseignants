@@ -1469,3 +1469,24 @@ test('2.6.30 : « Modifier » une séance (autre enseignement, jour, heure) ; jo
   db.prepare('DELETE FROM assignments').run();
   db.prepare('DELETE FROM responses WHERE teacher_id = ?').run(t1);
 });
+
+test('2.6.31 : ressource de langue — ses heures de TD (et de TP) par groupe de langue, pas TD par TD', async () => {
+  const S = await import('../../shared/schemas.js');
+  const course = db.prepare("SELECT * FROM courses WHERE semester = 'S1' ORDER BY id LIMIT 1 OFFSET 8").get();
+  for (const [name, members] of [['Anglais débutant', []], ['Anglais confirmé', ['*']]]) {
+    assert.equal((await api('POST', '/api/admin/groups', { semester: 'S1', type: 'TP', kind: 'lang', name, members, courses: [course.code] })).status, 200);
+  }
+  const r = await api('GET', '/api/admin/courses');
+  const row = (r.body.courses || r.body).find((c) => c.id === course.id);
+  assert.deepEqual(row.groupsTD.sort(), ['Anglais confirmé', 'Anglais débutant']);
+  if (row.pnTd != null) assert.equal(row.need.TD, row.pnTd * 2, 'heures de TD dues pour chaque niveau');
+  const groups = db.prepare("SELECT name, type, kind, members, courses, semester FROM groups WHERE semester = 'S1'").all().map((g) => ({ ...g, members: JSON.parse(g.members || '[]'), courses: JSON.parse(g.courses || '[]') }));
+  assert.ok(S.courseGroups(groups, { ...course, semester: 'S1' }, 'TD', { lang: false }).every((g) => !g.kind), 'public d’un CM : les TD ordinaires');
+  // une affectation de TD sur un groupe de langue occupe toute la promotion (rien de choisi)
+  const P = await import('../lib/planner.js');
+  const ctx = P.loadContext(db.prepare('SELECT id FROM campaigns LIMIT 1').get().id);
+  const tdAtoms = P.audienceAtoms({ type: 'TD', groupName: groups.find((g) => g.type === 'TD' && !g.kind).name }, { semester: 'S1' }, ctx.groups);
+  const langAtoms = P.audienceAtoms({ type: 'TD', groupName: 'Anglais débutant' }, { ...course, semester: 'S1' }, ctx.groups);
+  assert.ok(tdAtoms.every((x) => langAtoms.includes(x)));
+  db.prepare("DELETE FROM groups WHERE kind = 'lang' AND name LIKE 'Anglais%'").run();
+});
