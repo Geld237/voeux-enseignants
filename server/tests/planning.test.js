@@ -1490,3 +1490,36 @@ test('2.6.31 : ressource de langue — ses heures de TD (et de TP) par groupe de
   assert.ok(tdAtoms.every((x) => langAtoms.includes(x)));
   db.prepare("DELETE FROM groups WHERE kind = 'lang' AND name LIKE 'Anglais%'").run();
 });
+
+test('2.6.32 : « Modifier » le groupe d’une séance — affectation existante reprise, sinon ajoutée à la Répartition', async () => {
+  const cid = db.prepare('SELECT id FROM campaigns LIMIT 1').get().id;
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns WHERE id = ?').get(cid).config);
+  db.prepare('DELETE FROM placements').run();
+  db.prepare('DELETE FROM assignments').run();
+  const ins = (n) => db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run(n, 'Test', `${n.toLowerCase()}@example.org`).lastInsertRowid;
+  const t1 = ins('Groupeun'); const t2 = ins('Groupedeux');
+  const course = db.prepare("SELECT id FROM courses WHERE semester = 'S1' ORDER BY id LIMIT 1 OFFSET 4").get().id;
+  const tds = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' AND kind IS NULL ORDER BY id LIMIT 3").all().map((g) => g.name);
+  await api('PUT', '/api/admin/assignments', { courseId: course, type: 'TD', groupName: tds[0], teacherId: t1, hours: 3 });
+  await api('PUT', '/api/admin/assignments', { courseId: course, type: 'TD', groupName: tds[1], teacherId: t1, hours: 3 });
+  await api('PUT', '/api/admin/assignments', { courseId: course, type: 'TD', groupName: tds[2], teacherId: t2, hours: 3 });
+  const aOf = (g) => db.prepare('SELECT id FROM assignments WHERE course_id = ? AND group_name = ?').get(course, g)?.id;
+  const week = cfg.weeks.find((w) => w.kind === 'teaching').week;
+  await api('POST', '/api/admin/planning/sessions', { assignmentId: aOf(tds[0]), week, day: 'WED', slot: '10:00-11:30', force: true });
+  const pid = db.prepare('SELECT id FROM placements').get().id;
+  // même enseignant, autre groupe déjà affecté : on reprend son affectation
+  let r = await api('PUT', `/api/admin/planning/sessions/${pid}`, { assignmentId: aOf(tds[0]), groupName: tds[1], teacherId: t1, force: true });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(db.prepare('SELECT assignment_id FROM placements WHERE id = ?').get(pid).assignment_id, aOf(tds[1]));
+  assert.equal(r.body.created, undefined);
+  // groupe qui a déjà un autre enseignant : « TD3#2 » créé pour celui-ci, avec la durée de la séance
+  r = await api('PUT', `/api/admin/planning/sessions/${pid}`, { assignmentId: aOf(tds[1]), groupName: tds[2], teacherId: t1, force: true });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual(r.body.created, { group: `${tds[2]}#2`, hours: 1.5 });
+  const a = db.prepare('SELECT a.* FROM placements p JOIN assignments a ON a.id = p.assignment_id WHERE p.id = ?').get(pid);
+  assert.equal(a.group_name, `${tds[2]}#2`);
+  assert.equal(a.teacher_id, t1);
+  assert.equal((await api('PUT', `/api/admin/planning/sessions/${pid}`, { groupName: 'GroupeInconnu' })).status, 422);
+  db.prepare('DELETE FROM placements').run();
+  db.prepare('DELETE FROM assignments').run();
+});

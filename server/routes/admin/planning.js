@@ -69,6 +69,8 @@ router.get('/planning', (req, res) => {
     ...(() => { const au = audienceOf(ctx, level, sessions); return { audience: au.bySession, assignmentGroups: au.byAssignment }; })(),
     // jours sans cours de la semaine (fériés, périodes sans cours) : hachurés en rouge sur la grille
     offDays: P.offDays(ctx, level, week),
+    // « Modifier » une séance : tous les enseignants (pour la confier à un collègue, même hors Répartition)
+    allTeachers: [...ctx.teachers.values()].map((t) => ({ id: t.id, name: `${t.last_name} ${t.first_name}` })).sort((x, y) => x.name.localeCompare(y.name, 'fr')),
     rules: timetableRules(ctx.cfg),
     lockStats: lockStats(c.id, ctx.assignments.filter((a) => ctx.courses.get(a.courseId)?.semester === level.key).map((a) => a.id)),
   });
@@ -294,9 +296,31 @@ router.put('/planning/sessions/:id', (req, res) => {
   const next = { week: Number(b.week ?? p.week), day: b.day ?? p.day, slot, room: b.room === undefined ? p.room : b.room || null };
   const ctx = P.loadContext(c.id);
   // « Modifier » : la séance peut passer à un autre enseignement (autre enseignant, groupe ou matière)
-  const aid = b.assignmentId ? Number(b.assignmentId) : p.assignment_id;
-  const a = ctx.assignments.find((x) => x.id === aid);
+  let aid = b.assignmentId ? Number(b.assignmentId) : p.assignment_id;
+  let a = ctx.assignments.find((x) => x.id === aid);
   if (!a) return res.status(404).json({ error: 'not_found', message: 'Enseignement introuvable.' });
+  // « Modifier le groupe » (et l'enseignant) : l'affectation de ce groupe pour cette matière et ce type ; s'il n'y en a pas
+  // encore pour cet enseignant, elle est créée dans la Répartition (durée de la séance), « TD1#2 » si le groupe a déjà
+  // un autre enseignant.
+  let create = null;
+  if (b.groupName !== undefined && a.type !== 'CM') {
+    const course = ctx.courses.get(a.courseId);
+    const group = String(b.groupName || '').trim();
+    const teacherId = Number(b.teacherId || a.teacherId);
+    const known = (ctx.groups || []).filter((g) => g.semester === course.semester).map((g) => g.name);
+    if (!known.includes(group)) return res.status(422).json({ error: 'invalid', message: `Groupe inconnu : ${group}.` });
+    if (!ctx.teachers.has(teacherId)) return res.status(422).json({ error: 'invalid', message: 'Enseignant inconnu.' });
+    const same = ctx.assignments.filter((x) => x.courseId === a.courseId && x.type === a.type && String(x.groupName || '').split('#')[0] === group);
+    const mine = same.find((x) => x.teacherId === teacherId);
+    if (mine) { aid = mine.id; a = mine; }
+    else {
+      let name = group;
+      for (let k = 2; same.some((x) => x.groupName === name); k += 1) name = `${group}#${k}`;
+      create = { courseId: a.courseId, type: a.type, groupName: name, teacherId, hours: P.slotHours(slot) };
+      a = { ...a, id: -1, groupName: name, teacherId, hours: create.hours, syncGroup: null };
+      aid = -1;
+    }
+  }
   const reassigned = aid !== p.assignment_id;
   // Vue périmée : la séance a été déplacée par un collègue depuis l'affichage.
   if (b.from && (b.from.week !== p.week || b.from.day !== p.day || b.from.slot !== p.slot)) {
@@ -323,10 +347,14 @@ router.put('/planning/sessions/:id', (req, res) => {
   }
   const locked = b.locked === undefined ? (moved ? 1 : p.locked) : b.locked ? 1 : 0;
   db.transaction(() => {
+    if (create) {
+      aid = Number(db.prepare('INSERT INTO assignments (campaign_id, course_id, type, group_name, teacher_id, hours, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+        .run(c.id, create.courseId, create.type, create.groupName, create.teacherId, create.hours, new Date().toISOString()).lastInsertRowid);
+    }
     db.prepare('UPDATE placements SET assignment_id = ?, week = ?, day = ?, slot = ?, room = ?, locked = ?, kind = ?, co = ? WHERE id = ?').run(aid, next.week, next.day, next.slot, next.room, locked, kind, reassigned ? null : p.co ?? null, p.id);
     for (const q of partners) db.prepare('UPDATE placements SET week = ?, day = ?, slot = ?, locked = 1 WHERE id = ?').run(next.week, next.day, next.slot, q.id);
   })();
-  res.json({ ok: true, movedWith: partners.length });
+  res.json({ ok: true, movedWith: partners.length, ...(create ? { created: { group: create.groupName, hours: create.hours } } : {}) });
 });
 
 /** Suggestions de créneaux pour un enseignement incomplet (semaine affichée). */

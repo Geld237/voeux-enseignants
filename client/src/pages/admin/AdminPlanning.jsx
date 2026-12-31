@@ -1724,18 +1724,31 @@ function SessionPanel({ s, rooms, onClose, onUpdate, onGoTeacher, onGoGroup, onG
 /** « Modifier… » : tout changer d'une séance (enseignement, semaine, jour, heure, durée, salle, verrou, évaluation). */
 function EditSessionDialog({ s, data, onClose, onSave }) {
   const t0 = span(s.slot);
-  const [f, setF] = useState({ assignmentId: s.assignmentId, week: s.week, day: s.day, start: t0.start, minutes: t0.end - t0.start, room: s.room || '', locked: Boolean(s.locked), eval: s.kind === 'eval' });
+  const list0 = data.tally?.assignments || [];
+  const cur = list0.find((a) => a.assignmentId === s.assignmentId);
+  const [f, setF] = useState({ assignmentId: s.assignmentId, group: String(cur?.group || s.group).split('#')[0], teacherId: cur?.teacherId ?? s.teacherId, week: s.week, day: s.day, start: t0.start, minutes: t0.end - t0.start, room: s.room || '', locked: Boolean(s.locked), eval: s.kind === 'eval' });
   const set = (patch) => setF((x) => ({ ...x, ...patch }));
   const { first, last } = data.grid;
   const starts = [];
   for (let m = Math.min(first, 7 * 60 + 30); m <= Math.max(last, 20 * 60) - 15; m += 15) starts.push(m);
   const durations = [30, 45, 60, 75, 90, 105, 120, 135, 150, 180, 210, 240, 270, 300, 360, 420, 480];
   if (!durations.includes(f.minutes)) durations.push(f.minutes);
-  const list = (data.tally?.assignments || []).slice().sort((x, y) => `${x.code}${x.type}${x.group}`.localeCompare(`${y.code}${y.type}${y.group}`));
+  const list = list0.slice().sort((x, y) => `${x.code}${x.type}${x.group}`.localeCompare(`${y.code}${y.type}${y.group}`));
+  const base = list0.find((a) => a.assignmentId === Number(f.assignmentId)) || cur;
+  // matières (code + type) : une entrée par couple, l'affectation choisie sert de point de départ
+  const subjects = [...new Map(list.map((a) => [`${a.code}|${a.type}`, a])).values()];
+  // groupes possibles pour ce type : TD (ou groupes de langue), TP (TP, moitiés, langue)
+  const groupChoices = base?.type === 'CM' ? [] : (data.groups || []).filter((g) => (base?.type === 'TD' ? g.type === 'TD' || g.kind === 'lang' : g.type === 'TP' || g.kind === 'lang')).map((g) => g.name);
+  const sameSubject = list0.filter((a) => base && a.code === base.code && a.type === base.type);
+  const existing = sameSubject.find((a) => String(a.group).split('#')[0] === f.group && Number(a.teacherId) === Number(f.teacherId));
+  const teachers = data.allTeachers || [];
   const sel = 'h-9 w-full rounded-lg bg-slate-100 px-2 text-[13px]';
   const save = () => {
     const body = { week: Number(f.week), day: f.day, slot: slotOf(f.start, f.start + f.minutes), room: f.room || null, locked: f.locked, kind: f.eval ? 'eval' : null };
-    if (Number(f.assignmentId) !== s.assignmentId) body.assignmentId = Number(f.assignmentId);
+    if (base?.type !== 'CM' && (f.group !== String(cur?.group || '').split('#')[0] || Number(f.teacherId) !== Number(cur?.teacherId))) {
+      if (existing) body.assignmentId = existing.assignmentId;
+      else { body.assignmentId = base.assignmentId; body.groupName = f.group; body.teacherId = Number(f.teacherId); }
+    } else if (Number(f.assignmentId) !== s.assignmentId) body.assignmentId = Number(f.assignmentId);
     onSave(body);
   };
   return (
@@ -1745,11 +1758,37 @@ function EditSessionDialog({ s, data, onClose, onSave }) {
           <h2 className="text-[15px] font-semibold">Modifier la séance</h2>
           <button type="button" onClick={onClose} aria-label="Fermer" className="grid size-7 place-items-center rounded-full bg-red-50 text-red-600 hover:bg-red-100"><X className="size-4" /></button>
         </div>
-        <label className="block text-[12px] font-medium text-slate-600">Enseignement (matière, type, groupe, enseignant)
-          <select className={sel} value={f.assignmentId} onChange={(e) => set({ assignmentId: Number(e.target.value) })}>
-            {list.map((a) => <option key={a.assignmentId} value={a.assignmentId}>{a.code} {a.type} {a.group} · {a.teacher}</option>)}
+        <label className="block text-[12px] font-medium text-slate-600">Matière et type
+          <select className={sel} value={`${base?.code}|${base?.type}`} onChange={(e) => {
+            const a = subjects.find((x) => `${x.code}|${x.type}` === e.target.value);
+            if (a) set({ assignmentId: a.assignmentId, group: String(a.group).split('#')[0], teacherId: a.teacherId });
+          }}>
+            {subjects.map((a) => <option key={`${a.code}|${a.type}`} value={`${a.code}|${a.type}`}>{a.code} {a.type} · {a.title}</option>)}
           </select>
         </label>
+        <div className="grid grid-cols-2 gap-2">
+          <label className="block text-[12px] font-medium text-slate-600">Groupe
+            <select className={sel} value={f.group} disabled={base?.type === 'CM'} onChange={(e) => {
+              const g = e.target.value;
+              // l'enseignant déjà affecté à ce groupe pour cette matière, s'il y en a un
+              const a = sameSubject.find((x) => String(x.group).split('#')[0] === g);
+              set({ group: g, ...(a && !sameSubject.some((x) => String(x.group).split('#')[0] === g && Number(x.teacherId) === Number(f.teacherId)) ? { teacherId: a.teacherId } : {}) });
+            }}>
+              {base?.type === 'CM' ? <option value={f.group}>{f.group}</option>
+                : [...new Set([f.group, ...groupChoices])].map((g) => <option key={g} value={g}>{g}{sameSubject.some((x) => String(x.group).split('#')[0] === g) ? '' : ' (pas encore affecté)'}</option>)}
+            </select>
+          </label>
+          <label className="block text-[12px] font-medium text-slate-600">Enseignant
+            <select className={sel} value={f.teacherId} onChange={(e) => set({ teacherId: Number(e.target.value) })}>
+              {teachers.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          </label>
+        </div>
+        {base?.type !== 'CM' && !existing && (
+          <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[12px] text-amber-900">
+            Cet enseignant n’est pas encore affecté au groupe {f.group} pour {base?.code} {base?.type} : l’affectation sera ajoutée à la Répartition ({hhmm(f.minutes).replace(/^0/, '')}).
+          </p>
+        )}
         <div className="grid grid-cols-2 gap-2">
           <label className="block text-[12px] font-medium text-slate-600">Semaine
             <select className={sel} value={f.week} onChange={(e) => set({ week: Number(e.target.value) })}>
