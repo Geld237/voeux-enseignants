@@ -1165,7 +1165,7 @@ test('2.6.25 : disponibilité exceptionnelle (un jour précis, l’après-midi) 
   assert.equal(ps.length, 1, 'placé grâce à la disponibilité exceptionnelle');
   assert.equal(ps[0].week, tw[2].week);
   assert.equal(ps[0].day, 'WED');
-  assert.ok(ps[0].slot.slice(0, 5) >= '13:30', ps[0].slot);
+  assert.ok(ps[0].slot.slice(0, 5) >= '12:00', ps[0].slot);
   // une absence n'est pas confondue avec une disponibilité
   assert.equal(S.absenceAt([{ from: date, to: '', period: 'day', kind: 'available' }], date, 600, 690), null);
   db.prepare('DELETE FROM assignments WHERE teacher_id = ?').run(t);
@@ -1185,4 +1185,161 @@ test('2.6.26 : supprimer les séances non verrouillées (un niveau ou tous), les
   assert.equal(db.prepare('SELECT COUNT(*) n FROM placements WHERE locked = 0').get().n, 0);
   assert.equal((await api('POST', '/api/admin/planning/clear', { level: 'all' })).status, 422, 'tout effacer partout : refusé');
   db.prepare('UPDATE placements SET locked = 0').run();
+});
+
+test('2.6.27 : précisions à l’heure près (« impossible à partir de 12h00 », 12h00 compris) et autres semaines types', async () => {
+  const S = await import('../../shared/schemas.js');
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns LIMIT 1').get().config);
+  const draft = { availability: {}, availabilityHours: [{ days: ['MON'], from: '12:00', to: '21:00', level: 'unavailable' }], availabilityPatterns: [] };
+  const at = (d, a, b, w) => S.availabilityLevelAt(draft, cfg.slots, d, a, b, w);
+  assert.equal(at('MON', 10 * 60 + 30, 12 * 60), 'possible', 'un cours peut finir à 12h00');
+  assert.equal(at('MON', 12 * 60, 13 * 60 + 30), 'unavailable', '12h00 compris');
+  assert.equal(at('MON', 11 * 60, 12 * 60 + 30), 'unavailable', 'un cours qui traverse 12h00');
+  assert.equal(at('TUE', 12 * 60, 13 * 60 + 30), 'possible');
+  const tw = cfg.weeks.filter((w) => w.kind === 'teaching');
+  draft.availabilityPatterns = [{ weeks: [tw[3].week], availability: Object.fromEntries(cfg.slots.map((s) => [`TUE|${s}`, 'unavailable'])), hours: [] }];
+  assert.equal(at('TUE', 9 * 60, 10 * 60, tw[3].week), 'unavailable', 'autre semaine type');
+  assert.equal(at('TUE', 9 * 60, 10 * 60, tw[4].week), 'possible', 'les autres semaines suivent la semaine type');
+  assert.equal(at('MON', 12 * 60, 13 * 60, tw[3].week), 'possible', 'l’autre semaine type a ses propres précisions');
+
+  // génération : disponible seulement le lundi, jusqu'à 12h00
+  const course = db.prepare("SELECT * FROM courses WHERE semester = 'S1' ORDER BY id DESC LIMIT 1 OFFSET 13").get();
+  const t = db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run('Midi', 'Test', 'midi@example.org').lastInsertRowid;
+  const g = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' ORDER BY id LIMIT 1 OFFSET 3").get().name;
+  const avail = {}; for (const d of cfg.days) for (const sl of cfg.slots) avail[S.slotKey(d.key, sl)] = d.key === 'MON' ? 'possible' : 'unavailable';
+  db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, (SELECT id FROM campaigns LIMIT 1), 'draft', ?)").run(t, JSON.stringify({
+    availability: avail, availabilityHours: [{ days: ['MON'], from: '12:00', to: '21:00', level: 'unavailable' }],
+    wishes: [{ courseId: course.id, interventions: [{ type: 'TD', groups: [g], hoursPerGroup: 9, sessionLength: 1.5, rhythm: 'weekly', anyWeeks: true }] }],
+  }));
+  await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TD', groupName: g, teacherId: t, hours: 9 });
+  for (const sc of [null, 'maximum']) {
+    await api('POST', '/api/admin/planning/generate', { level: 'BUT1', ...(sc ? { scenario: sc } : {}) });
+    const ps = db.prepare("SELECT p.* FROM placements p JOIN assignments a ON a.id = p.assignment_id WHERE a.teacher_id = ? AND (p.kind IS NULL OR p.kind <> 'eval')").all(t);
+    assert.ok(ps.length > 0);
+    for (const p of ps) {
+      assert.equal(p.day, 'MON', p.slot);
+      assert.ok(p.slot.slice(6) <= '12:00', `${p.slot} : doit finir à 12h00 au plus tard`);
+    }
+  }
+  db.prepare('DELETE FROM assignments WHERE teacher_id = ?').run(t);
+  db.prepare('DELETE FROM responses WHERE teacher_id = ?').run(t);
+});
+
+test('2.6.27 : SAÉ partagée — séances communes, séances seul de chacun (heures restantes), les deux enseignants occupés', async () => {
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns LIMIT 1').get().config);
+  const course = db.prepare("SELECT * FROM courses WHERE semester = 'S1' ORDER BY id DESC LIMIT 1 OFFSET 14").get();
+  const ins = (n) => db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run(n, 'Test', `${n.toLowerCase()}@example.org`).lastInsertRowid;
+  const ta = ins('Saeun'); const tb = ins('Saedeux');
+  const g = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' ORDER BY id LIMIT 1").get().name;
+  // les deux déclarent le même déroulé (séances ensemble + séances seul), chacun de son côté
+  const planA = [{ hours: 3, with: [tb], at: 'first' }, { hours: 1.5, with: [], at: 'any' }, { hours: 3, with: [tb], at: 'any' }, { hours: 1.5, with: [], at: 'any' }];
+  const planB = [{ hours: 3, with: [ta], at: 'first' }, { hours: 2, with: [], at: 'any' }, { hours: 3, with: [ta], at: 'any' }];
+  const save = (t, plan, h) => db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, (SELECT id FROM campaigns LIMIT 1), 'draft', ?)").run(t, JSON.stringify({
+    wishes: [{ courseId: course.id, coTeacherIds: [t === ta ? tb : ta], interventions: [{ type: 'TD', groups: [g], hoursPerGroup: h, sessionLength: 1.5, rhythm: 'custom', customMode: 'sessions', sessionPlan: plan, anyWeeks: true }] }],
+  }));
+  save(ta, planA, 9); save(tb, planB, 8);
+  await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TD', groupName: g, teacherId: ta, hours: 9 });
+  await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TD', groupName: `${g}#2`, teacherId: tb, hours: 8 });
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const aA = db.prepare('SELECT id FROM assignments WHERE teacher_id = ?').get(ta).id;
+  const aB = db.prepare('SELECT id FROM assignments WHERE teacher_id = ?').get(tb).id;
+  const q = "SELECT * FROM placements WHERE assignment_id = ? AND (kind IS NULL OR kind <> 'eval')";
+  const pa = db.prepare(q).all(aA);
+  const pb = db.prepare(q).all(aB);
+  const together = [...pa, ...pb].filter((p) => p.co);
+  assert.equal(together.length, 2, 'deux séances communes (une seule fois, pas en double)');
+  assert.ok(pa.filter((p) => !p.co).length >= 1, 'séances seul du premier');
+  const dur = (p) => (Number(p.slot.slice(6, 8)) * 60 + Number(p.slot.slice(9, 11)) - Number(p.slot.slice(0, 2)) * 60 - Number(p.slot.slice(3, 5))) / 60;
+  const soloB = pb.filter((p) => !p.co);
+  assert.ok(soloB.length >= 1, 'le co-intervenant a aussi ses séances seul');
+  assert.equal(soloB.reduce((h, p) => h + dur(p), 0), 2, '8 h − 6 h communes = 2 h seul');
+  // mêmes étudiants (TD et TD#2) : jamais en même temps ; les deux enseignants occupés pendant les séances communes
+  const all = [...pa, ...pb];
+  const toM = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  for (const x of all) for (const y of all) {
+    if (x.id >= y.id || x.week !== y.week || x.day !== y.day) continue;
+    assert.ok(toM(x.slot.slice(6)) <= toM(y.slot) || toM(y.slot.slice(6)) <= toM(x.slot), `${x.slot} / ${y.slot} : même groupe en même temps`);
+  }
+  const v = await api('GET', `/api/admin/planning?level=BUT1&week=${together[0].week}`);
+  const s0 = v.body.sessions.find((s) => s.id === together[0].id);
+  assert.ok(s0.teacher.includes('Saeun') && s0.teacher.includes('Saedeux'), s0.teacher);
+  db.prepare('DELETE FROM assignments WHERE teacher_id IN (?, ?)').run(ta, tb);
+  db.prepare('DELETE FROM responses WHERE teacher_id IN (?, ?)').run(ta, tb);
+});
+
+test('2.6.27 : TP d’un TD — seul le TP concerné est occupé, les TP voisins plutôt en même temps', async () => {
+  const P = await import('../lib/planner.js');
+  const ctx = P.loadContext(db.prepare('SELECT id FROM campaigns LIMIT 1').get().id);
+  const course = [...ctx.courses.values()].find((c) => c.semester === 'S1');
+  const tps = ctx.groups.filter((x) => x.semester === 'S1' && x.type === 'TP' && !x.kind);
+  if (tps.length < 2) return; // pas de TP dans les données de test
+  const [g1, g2] = tps.filter((x) => x.parentName === tps[0].parentName);
+  const atoms = (name, type = 'TP') => P.audienceAtoms({ type, groupName: name }, course, ctx.groups);
+  assert.deepEqual(atoms(g1.name), [`S1:${g1.name}`], 'un TP n’occupe que lui-même');
+  assert.ok(!atoms(g1.name).includes(`S1:${g2.name}`));
+  assert.deepEqual(atoms(`${g1.parentName}#2`, 'TD').sort(), atoms(g1.parentName, 'TD').sort(), '« TD1#2 » : les étudiants du TD1');
+
+  const ins = (n) => db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run(n, 'Test', `${n.toLowerCase()}@example.org`).lastInsertRowid;
+  const t1 = ins('Tpun'); const t2 = ins('Tpdeux');
+  const cs = db.prepare("SELECT id FROM courses WHERE semester = 'S1' ORDER BY id LIMIT 2 OFFSET 5").all().map((c) => c.id);
+  await api('PUT', '/api/admin/assignments', { courseId: cs[0], type: 'TP', groupName: g1.name, teacherId: t1, hours: 9 });
+  await api('PUT', '/api/admin/assignments', { courseId: cs[1], type: 'TP', groupName: g2.name, teacherId: t2, hours: 9 });
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const rows = db.prepare('SELECT p.*, a.teacher_id FROM placements p JOIN assignments a ON a.id = p.assignment_id WHERE a.teacher_id IN (?, ?)').all(t1, t2);
+  const k = (p) => `${p.week}|${p.day}|${p.slot}`;
+  const a1 = new Set(rows.filter((p) => p.teacher_id === t1).map(k));
+  const both = rows.filter((p) => p.teacher_id === t2 && a1.has(k(p))).length;
+  assert.ok(both >= 3, `les deux TP du même TD en même temps (${both} fois)`);
+  db.prepare('DELETE FROM assignments WHERE teacher_id IN (?, ?)').run(t1, t2);
+});
+
+test('2.6.27 : vérification d’ensemble — aucune séance générée n’enfreint une contrainte des fiches (3 scénarios)', async () => {
+  const S = await import('../../shared/schemas.js');
+  const P = await import('../lib/planner.js');
+  const cid = db.prepare('SELECT id FROM campaigns LIMIT 1').get().id;
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns WHERE id = ?').get(cid).config);
+  db.prepare('DELETE FROM placements').run();
+  db.prepare('DELETE FROM assignments').run();
+  let seed = 7;
+  const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const pick = (xs) => xs[Math.floor(rnd() * xs.length)];
+  const tds = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' AND kind IS NULL").all().map((g) => g.name);
+  const tps = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TP' AND kind IS NULL").all().map((g) => g.name);
+  const courses = db.prepare("SELECT id FROM courses WHERE semester = 'S1' ORDER BY id").all().map((c) => c.id);
+  const tw = cfg.weeks.filter((w) => w.kind === 'teaching');
+  const ids = [];
+  for (let i = 0; i < 8; i += 1) {
+    const t = db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run(`Audit${i}`, 'Test', `audit${i}@example.org`).lastInsertRowid;
+    ids.push(t);
+    const avail = {};
+    for (const d of cfg.days) for (const sl of cfg.slots) avail[S.slotKey(d.key, sl)] = pick(['preferred', 'possible', 'possible', 'avoid', 'unavailable']);
+    const day = pick(cfg.days).key;
+    const mon = new Date(`${pick(tw).monday}T00:00:00Z`); mon.setUTCDate(mon.getUTCDate() + Math.floor(rnd() * 5));
+    db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, ?, 'draft', ?)").run(t, cid, JSON.stringify({
+      availability: avail,
+      availabilityHours: [{ days: [day], from: pick(['11:00', '12:00', '14:00']), to: '21:00', level: 'unavailable' }],
+      availabilityPatterns: [{ weeks: tw.slice(8, 10).map((w) => w.week), availability: Object.fromEntries(Object.keys(avail).map((k) => [k, k.startsWith(pick(cfg.days).key) ? 'unavailable' : avail[k]])), hours: [] }],
+      exceptions: [{ from: mon.toISOString().slice(0, 10), to: '', note: '', period: pick(['day', 'morning', 'afternoon']), kind: 'absent' }],
+      organisation: { earliestStart: pick([null, '09:00', '10:00']), latestEnd: pick([null, '17:00', '18:00']) },
+    }));
+    for (let j = 0; j < 3; j += 1) {
+      const type = pick(['CM', 'TD', 'TP']);
+      const groupName = type === 'CM' ? '' : type === 'TD' ? pick(tds) : pick(tps.length ? tps : tds);
+      await api('PUT', '/api/admin/assignments', { courseId: pick(courses), type, ...(groupName ? { groupName } : {}), teacherId: t, hours: pick([6, 9, 12]) });
+    }
+  }
+  const WISH = ['L’enseignant a indiqué ce créneau comme impossible', 'absent', 'ne peut pas commencer avant', 'doit finir avant', 'a déjà cours', 'est prise', 'Jour férié', 'pas une semaine de cours'];
+  for (const sc of [null, 'rythme', 'maximum']) {
+    const r = await api('POST', '/api/admin/planning/generate', { level: 'BUT1', ...(sc ? { scenario: sc } : {}) });
+    assert.equal(r.status, 200);
+    const ctx = P.loadContext(cid);
+    const ps = db.prepare("SELECT * FROM placements WHERE kind IS NULL OR kind <> 'eval'").all();
+    assert.ok(ps.length > 20, `${ps.length} séances`);
+    const bad = [];
+    for (const [pid, msgs] of P.conflictsMany(ctx, ps)) for (const m of msgs) if (WISH.some((w) => m.includes(w))) bad.push(`${pid} : ${m}`);
+    assert.deepEqual(bad, [], `scénario ${sc || 'normal'}`);
+  }
+  db.prepare('DELETE FROM placements').run();
+  db.prepare('DELETE FROM assignments').run();
+  db.prepare(`DELETE FROM responses WHERE teacher_id IN (${ids.join(',')})`).run();
 });

@@ -1,6 +1,6 @@
 /** Étape « Validation » : problèmes restants, récapitulatif et progression semaine par semaine. */
 import {
-  EVALUATION_KINDS, ROOM_NEEDS, RHYTHMS, scheduleToText, sessionPlanText, absenceLabel, equivalentTD, fmtH, formatWeeks, groupCount, interventionHours,
+  EVALUATION_KINDS, ROOM_NEEDS, RHYTHMS, scheduleToText, sessionPlanText, absenceLabel, hoursRuleText, equivalentTD, fmtH, formatWeeks, groupCount, interventionHours,
   sessionsPerGroup, slotKey, weeklyLoad,
 } from '@shared/schemas.js';
 import { Alert, Card } from '../ui.jsx';
@@ -101,7 +101,16 @@ export default function StepReview({ draft, config, courses, teacher, validation
       {draft.wishes.length > 0 && <Progression wishes={draft.wishes} config={config} />}
 
       <Section title="Disponibilités" onEdit={!readOnly && (() => onEdit('availability'))}>
+        {(draft.availabilityPatterns || []).length > 0 && <p className="mb-1 text-[13px] font-medium text-slate-700">Semaine type (les autres semaines)</p>}
         <MiniGrid config={config} availability={draft.availability} />
+        {(draft.availabilityHours || []).map((r, i) => <p key={`h${i}`} className="mt-1 text-slate-600">⏱ {hoursRuleText(r)}</p>)}
+        {(draft.availabilityPatterns || []).map((p, k) => (
+          <div key={`p${k}`} className="mt-3">
+            <p className="mb-1 text-[13px] font-medium text-slate-700">Semaines {formatWeeks(p.weeks, config) || '(à choisir)'}</p>
+            <MiniGrid config={config} availability={p.availability} />
+            {(p.hours || []).map((r, i) => <p key={i} className="mt-1 text-slate-600">⏱ {hoursRuleText(r)}</p>)}
+          </div>
+        ))}
         <div className="mt-2 space-y-0.5 text-slate-600">
           {draft.early8h && <p>Peut commencer à 8h00</p>}
           {draft.availableFromWeek && <p>Disponible à partir de la S{draft.availableFromWeek}</p>}

@@ -50,6 +50,21 @@ const optionKind = (o) => (o.teacher === 'free' && o.students === 'free' ? (o.ok
   : o.teacher === 'free' ? 'students' : o.students === 'free' ? 'teacher' : 'both');
 const WISH_LABEL = { preferred: 'souhaité', possible: 'possible', avoid: 'à éviter', unavailable: 'impossible' };
 
+/**
+ * Onglet d'un TD découpé en TP (ou d'un TP découpé en moitiés) : une colonne par sous-groupe dans chaque jour.
+ * Une séance de TP n'occupe que la colonne de son TP : on voit que l'autre TP est libre à ce moment-là.
+ * Les séances de tout le groupe (CM, TD) prennent toute la largeur.
+ */
+function partLayout(items, parts) {
+  const out = new Map();
+  const full = items.filter((it) => !parts.includes(it.group));
+  const n = parts.length;
+  for (const [id, l] of lanes(full)) out.set(id, { left: l.lane / l.lanes, width: 1 / l.lanes, dense: l.lanes });
+  parts.forEach((p, i) => {
+    for (const [id, l] of lanes(items.filter((it) => it.group === p))) out.set(id, { left: (i + l.lane / l.lanes) / n, width: 1 / (n * l.lanes), dense: n * l.lanes });
+  });
+  return out;
+}
 /** Répartit les séances qui se chevauchent sur des colonnes côte à côte. */
 function lanes(items) {
   const sorted = [...items].sort((a, b) => a.start - b.start || b.end - a.end);
@@ -317,6 +332,15 @@ export default function AdminPlanning() {
   // Filtre par onglet (promotion › parcours › TD › TP › sous-groupe, langues) : les séances de ce groupe,
   // et aussi les CM / TD / TP qu'il suit (mêmes étudiants). Filtre « t: » : un enseignant.
   const tabNames = filterNames(filter, data.groups || []);
+  // sous-groupes de l'onglet (TP d'un TD, moitiés d'un TP) : une colonne chacun
+  const tabParts = (() => {
+    if (!filter.startsWith('g:') || showOthers) return null;
+    const name = filter.slice(2);
+    const me = (data.groups || []).find((g) => g.name === name);
+    if (!me || me.kind === 'lang') return null;
+    const kids = (data.groups || []).filter((g) => g.parent === name && (me.type === 'TD' ? g.type === 'TP' && !g.kind : g.kind === 'sub')).map((g) => g.name);
+    return kids.length >= 2 ? kids : null;
+  })();
   const inTab = (group, shared) => !tabNames || tabNames.has(group) || (shared || []).some((n) => tabNames.has(n));
   const matchesRoom = (s) => !roomF || data.room || (roomF === '-' ? !s.room : s.room === roomF);
   const matches = (s) => matchesRoom(s) && (!filter || (filter.startsWith('t:') ? String(s.teacherId) === filter.slice(2) || (s.co || []).some((x) => String(x.id) === filter.slice(2)) : inTab(s.group, data.audience?.[s.id])));
@@ -819,7 +843,11 @@ export default function AdminPlanning() {
               <div ref={gridRef} className={`relative select-none ${phone ? '' : 'min-w-[860px]'}`}>
                 <div className="sticky top-0 z-30 grid border-b border-slate-200 bg-white pb-0.5" style={{ gridTemplateColumns: `48px repeat(${days.length}, 1fr)` }}>
                   <div />
-                  {days.map((d) => <div key={d.key} className="text-center text-[12px] font-semibold text-slate-600">{d.label} <span className="font-normal tabular-nums text-slate-500">{dayDate(d.key)}</span></div>)}
+                  {days.map((d) => (
+                    <div key={d.key} className="text-center text-[12px] font-semibold text-slate-600">{d.label} <span className="font-normal tabular-nums text-slate-500">{dayDate(d.key)}</span>
+                      {tabParts && <div className="flex text-[9.5px] font-medium text-amber-800">{tabParts.map((p) => <span key={p} className="flex-1 border-l border-dashed border-amber-200 first:border-l-0">{p}</span>)}</div>}
+                    </div>
+                  ))}
                 </div>
                 <div className="relative grid" style={{ gridTemplateColumns: `48px repeat(${days.length}, 1fr)`, height: rows * ROW }}>
                   <div className="relative">
@@ -831,7 +859,8 @@ export default function AdminPlanning() {
                     // filtre : seules les séances de l'onglet / de l'enseignant (le reste masqué, ou grisé sur demande)
                     const dayItems = items.filter((s) => s.day === d.key && (showOthers || matches(s)));
                     const dayGhosts = ghosts.filter((g) => g.day === d.key).map((g) => ({ ...g, ...span(g.slot), id: `g${g.id}` }));
-                    const lay = lanes([...dayItems, ...dayGhosts]);
+                    const lay = tabParts ? partLayout([...dayItems, ...dayGhosts], tabParts)
+                      : new Map([...lanes([...dayItems, ...dayGhosts])].map(([id, l]) => [id, { left: l.lane / l.lanes, width: 1 / l.lanes, dense: l.lanes }]));
                     return (
                       <div key={d.key} className={`relative border-l border-slate-100 ${adding ? 'cursor-copy bg-blue-50/40' : 'cursor-cell'}`}
                         onClick={(e) => clickGrid(e, d.key)}
@@ -849,6 +878,7 @@ export default function AdminPlanning() {
                         {Array.from({ length: rows }, (_, i) => (
                           (top + i * STEP) % 30 === 0 && <div key={i} className={`absolute inset-x-0 border-t ${(top + i * STEP) % 60 === 0 ? 'border-slate-200' : 'border-dashed border-slate-100'}`} style={{ top: i * ROW }} />
                         ))}
+                        {tabParts?.slice(1).map((p, i) => <div key={p} className="pointer-events-none absolute inset-y-0 border-l border-dashed border-amber-200" style={{ left: `${((i + 1) / tabParts.length) * 100}%` }} />)}
                         {(data.rules?.lunchMin === 0 ? [] : [toMin(data.rules?.lunchFrom || '11:30')]).map((m) => <div key={m} className="pointer-events-none absolute inset-x-0 bg-amber-50/60" style={{ top: ((m - top) / STEP) * ROW, height: ((toMin(data.rules?.lunchTo || '14:00') - m) / STEP) * ROW }} title="Fenêtre du déjeuner" />)}
                         {data.room?.busy.filter((b) => b.day === d.key).map((b) => {
                           const sp = span(b.slot);
@@ -893,7 +923,7 @@ export default function AdminPlanning() {
                           return (
                             <button key={g.id} type="button" data-keep-sel
                               className={`absolute overflow-hidden rounded-md border-2 border-dashed px-2 py-1 text-left text-[12px] leading-snug ${clash ? 'border-red-600 bg-red-50/90 text-red-900' : 'border-slate-400 bg-slate-100/90 text-slate-600'}`}
-                              style={{ top: ((g.start - top) / STEP) * ROW + 1, height: ((g.end - g.start) / STEP) * ROW - 2, left: `calc(${(l.lane / l.lanes) * 100}% + 2px)`, width: `calc(${100 / l.lanes}% - 4px)` }}
+                              style={{ top: ((g.start - top) / STEP) * ROW + 1, height: ((g.end - g.start) / STEP) * ROW - 2, left: `calc(${l.left * 100}% + 2px)`, width: `calc(${l.width * 100}% - 4px)` }}
                               title={`${g.level} — ${g.code} ${g.type} ${g.group}\n${hhmm(g.start)}–${hhmm(g.end)}${g.room ? ` · ${g.room}` : ''}${clash ? '\n⚠ Conflit : l’enseignant a déjà cours dans ce niveau' : ''}\nCliquer pour aller sur ${g.level}`}
                               onPointerDown={(e) => e.stopPropagation()}
                               onClick={(e) => { e.stopPropagation(); setSelected(null); load(g.level, data.week, null); }}>
@@ -914,9 +944,9 @@ export default function AdminPlanning() {
                               onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY, session: s }); }}
                               title={`${s.kind === 'eval' ? 'Évaluation — ' : ''}${s.code} — ${s.title}\n${s.type} ${s.group} · ${s.teacher}\n${hhmm(s.start)} – ${hhmm(s.end)} · ${s.room || 'sans salle'}${bad ? `\n⚠ ${s.conflicts.join('\n⚠ ')}` : ''}${(s.rules || []).length ? `\n• ${s.rules.join('\n• ')}` : ''}`}
                               className={`session group absolute cursor-grab overflow-hidden rounded-md border-l-4 px-1.5 py-0.5 text-[11px] leading-tight shadow-sm ${bad ? 'border-red-600 bg-red-50 text-red-900 ring-1 ring-red-300' : warn ? `${st.box} !border-amber-500 ring-1 ring-amber-300` : st.box} ${selected?.id === s.id ? 'ring-2 ring-blue-600' : ''} ${matches(s) ? 'hover:z-10 hover:shadow-md' : 'opacity-25'}`}
-                              style={{ top: ((s.start - top) / STEP) * ROW + 1, height: ((s.end - s.start) / STEP) * ROW - 2, left: `calc(${(l.lane / l.lanes) * 100}% + 2px)`, width: `calc(${100 / l.lanes}% - 4px)` }}>
+                              style={{ top: ((s.start - top) / STEP) * ROW + 1, height: ((s.end - s.start) / STEP) * ROW - 2, left: `calc(${l.left * 100}% + 2px)`, width: `calc(${l.width * 100}% - 4px)` }}>
                               <div onPointerDown={(e) => startDrag(e, s, 'top')} className="absolute inset-x-0 top-0 h-1.5 cursor-ns-resize opacity-0 group-hover:opacity-100 group-hover:bg-black/10" />
-                              {l.lanes >= 4 ? (
+                              {l.dense >= 4 ? (
                                 <>
                                   <div className="truncate font-bold">{bad ? '⚠' : ''}{s.group}</div>
                                   <div className="truncate">{s.code.replace(/^R/, '')} {s.kind === 'eval' ? 'Éval' : s.type}</div>

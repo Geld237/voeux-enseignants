@@ -81,6 +81,7 @@ export default function AdminLayout() {
   const [remote, setRemote] = useState(false);
   const [unsent, setUnsent] = useState(null); // logiciel installé : modifications pas encore envoyées à l'autre poste
   const [net, setNet] = useState(null); // travail à deux en réseau : rôle, poste hors ligne, changements en attente
+  const [syncing, setSyncing] = useState(false); // dossier partagé : « Mettre à jour » en cours
   useEffect(() => {
     if (!auth?.admin) return undefined;
     const tick = async () => {
@@ -153,6 +154,20 @@ export default function AdminLayout() {
               <Icon name="export" className="size-3.5" />
               <span>{net.online ? 'Relié au serveur' : `Hors ligne${net.pending ? ` · ${net.pending} en attente` : ''}`}</span>
             </Link>
+          )}
+          {net?.role === 'dossier' && (
+            <button type="button" disabled={syncing}
+              onClick={async () => {
+                setSyncing(true);
+                try { await api('POST', '/api/admin/network/folder-sync'); } catch (e) { window.alert(errorMessage(e)); }
+                setSyncing(false);
+                window.dispatchEvent(new Event(REMOTE_CHANGE)); loadCampaign();
+              }}
+              title={net.error ? `Dossier partagé inaccessible : ${net.error}` : `Dossier partagé : les modifications circulent toutes les 20 s.${net.last ? ` Dernière mise à jour à ${new Date(net.last.at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}.` : ''} Cliquer : mettre à jour maintenant.`}
+              className={`flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1 text-[12.5px] font-semibold ${net.error ? 'bg-red-100 text-red-900' : net.pending || !net.upToDate || net.conflicts ? 'bg-amber-100 text-amber-900 hover:bg-amber-200' : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'}`}>
+              <Icon name="export" className={`size-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              <span>{syncing ? 'Mise à jour…' : net.error ? 'Dossier inaccessible' : net.conflicts ? `${net.conflicts} à vérifier` : net.pending ? `${net.pending} à partager · Mettre à jour` : !net.upToDate ? 'Nouveautés · Mettre à jour' : 'À jour'}</span>
+            </button>
           )}
           {net?.role === 'serveur' && (
             <Link to="/admin/reglages#reseau" onClick={guard}
@@ -331,12 +346,32 @@ function AccountDialog({ auth, onClose, onChanged }) {
 /** Bandeau de mise à jour (logiciel de bureau uniquement). */
 function UpdateBanner() {
   const [state, setState] = useState(null);
+  const [hideError, setHideError] = useState(false);
   useEffect(() => {
     if (!window.desktop) return undefined;
     window.desktop.info().then((i) => setState(i.update));
     return window.desktop.onUpdate(setState);
   }, []);
-  if (!state || !['downloading', 'ready', 'manual'].includes(state.status)) return null;
+  if (!state || !['downloading', 'ready', 'manual', 'error'].includes(state.status)) return null;
+  if (state.status === 'error') {
+    if (hideError) return null;
+    // « fetch failed » : pas d'accès à GitHub (hors ligne, réseau de l'université, proxy, antivirus) — mise à jour à la main
+    const net = /fetch failed|net::|ENOTFOUND|ECONN|ETIMEDOUT|EAI_AGAIN|getaddrinfo|socket|network/i.test(state.message || '');
+    return (
+      <div className="mx-auto max-w-6xl px-4 pt-4 md:px-8">
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-amber-50 px-4 py-3 ring-1 ring-amber-200">
+          <p className="min-w-0 flex-1 text-[13.5px] text-amber-950">
+            {net ? 'Recherche de mise à jour impossible : pas d’accès au site des versions (hors ligne, réseau qui le bloque, proxy ou antivirus).' : 'La mise à jour automatique n’a pas abouti.'}
+            {' '}Vous pouvez réessayer, ou télécharger la dernière version et l’installer par-dessus (vos données sont conservées).
+            <span className="block text-[11.5px] text-amber-800/80">Détail : {state.message}</span>
+          </p>
+          <Button size="sm" variant="secondary" onClick={() => window.desktop.checkUpdates()}>Réessayer</Button>
+          <Button size="sm" onClick={() => window.desktop.openDownloadPage()}>Télécharger la dernière version</Button>
+          <button type="button" className="px-1 text-[13px] text-amber-900/70 hover:text-amber-950" aria-label="Masquer" onClick={() => setHideError(true)}>✕</button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="mx-auto max-w-6xl px-4 pt-4 md:px-8">
       <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-white px-4 py-3 shadow-[0_1px_2px_rgb(0_0_0/0.04)]">

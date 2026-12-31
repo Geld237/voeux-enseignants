@@ -91,10 +91,10 @@ function createdId(result) {
  * Rejoue les changements d'un poste, dans l'ordre, avec une session de son compte. Les identifiants créés hors ligne
  * (enseignant, séance…) sont remplacés par ceux du serveur dans les changements suivants.
  */
-export async function replayOps(ops, poste, { port = process.env.PORT } = {}) {
+export async function replayOps(ops, poste, { port = process.env.PORT, replay = '1' } = {}) {
   const base = `http://127.0.0.1:${port}`;
   const s = createSession({ role: 'admin' });
-  linkSession(s.id, poste.user_id);
+  if (poste.user_id) linkSession(s.id, poste.user_id);
   const maps = {}; // collection → { idLocal: idServeur }
   const processed = [];
   let applied = 0;
@@ -115,7 +115,7 @@ export async function replayOps(ops, poste, { port = process.env.PORT } = {}) {
       }
       let r;
       try {
-        r = await fetch(base + p, { method: op.method, headers: { 'Content-Type': 'application/json', Cookie: `${SESSION_COOKIE}=${s.id}`, 'X-Voeux-Replay': '1' }, body: op.method === 'GET' ? undefined : body });
+        r = await fetch(base + p, { method: op.method, headers: { 'Content-Type': 'application/json', Cookie: `${SESSION_COOKIE}=${s.id}`, 'X-Voeux-Replay': replay }, body: op.method === 'GET' ? undefined : body });
       } catch {
         break; // serveur indisponible : la suite reste en attente sur le poste
       }
@@ -178,7 +178,9 @@ export async function resolveConflict(id, action) {
 /** Ne partent pas au serveur : réglages propres au poste, sauvegardes, transferts de fichiers. */
 const NOT_SENT = [/^\/api\/admin\/transfer\//, /^\/api\/admin\/backups?/, /^\/api\/admin\/settings\/mail/, /^\/api\/admin\/network/, /^\/api\/admin\/users/, /^\/api\/admin\/restore/];
 export function recordOutbox(req, res, next) {
-  if (netRole() !== 'poste' || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
+  if (!['poste', 'dossier'].includes(netRole()) || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next();
+  // dossier partagé : les modifications d'un collègue rejouées ici ne repartent pas
+  if (req.headers['x-voeux-replay'] === 'dossier') return next();
   const p = req.originalUrl.split('?')[0];
   const full = req.originalUrl;
   if (!p.startsWith('/api/admin/') || NOT_SENT.some((re) => re.test(p))) return next();
@@ -186,8 +188,11 @@ export function recordOutbox(req, res, next) {
   res.json = (data) => {
     if (res.statusCode < 300) {
       try {
-        db.prepare('INSERT INTO _sync_outbox (at, method, path, body, result) VALUES (?, ?, ?, ?, ?)')
-          .run(nowIso(), req.method, full, req.body && Object.keys(req.body).length ? JSON.stringify(req.body) : null, data ? JSON.stringify(data).slice(0, 20000) : null);
+        // numéro toujours croissant, même après avoir vidé la file (le dossier partagé s'en sert pour savoir ce qui est parti)
+        const id = Math.max(db.prepare('SELECT COALESCE(MAX(id), 0) AS m FROM _sync_outbox').get().m, Number(getSetting('outbox:hw')) || 0) + 1;
+        setSetting('outbox:hw', String(id));
+        db.prepare('INSERT INTO _sync_outbox (id, at, method, path, body, result) VALUES (?, ?, ?, ?, ?, ?)')
+          .run(id, nowIso(), req.method, full, req.body && Object.keys(req.body).length ? JSON.stringify(req.body) : null, data ? JSON.stringify(data).slice(0, 20000) : null);
       } catch { /* jamais bloquant */ }
     }
     return json(data);

@@ -148,3 +148,4 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.join(projectRoot, 
 
 /** Pour le logiciel de bureau (poste relié) : liaison avec l'ordinateur-serveur. */
 export { setOnline, syncWithServer, pingServer, readNetConfig, posteStatus };
+export { folderSync } from './lib/folderSync.js';

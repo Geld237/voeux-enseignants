@@ -132,7 +132,7 @@ async function boot() {
   restorePending(file);
 
   netCfg = readNetConfig();
-  const role = netCfg.role === 'serveur' || netCfg.role === 'poste' ? netCfg.role : 'seul';
+  const role = ['serveur', 'poste', 'dossier'].includes(netCfg.role) ? netCfg.role : 'seul';
   // Ordinateur-serveur : port fixe (l'adresse donnée aux collègues ne change pas) et écoute sur le réseau local.
   const port = role === 'serveur' ? PREFERRED_PORT : await freePort(PREFERRED_PORT);
   process.env.APP_MODE = 'desktop';
@@ -155,6 +155,7 @@ async function boot() {
   createWindow();
   setupUpdates();
   if (remote) startRemoteLink();
+  if (role === 'dossier' && netCfg.folder) startFolderLink(netCfg.folder);
   if (firstRun && !remote) mainWindow.webContents.once('did-finish-load', () => setTimeout(welcome, 1200));
 }
 
@@ -216,6 +217,20 @@ function startRemoteLink() {
   serverModule.setOnline(false);
   checkRemote().catch(() => {});
   syncTimer = setInterval(() => checkRemote().catch(() => {}), 15_000);
+}
+
+/* ---------- dossier partagé (Google Drive, OneDrive…) : travail à plusieurs sans être sur le même réseau ---------- */
+
+let folderTimer = null;
+function startFolderLink(folder) {
+  const tick = () => serverModule.folderSync(folder).then((r) => {
+    if (mainWindow && r) mainWindow.setTitle(`Vœux enseignants — dossier partagé${r.received ? ` (mis à jour${r.from ? ` par ${r.from}` : ''})` : ''}`);
+  }).catch((e) => {
+    console.warn('Dossier partagé :', e.message);
+    mainWindow?.setTitle('Vœux enseignants — dossier partagé inaccessible');
+  });
+  setTimeout(tick, 1500);
+  folderTimer = setInterval(tick, 20_000);
 }
 
 /** Premier lancement : comment récupérer les données (fichier de l'espace en ligne ou d'un collègue). */
@@ -393,6 +408,10 @@ function buildMenu() {
         ...(remote ? [
           { label: 'Synchroniser avec le serveur maintenant', click: async () => { remote.online = false; await checkRemote(); } },
           { label: 'Travailler sur la copie de ce poste', click: () => mainWindow?.loadURL(`${serverUrl}/admin`) },
+        ] : []),
+        ...(netCfg?.role === 'dossier' && netCfg.folder ? [
+          { label: 'Mettre à jour maintenant (dossier partagé)', accelerator: 'F5', click: () => serverModule.folderSync(netCfg.folder).then(() => mainWindow?.webContents.reload()).catch((e) => dialog.showErrorBox('Dossier partagé', e.message)) },
+          { label: 'Ouvrir le dossier partagé', click: () => shell.openPath(netCfg.folder) },
         ] : []),
         { label: 'Ouvrir le dossier des données et sauvegardes', click: () => shell.openPath(dataDir()) },
         ...(isMac ? [] : [{ type: 'separator' }, { label: 'Réglages', accelerator: 'Ctrl+,', click: () => go('/admin/reglages') }, { type: 'separator' }, { role: 'quit', label: 'Quitter', accelerator: 'Alt+F4' }]),

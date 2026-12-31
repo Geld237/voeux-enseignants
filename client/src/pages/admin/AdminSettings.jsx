@@ -196,18 +196,34 @@ function AccountsSection({ s, run }) {
 function NetworkSection({ run }) {
   const [n, setN, { reload }] = useLoad('/api/admin/network');
   const [role, setRole] = useState(null);
-  const [form, setForm] = useState({ serverUrl: '', token: '' });
+  const [form, setForm] = useState({ serverUrl: '', token: '', folder: '' });
   const [newPoste, setNewPoste] = useState({ userId: '', token: null });
   if (!n?.available) return null;
   const chosen = role ?? n.role;
-  const names = { seul: 'Cet ordinateur seul', serveur: 'Cet ordinateur est le serveur', poste: 'Ce poste se relie au serveur' };
+  const names = { seul: 'Cet ordinateur seul', serveur: 'Cet ordinateur est le serveur', poste: 'Ce poste se relie au serveur', dossier: 'Dossier partagé (Google Drive, OneDrive…)' };
   const restart = () => window.desktop?.relaunch?.();
-  const save = () => run(() => api('PUT', '/api/admin/network/role', { role: chosen, ...form }), 'Réglage enregistré : le logiciel redémarre.')
-    .then((r) => r && setTimeout(restart, 900));
+  const save = () => run(async () => {
+    try {
+      return await api('PUT', '/api/admin/network/role', { role: chosen, ...form });
+    } catch (e) {
+      if (e.status !== 409 || e.body?.error !== 'choose') throw e;
+      // le dossier partagé contient déjà des données, cet ordinateur aussi : lesquelles garder ?
+      const { there, here } = e.body;
+      const when = there.at ? new Date(there.at).toLocaleString('fr-FR') : '';
+      const keepFolder = window.confirm(`Le dossier partagé contient déjà des données${there.posteName ? ` de ${there.posteName}` : ''}${when ? ` (${when})` : ''} : `
+        + `${there.teachers} enseignant(s), ${there.assignments} affectation(s), ${there.placements} séance(s).\n`
+        + `Cet ordinateur en a : ${here.teachers} enseignant(s), ${here.assignments} affectation(s), ${here.placements} séance(s).\n\n`
+        + 'OK : garder les données du dossier (celles de cet ordinateur sont sauvegardées avant).\n'
+        + 'Annuler : choisir ensuite de mettre les données de cet ordinateur dans le dossier.');
+      if (keepFolder) return api('PUT', '/api/admin/network/role', { role: chosen, ...form, join: 'folder' });
+      if (!window.confirm('Mettre les données de CET ordinateur dans le dossier partagé ? Vos collègues les recevront à la place des leurs (les leurs sont sauvegardées sur leur ordinateur).')) return null;
+      return api('PUT', '/api/admin/network/role', { role: chosen, ...form, join: 'mine' });
+    }
+  }, 'Réglage enregistré : le logiciel redémarre.').then((r) => r && setTimeout(restart, 900));
   const p = n.poste;
   return (
     <section id="reseau" className="scroll-mt-20">
-      <SectionHeader>Travail à deux en réseau</SectionHeader>
+      <SectionHeader>Travail à plusieurs</SectionHeader>
       <Card className="space-y-4 p-4">
         <p className="text-[15px]">
           Actuellement : <strong>{names[n.role]}</strong>
@@ -276,6 +292,38 @@ function NetworkSection({ run }) {
           </div>
         )}
 
+        {n.role === 'dossier' && n.dossier && (
+          <div className={`space-y-1.5 rounded-xl p-3 text-sm ${n.dossier.error ? 'bg-red-50 text-red-900' : 'bg-emerald-50 text-emerald-900'}`}>
+            <p className="font-medium">Dossier partagé : <span className="break-all font-mono text-[12.5px]">{n.dossier.folder}</span></p>
+            {n.dossier.error ? <p>{n.dossier.error}</p> : (
+              <p>{n.dossier.upToDate ? 'Données à jour.' : 'Une version plus récente est dans le dossier : elle sera chargée au prochain tour (toutes les 20 s) ou maintenant.'}
+                {n.dossier.pending ? ` ${n.dossier.pending} modification(s) d’ici pas encore partagée(s).` : ''}
+                {n.dossier.last && ` Dernière mise à jour le ${formatDate(n.dossier.last.at, true)}${n.dossier.last.received && n.dossier.last.from ? ` (reçue de ${n.dossier.last.from})` : ''}.`}</p>
+            )}
+            <p className="text-[12.5px] opacity-80">Chaque ordinateur doit avoir ce même dossier synchronisé (Google Drive pour ordinateur, OneDrive…) et partagé entre vous. Les modifications circulent toutes les 20 secondes, même si vous n’êtes pas sur le même réseau.</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" onClick={() => run(() => api('POST', '/api/admin/network/folder-sync'), 'Mis à jour avec le dossier partagé.').then((r) => r && reload())}>Mettre à jour maintenant</Button>
+              {window.desktop?.openFolder && <Button size="sm" variant="secondary" onClick={() => window.desktop.openFolder(n.dossier.folder)}>Ouvrir le dossier</Button>}
+            </div>
+          </div>
+        )}
+        {n.role === 'dossier' && n.conflicts?.length > 0 && (
+          <div className="space-y-2">
+            <h3 className="font-semibold text-amber-900">Modifications à vérifier ({n.conflicts.length})</h3>
+            <p className="text-sm text-slate-600">Faites ici alors qu’un collègue avait changé la même chose : rien n’a été écrasé. Choisissez.</p>
+            <ul className="divide-y divide-slate-100 text-[15px]">
+              {n.conflicts.map((c) => (
+                <li key={c.id} className="flex flex-wrap items-center gap-2 py-2">
+                  <span className="flex-1">{c.label} <span className="text-slate-500">· {formatDate(c.at, true)}</span>
+                    <span className="block text-[12px] text-amber-800">{c.message}</span></span>
+                  <Button size="sm" onClick={() => run(() => api('POST', `/api/admin/network/conflicts/${c.id}/apply`), 'Votre modification est appliquée.').then((r) => r && reload())}>Appliquer la mienne</Button>
+                  <Button size="sm" variant="ghost" onClick={() => run(() => api('POST', `/api/admin/network/conflicts/${c.id}/ignore`), 'Version du collègue gardée.').then((r) => r && reload())}>Garder celle du collègue</Button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {n.role === 'poste' && p && (
           <div className={`space-y-1 rounded-xl p-3 text-sm ${p.online ? 'bg-emerald-50 text-emerald-900' : 'bg-amber-50 text-amber-900'}`}>
             <p className="font-medium">{p.online ? `Relié au serveur ${p.server}` : `Serveur ${p.server} injoignable : vous travaillez sur la copie de ce poste.`}</p>
@@ -288,23 +336,38 @@ function NetworkSection({ run }) {
         <details className="text-sm" open={n.role === 'seul'}>
           <summary className="cursor-pointer font-medium text-blue-900">Changer le rôle de cet ordinateur</summary>
           <div className="mt-3 space-y-3">
-            {['seul', 'serveur', 'poste'].map((r) => (
+            {['seul', 'dossier', 'serveur', 'poste'].map((r) => (
               <label key={r} className="flex items-start gap-2">
                 <input type="radio" name="netrole" checked={chosen === r} onChange={() => setRole(r)} className="mt-1" />
                 <span><strong>{names[r]}</strong><span className="block text-slate-600">{{
                   seul: 'Les données restent ici ; on se passe la base par fichier (« Passer la main »).',
-                  serveur: 'Cet ordinateur garde la base. Vos collègues s’y connectent depuis le réseau de l’université avec leur adresse e-mail, tant qu’il est allumé et le logiciel ouvert. Il faut d’abord créer les comptes (ci-dessous).',
+                  dossier: 'Recommandé pour travailler à plusieurs d’endroits différents (l’un chez lui, l’autre à l’IUT) : chacun garde sa copie, et les modifications passent par un dossier partagé de Google Drive ou OneDrive, synchronisé sur chaque ordinateur.',
+                  serveur: 'Cet ordinateur garde la base. Vos collègues s’y connectent depuis le même réseau (pas depuis chez eux), avec leur adresse e-mail, tant qu’il est allumé et le logiciel ouvert. Il faut d’abord créer les comptes (ci-dessous).',
                   poste: 'Ce poste travaille sur le serveur quand il est joignable. Sinon il travaille sur sa copie (sauvegardée ici) et envoie ses changements au serveur dès son retour.',
                 }[r]}</span></span>
               </label>
             ))}
+            {chosen === 'dossier' && (
+              <div className="space-y-2">
+                <Field label="Dossier partagé (le même sur chaque ordinateur, dans Google Drive ou OneDrive)">
+                  <div className="flex gap-2">
+                    <input className={`${inputClass(false)} font-mono`} placeholder="G:\Mon Drive\Voeux GEA" value={form.folder} onChange={(e) => setForm((f) => ({ ...f, folder: e.target.value }))} />
+                    {window.desktop?.chooseFolder && <Button variant="secondary" onClick={async () => { const d = await window.desktop.chooseFolder(); if (d) setForm((f) => ({ ...f, folder: d })); }}>Choisir…</Button>}
+                  </div>
+                </Field>
+                <p className="text-[12.5px] text-slate-600">
+                  1. Créez un dossier dans votre Google Drive et partagez-le avec votre collègue (droit de modification). 2. Chacun l’ajoute à son Drive (« Ajouter un raccourci dans Drive ») et le choisit ici.
+                  Le premier ordinateur relié y dépose ses données ; les suivants les récupèrent (leurs données d’avant sont sauvegardées).
+                </p>
+              </div>
+            )}
             {chosen === 'poste' && (
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Adresse du serveur"><input className={inputClass(false)} placeholder="http://10.x.x.x:4310" value={form.serverUrl} onChange={(e) => setForm((f) => ({ ...f, serverUrl: e.target.value }))} /></Field>
                 <Field label="Code de liaison (donné par le serveur)"><input className={`${inputClass(false)} font-mono`} value={form.token} onChange={(e) => setForm((f) => ({ ...f, token: e.target.value }))} /></Field>
               </div>
             )}
-            <Button disabled={chosen === n.configured && chosen !== 'poste'} onClick={save}>Enregistrer et redémarrer</Button>
+            <Button disabled={(chosen === n.configured && !['poste', 'dossier'].includes(chosen)) || (chosen === 'dossier' && !form.folder.trim())} onClick={save}>Enregistrer et redémarrer</Button>
           </div>
         </details>
       </Card>
@@ -624,6 +687,7 @@ function AboutSection({ s }) {
       </div>
       {desktop && (
         <div className="flex flex-wrap gap-2">
+          <Button size="sm" variant="ghost" onClick={() => window.desktop.openDownloadPage()}>Mettre à jour à la main (télécharger la dernière version)</Button>
           {window.desktop?.oldData && <Button size="sm" variant="ghost" onClick={() => window.desktop.oldData()}>Données de l’ancienne version (sur cet ordinateur)</Button>}
           <a href="https://github.com/Geld237/voeux-enseignants#readme" target="_blank" rel="noreferrer" className="inline-flex h-8 items-center rounded-full px-3 text-[13px] font-semibold text-blue-900 hover:bg-blue-900/8">Guide d’utilisation</a>
         </div>

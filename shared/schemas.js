@@ -203,10 +203,11 @@ export const wishSchema = z.object({
 /** Absence ponctuelle : toute la journée, une partie (matin, midi, après-midi, fin de journée) ou de telle heure à telle heure. */
 export const ABSENCE_PERIODS = {
   day: { label: 'Toute la journée' },
-  morning: { label: 'Le matin', from: '08:00', to: '12:00' },
-  lunch: { label: 'Le midi', from: '12:00', to: '14:00' },
-  afternoon: { label: 'L’après-midi', from: '13:30', to: '18:00' },
-  evening: { label: 'En fin de journée', from: '17:00', to: '21:00' },
+  morning: { label: 'Le matin (8h00–12h00)', from: '08:00', to: '12:00' },
+  lunch: { label: 'Le midi (12h00–14h00)', from: '12:00', to: '14:00' },
+  // à partir de 12h00, 12h00 compris : un cours qui commence à 12h00 ou le traverse est exclu
+  afternoon: { label: 'L’après-midi (à partir de 12h00)', from: '12:00', to: '21:00' },
+  evening: { label: 'En fin de journée (à partir de 17h00)', from: '17:00', to: '21:00' },
   hours: { label: 'Plage horaire (de… à…)' },
 };
 const hhmmRe = /^\d{2}:\d{2}$/;
@@ -237,6 +238,39 @@ export function absenceAt(exceptions, date, start, end, kind = 'absent') {
     return !r || (kind === 'available' ? start >= r[0] && end <= r[1] : start < r[1] && end > r[0]);
   }) || null;
 }
+const AV_RANK = { preferred: 3, possible: 2, avoid: 1, unavailable: 0 };
+/** La grille et les précisions horaires qui s'appliquent à cette semaine : une autre semaine type, sinon la semaine type. */
+export function availabilityPattern(draft, week = null) {
+  const p = week != null ? (draft?.availabilityPatterns || []).find((x) => (x.weeks || []).includes(week)) : null;
+  return p ? { availability: p.availability || {}, hours: p.hours || [], other: true } : { availability: draft?.availability || {}, hours: draft?.availabilityHours || [], other: false };
+}
+/**
+ * Niveau de disponibilité sur [start, end[ (minutes) tel jour, telle semaine : le plus contraignant, quart d'heure par
+ * quart d'heure. Une précision à l'heure près remplace la grille sur sa plage (« à partir de 12h00 » : 12h00 compris) ;
+ * ailleurs, le créneau de la grille qui contient ce quart d'heure (non renseigné ou hors grille : possible).
+ */
+export function availabilityLevelAt(draft, slots, day, start, end, week = null) {
+  const { availability, hours } = availabilityPattern(draft, week);
+  const rules = (hours || []).filter((r) => r.days?.includes(day)).map((r) => [hm(r.from), hm(r.to), r.level]);
+  const grid = slots.map((s) => [hm(s.slice(0, 5)), hm(s.slice(6, 11)), availability[`${day}|${s}`] || 'possible']);
+  let worst = null;
+  for (let m = Math.floor(start / 15) * 15; m < end; m += 15) {
+    let lvl = null;
+    for (const [a, b, l] of rules) if (m >= a && m < b) lvl = l; // la dernière précision l'emporte
+    if (!lvl) lvl = grid.find(([a, b]) => m >= a && m < b)?.[2] || 'possible';
+    if (worst === null || AV_RANK[lvl] < AV_RANK[worst]) worst = lvl;
+  }
+  return worst || 'possible';
+}
+const DAY_SHORT = { MON: 'lundi', TUE: 'mardi', WED: 'mercredi', THU: 'jeudi', FRI: 'vendredi', SAT: 'samedi' };
+const LEVEL_WORD = { preferred: 'préféré', possible: 'possible', avoid: 'à éviter', unavailable: 'impossible' };
+/** « lundi, mardi : impossible de 12h00 à 21h00 » */
+export function hoursRuleText(r) {
+  const t = (x) => x.replace(':', 'h');
+  const span = r.to >= '21:00' ? `à partir de ${t(r.from)}` : r.from <= '07:00' ? `jusqu’à ${t(r.to)}` : `de ${t(r.from)} à ${t(r.to)}`;
+  return `${(r.days || []).map((d) => DAY_SHORT[d] || d).join(', ')} : ${LEVEL_WORD[r.level] || r.level} ${span}`;
+}
+
 /** « le matin », « de 10h00 à 12h00 », « toute la journée » */
 export function absenceLabel(e) {
   const p = e?.period || 'day';
@@ -256,12 +290,28 @@ export const organisationSchema = z.object({
   keepLastYear: z.boolean().default(false),
 });
 
+/** Précision à l'heure près : tels jours, de… à… (ex. lundi, impossible à partir de 12h00 → 12:00-21:00). */
+export const hoursRuleSchema = z.object({
+  days: z.array(z.string().max(3)).min(1).max(7),
+  from: z.string().regex(hhmmRe),
+  to: z.string().regex(hhmmRe),
+  level: z.enum(AVAILABILITY_LEVELS),
+});
+/** Autre semaine type : grille et précisions propres à certaines semaines (ex. S43 à S51). */
+export const availabilityPatternSchema = z.object({
+  weeks: z.array(week).max(60).default([]),
+  availability: z.record(z.string().max(40), z.enum(AVAILABILITY_LEVELS)).default({}),
+  hours: z.array(hoursRuleSchema).max(30).default([]),
+});
+
 export const draftSchema = z.object({
   teacherStatus: z.string().max(40).nullable().optional(),
   mainEmployer: text(200).nullable().optional(),
   otherCommitments: text(1000).optional(),
   wishes: z.array(wishSchema).max(30).optional(),
   availability: z.record(z.string().max(40), z.enum(AVAILABILITY_LEVELS)).optional(),
+  availabilityHours: z.array(hoursRuleSchema).max(30).optional(),
+  availabilityPatterns: z.array(availabilityPatternSchema).max(6).optional(),
   availabilityNote: text(1000).optional(),
   early8h: z.boolean().optional(),
   availableFromWeek: week.nullable().optional(),
@@ -320,6 +370,8 @@ export function emptyDraft() {
     otherCommitments: '',
     wishes: [],
     availability: {},
+    availabilityHours: [],
+    availabilityPatterns: [],
     availabilityNote: '',
     early8h: false,
     availableFromWeek: null,
@@ -684,6 +736,17 @@ export function validateSubmission(data, { config, courses, profile }) {
     if (!e.from) err('availability', `exception-${i}`, `${lab} : indiquez la date${k === 'available' ? '' : ' de début'}.`);
     else if (e.to && e.to < e.from) err('availability', `exception-${i}`, `${lab} : la date de fin précède la date de début.`);
     if (e.period === 'hours' && !absenceRange(e)) err('availability', `exception-${i}`, `${lab} : indiquez l’heure de début et l’heure de fin (fin après le début).`);
+  }
+  const checkRules = (list, where) => (list || []).forEach((r, i) => {
+    if (!r.days?.length) err('availability', `hours-${where}-${i}`, `${where === 'base' ? 'Précision horaire' : 'Autre semaine type : précision horaire'} n°${i + 1} : choisissez au moins un jour.`);
+    if (!(r.from < r.to)) err('availability', `hours-${where}-${i}`, `${where === 'base' ? 'Précision horaire' : 'Autre semaine type : précision horaire'} n°${i + 1} : l’heure de fin doit être après l’heure de début.`);
+  });
+  checkRules(data.availabilityHours, 'base');
+  for (const [k, p] of (data.availabilityPatterns || []).entries()) {
+    if (!p.weeks?.length) err('availability', `pattern-${k}`, `Autre semaine type n°${k + 1} : choisissez ses semaines.`);
+    const ps = availabilityStats(p.availability, config);
+    if (ps.unset > 0) err('availability', `pattern-${k}`, `Autre semaine type n°${k + 1} : ${ps.unset} créneau(x) non renseigné(s).`);
+    checkRules(p.hours, `p${k}`);
   }
   if (stats.preferred === 0 && stats.unset === 0) {
     warn('availability', 'grid', 'Aucun créneau « préféré » : tous vos créneaux possibles seront traités à égalité.');

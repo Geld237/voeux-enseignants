@@ -186,6 +186,8 @@ router.post('/excel/import', async (req, res) => {
   if (!draft.mainEmployer) draft.mainEmployer = prev.mainEmployer || '';
   if (!draft.otherCommitments) draft.otherCommitments = prev.otherCommitments || '';
   // Champs absents du modèle Excel : repris de la fiche existante.
+  if (!draft.availabilityHours?.length) draft.availabilityHours = prev.availabilityHours || [];
+  if (!draft.availabilityPatterns?.length) draft.availabilityPatterns = prev.availabilityPatterns || [];
   const before = current?.draft?.wishes || [];
   for (const w of draft.wishes) {
     const old = before.find((x) => x.courseId === w.courseId);

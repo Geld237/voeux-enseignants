@@ -16,7 +16,7 @@
  */
 import { db } from '../db/connection.js';
 import * as R from './responses.js';
-import { normalizeDraft, slotKey, cmAudience, cmPart, timetableRules, fmtH, weekOfDate, absenceAt, absenceLabel, ROOM_NEEDS, EVALUATION_KINDS } from '../../shared/schemas.js';
+import { normalizeDraft, availabilityLevelAt, slotKey, cmAudience, cmPart, timetableRules, fmtH, weekOfDate, absenceAt, absenceLabel, ROOM_NEEDS, EVALUATION_KINDS } from '../../shared/schemas.js';
 import { safeJson } from './safe.js';
 import { hpResolver } from './hpMap.js';
 import { activeSemesters, weekOutside } from '../../shared/levels.js';
@@ -160,9 +160,11 @@ export function audienceAtoms(a, course, groups) {
     const tds = scoped.filter((g) => g.type === 'TD' && !g.kind);
     return [...tds.flatMap(atomsOfTd), ...orphanTps(scoped), all];
   }
-  const g = sem.find((x) => x.name === a.groupName);
+  // « TD1#2 » : un 2e enseignant sur le TD1 (SAÉ à plusieurs) — mêmes étudiants que le TD1
+  const gname = String(a.groupName).split('#')[0];
+  const g = sem.find((x) => x.name === gname);
   if (g) return [...new Set(atomsOf(g))];
-  return [`${S}:${a.groupName}`, all];
+  return [`${S}:${gname}`, all];
 }
 
 export function audienceSizeOf(a, course, groups) {
@@ -172,7 +174,8 @@ export function audienceSizeOf(a, course, groups) {
     return sem.filter((g) => names.includes(g.name)).reduce((s, g) => s + (g.size || 0), 0);
   }
   if (a.type === 'CM' || !a.groupName) return sem.filter((g) => g.type === 'TD' && !g.kind).reduce((s, g) => s + (g.size || 0), 0);
-  return groups.find((g) => g.semester === course.semester && g.name === a.groupName)?.size || 0;
+  const gname = String(a.groupName).split('#')[0];
+  return groups.find((g) => g.semester === course.semester && g.name === gname)?.size || 0;
 }
 
 /** Libellé du public d'un CM sur une partie des groupes : « TD1+TD2+TD3 ». */
@@ -234,9 +237,12 @@ function coLinks(ctx) {
   if (ctx.coLinks) return ctx.coLinks;
   ctx.coLinks = new Map();
   ctx.coFollowers = new Map(); // aid de X → aid du coordinateur
-  for (const a of ctx.assignments) {
-    const plan = sessionPlan(ctx, a);
-    if (!plan.seq) continue;
+  // Coordinateurs d'abord (ceux qui déclarent le plus de séances communes) ; un enseignant déjà couvert par les séances
+  // communes d'un collègue n'en devient pas à son tour le coordinateur (déroulé déclaré des deux côtés).
+  const order = ctx.assignments.map((a) => ({ a, plan: sessionPlan(ctx, a) })).filter((x) => x.plan.seq)
+    .sort((x, y) => y.plan.seq.filter((q) => q.with.length).length - x.plan.seq.filter((q) => q.with.length).length || x.a.id - y.a.id);
+  for (const { a, plan } of order) {
+    if (ctx.coFollowers.has(a.id)) continue;
     for (const X of new Set(plan.seq.flatMap((s) => s.with))) {
       const mine = ctx.assignments.filter((b) => b.teacherId === X && b.courseId === a.courseId && b.id !== a.id);
       const bx = mine.find((b) => b.type === a.type && b.groupName === a.groupName) || mine.find((b) => b.groupName === a.groupName) || (mine.length === 1 ? mine[0] : null);
@@ -286,20 +292,11 @@ const units = (start, end) => {
 };
 
 /** Niveau de disponibilité de l'enseignant sur [start, end[ : le plus restrictif des créneaux de sa fiche qui chevauchent. */
-const RANK = { preferred: 3, possible: 2, avoid: 1, unavailable: 0 };
-function availability(cfg, draft, day, start, end, date = null) {
+function availability(cfg, draft, day, start, end, date = null, week = null) {
   // disponibilité exceptionnelle déclarée dans la fiche pour cette date (et ce moment) : proposée en priorité
   if (date && absenceAt(draft?.exceptions, date, start, end, 'available')) return 'preferred';
-  const avail = draft?.availability || {};
-  let worst = null;
-  for (const s of cfg.slots) {
-    const a = toMin(slotStart(s));
-    const b = toMin(slotEnd(s));
-    if (a >= end || b <= start) continue;
-    const lvl = avail[slotKey(day, s)] || 'possible';
-    if (worst === null || RANK[lvl] < RANK[worst]) worst = lvl;
-  }
-  return worst || 'possible'; // intercréneau (ex. 10h00-10h15)
+  // semaine type (ou autre semaine type de ces semaines), précisions à l'heure près comprises
+  return availabilityLevelAt(draft, cfg.slots, day, start, end, week);
 }
 
 /** Ce que la fiche dit de cette affectation : durée de séance, rythme, séances par semaine. */
@@ -506,7 +503,7 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
   const wkX = cfg.weeks.find((x) => x.week === w);
   const dateX = wkX ? dateOf(wkX.monday, cfg.days.findIndex((x) => x.key === d)) : null;
   const exAvail = Boolean(dateX && absenceAt(draft.exceptions, dateX, start, end, 'available'));
-  const lvl = availability(cfg, draft, d, start, end, dateX);
+  const lvl = availability(cfg, draft, d, start, end, dateX, w);
   if (lvl === 'unavailable') add('unavailable', 'L’enseignant a indiqué ce créneau comme impossible.');
   const { first, last } = dayWindow(cfg);
   if (start < (draft.early8h ? 8 * 60 : first)) add('early', draft.early8h ? 'Avant 8h00.' : `Avant ${fmt(first).replace(':', 'h')} (l’enseignant n’a pas accepté 8h00).`);
@@ -589,7 +586,7 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
     const dx = ctx.drafts.get(X) || {};
     const wkx = ctx.cfg.weeks.find((x) => x.week === w);
     const datex = wkx && dateOf(wkx.monday, ctx.cfg.days.findIndex((x) => x.key === d));
-    if (availability(ctx.cfg, dx, d, start, end, datex) === 'unavailable') add('unavailable', `${nm} (séance commune) n’est pas disponible sur ce créneau.`);
+    if (availability(ctx.cfg, dx, d, start, end, datex, w) === 'unavailable') add('unavailable', `${nm} (séance commune) n’est pas disponible sur ce créneau.`);
     if (datex && absenceAt(dx.exceptions, datex, start, end)) add('absent', `${nm} (séance commune) est absent(e) ce jour-là.`);
   }
   // « À placer après N séances de … » (fiche) : les séances visées, des mêmes étudiants, doivent avoir eu lieu avant
@@ -622,6 +619,24 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
   const res = [...new Set(out)];
   res.soft = [...new Set(soft)];
   return res;
+}
+
+/** TP d'un TD : les atomes des autres TP du même TD (vide pour un CM, un TD ou un groupe sans voisin). */
+function siblingAtoms(ctx, st, a) {
+  ctx.sibCache ??= new Map();
+  if (ctx.sibCache.has(a.id)) return ctx.sibCache.get(a.id);
+  let out = [];
+  const course = ctx.courses.get(a.courseId);
+  const name = String(a.groupName || '').split('#')[0];
+  const g = a.type !== 'CM' && course && ctx.groups.find((x) => x.semester === course.semester && x.name === name);
+  const parent = g && !g.kind && g.type === 'TP' ? g.parentName : g?.kind === 'sub' ? g.parentName : null;
+  if (parent) {
+    const mine = new Set(st.atomsOf(a));
+    const pg = ctx.groups.find((x) => x.semester === course.semester && x.name === parent);
+    if (pg) out = audienceAtoms({ type: pg.type, groupName: pg.name }, course, ctx.groups).filter((x) => !mine.has(x) && !x.endsWith(':*'));
+  }
+  ctx.sibCache.set(a.id, out);
+  return out;
 }
 
 /** Salles possibles (capacité, équipements), salles retenues dans la fiche d'abord, puis la plus juste. */
@@ -673,6 +688,7 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
   const { first, last } = dayWindow(cfg);
   const rooms = roomCandidates(ctx, a);
   const online = isOnline(ctx, a);
+  const sibs = siblingAtoms(ctx, st, a);
   const out = [];
   const wkC = cfg.weeks.find((x) => x.week === w);
   for (const [diC, dd] of cfg.days.entries()) {
@@ -685,7 +701,7 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
       if (check(ctx, st, a, w, d, start, end, null, { kind, co }).length) continue;
       const room = freeRoom(ctx, st, rooms.list, w, d, start, end);
       if (rooms.list.length && !room && !ctx.relax?.has('noRoom')) continue;
-      const lvl = availability(cfg, draft, d, start, end, dateC);
+      const lvl = availability(cfg, draft, d, start, end, dateC, w);
       let score = lvl === 'preferred' ? 3 : lvl === 'avoid' ? -4 : 0;
       score += 5 * (usual.get(`${d}|${start}`) || 0); // même créneau d'une semaine à l'autre
       if (!daysSet.has(d)) score -= 1;
@@ -694,6 +710,13 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
       // journées équilibrées pour les étudiants, horaires extrêmes évités
       const load = Math.max(0, ...st.atomsOf(a).map((x) => (st.plans.get(`G${x}|${w}|${d}`) || []).reduce((s, y) => s + (y.end - y.start), 0)));
       score -= load / 60;
+      // TP d'un TD (ou moitié d'un TP) : en même temps que le TP voisin, pour que l'autre moitié du groupe ne reste
+      // pas sans cours pendant ce temps (et que la suite de la journée reste libre pour tout le groupe)
+      if (sibs.length) {
+        let ov = 0;
+        for (const x of sibs) for (const y of st.plans.get(`G${x}|${w}|${d}`) || []) ov = Math.max(ov, Math.min(end, y.end) - Math.max(start, y.start));
+        if (ov > 0) score += 3 * (ov / minutes); // aligné sur le TP voisin : bonus plein
+      }
       if (online) {
         // en ligne : tôt le matin (les étudiants viennent ensuite à l'IUT) ou tard le soir (ils sont rentrés)
         if (start < 10 * 60) score += 4;
@@ -788,7 +811,9 @@ export function generate(campaignId, levelKey, scenario = null) {
   const ofLevel = ctx.assignments.filter((a) => courses.get(a.courseId)?.semester === level.key);
   coLinks(ctx);
   // affectations couvertes par les séances communes d'un coordinateur (rythme « par séance ») : pas placées à part
-  const mine = ofLevel.filter((a) => a.hours > 0 && !ctx.coFollowers.has(a.id));
+  // Les co-intervenants couverts par les séances communes d'un coordinateur gardent leurs séances seuls (heures
+  // restantes), placées après celles du coordinateur.
+  const mine = ofLevel.filter((a) => a.hours > 0);
   const levelIds = new Set(ofLevel.map((a) => a.id));
 
   // Repartir de zéro pour ce niveau, en gardant les séances verrouillées.
@@ -814,7 +839,13 @@ export function generate(campaignId, levelKey, scenario = null) {
     const course = courses.get(a.courseId);
     const draft = ctx.drafts.get(a.teacherId) || {};
     const { iv } = wishFor(draft, a);
-    const plan = sessionPlan(ctx, a);
+    let plan = sessionPlan(ctx, a);
+    const coordinator = ctx.coFollowers.get(a.id) || null;
+    if (coordinator && plan.seq) {
+      // son propre déroulé : seulement ses séances seul (les communes sont placées par le coordinateur)
+      const solo = plan.seq.filter((q) => !q.with.length && !q.without);
+      plan = solo.length ? { ...plan, seq: solo } : { ...plan, seq: null, rhythm: 'weekly', perWeek: 1 };
+    }
     let wk = weeks.map((w) => w.week);
     let wkFree = wk;
     const customWeeks = plan.custom ? [...plan.custom.keys()] : null;
@@ -836,7 +867,7 @@ export function generate(campaignId, levelKey, scenario = null) {
     const needWeeks = Math.ceil(Math.ceil((remaining - TOL) / (plan.minutes / 60)) / Math.max(1, plan.perWeek));
     const { list, size } = roomCandidates(ctx, a);
     const chosenWeeks = !plan.custom && sc?.freeWeeks && iv && !iv.anyWeeks && iv.weeks?.length ? iv.weeks : null;
-    return { a, course, plan, wk, wkFree, order, needWeeks, remaining, roomsOk: list.length > 0, size, slots: 0, chosenWeeks };
+    return { a, course, plan, wk, wkFree, order, needWeeks, remaining, roomsOk: list.length > 0, size, slots: 0, chosenWeeks, coordinator };
   });
   // Groupes en parallèle (Répartition) : le « meneur » (le plus gros volume) place ses séances, ses partenaires
   // sont placés au même moment, chacun dans sa salle. Impossible si deux d'entre eux partagent un enseignant ou un groupe.
@@ -859,6 +890,13 @@ export function generate(campaignId, levelKey, scenario = null) {
   }
   const priority = placementPriority(ctx, jobs, level.level);
   jobs.sort((x, y) => priority.compare(x, y));
+  // co-intervenant : juste après son coordinateur (ses heures communes sont alors connues)
+  for (const f of jobs.filter((j) => j.coordinator)) {
+    const lead = jobs.findIndex((j) => j.a.id === f.coordinator);
+    if (lead < 0) continue;
+    jobs.splice(jobs.indexOf(f), 1);
+    jobs.splice(jobs.findIndex((j) => j.a.id === f.coordinator) + 1, 0, f);
+  }
   if (timetableRules(cfg).spread !== 'early') staggerStarts(jobs.filter((j) => !followers.has(j)), (j) => st.atomsOf(j.a));
 
   /**
@@ -868,6 +906,10 @@ export function generate(campaignId, levelKey, scenario = null) {
   const runJob = (job, relaxed) => {
       const { a, plan } = job;
       const partners = job.partners || [];
+      if (!job.st && job.coordinator) {
+        // heures restantes une fois comptées ses séances communes (et « juste lui ») posées par le coordinateur
+        job.remaining = Math.max(0, plan.hours - (st.hours.get(a.id) || 0));
+      }
       if (!job.st) job.st = { usual: new Map(), used: new Set(), doneH: 0, withoutRoom: 0 };
       const S = job.st;
       const usual = S.usual;
@@ -1349,7 +1391,7 @@ export const RULE_LABELS = {
 export const SCENARIOS = [
   { id: 'fiches', title: 'Scénario 1 — Fiches respectées', text: 'Toutes les règles et tous les souhaits des fiches sont respectés ; ce qui ne rentre pas reste à placer.', relax: [], extraPerWeek: 0 },
   { id: 'rythme', title: 'Scénario 2 — Rythme assoupli', text: 'Tout est d’abord placé en respectant les fiches ; seulement pour ce qui ne rentre pas : jusqu’à 2 séances par semaine, semaines choisies et « une semaine sur deux » assouplis. Les horaires et préférences des enseignants restent respectés : le moins d’entorses possible.', relax: ['perWeek'], extraPerWeek: 1, freeWeeks: true, freeRhythm: true },
-  { id: 'maximum', title: 'Scénario 3 — Placement maximal', text: 'Tout est d’abord placé en respectant les fiches ; seulement pour ce qui reste : jusqu’à 3 séances par semaine, et les préférences d’organisation des enseignants (jours de présence, heures par jour, pauses demandées en plus, horaires de début et de fin, 8h00) deviennent souples. La pause déjeuner minimale et le maximum d’heures par jour (règles de l’emploi du temps), les créneaux « impossible », les blocages, les jours fériés et les absences restent toujours respectés.', relax: ['perWeek', 'maxDays', 'quarterBreak', 'teacherLunch', 'maxSameGroup', 'earliest', 'latest', 'early', 'noRoom', 'spacing', 'maxHoursDay', 'after'], extraPerWeek: 2, freeWeeks: true, freeRhythm: true },
+  { id: 'maximum', title: 'Scénario 3 — Placement maximal', text: 'Tout est d’abord placé en respectant les fiches ; seulement pour ce qui reste : jusqu’à 3 séances par semaine, et les préférences d’organisation des enseignants (jours de présence, heures par jour, pauses demandées en plus) deviennent souples. Les horaires des enseignants (arrivée au plus tôt, fin au plus tard, 8h00, indisponibilités à l’heure près), la pause déjeuner minimale et le maximum d’heures par jour (règles de l’emploi du temps), les créneaux « impossible », les blocages, les jours fériés et les absences restent toujours respectés.', relax: ['perWeek', 'maxDays', 'quarterBreak', 'teacherLunch', 'maxSameGroup', 'noRoom', 'spacing', 'maxHoursDay', 'after'], extraPerWeek: 2, freeWeeks: true, freeRhythm: true },
 ];
 
 const WHY_LABELS = {
@@ -1602,7 +1644,7 @@ export function slotOptions(ctx, placementId, { ignoreWishes = false } = {}) {
       for (let start = Math.ceil(Math.min(first, 8 * 60) / 30) * 30; start + minutes <= last; start += 30) {
         const end = start + minutes;
         if (d === p.day && start === toMin(slotStart(p.slot))) continue; // la place actuelle
-        const wish = availability(cfg, draft, d, start, end, date);
+        const wish = availability(cfg, draft, d, start, end, date, p.week);
         const absent = date && absenceAt(draft.exceptions, date, start, end);
         const teacher = busyKey(`T${a.teacherId}`, d, start, end) ? 'busy' : absent || wish === 'unavailable' ? 'unavailable' : 'free';
         const students = st.atomsOf(a).some((x) => busyKey(`G${x}`, d, start, end)) ? 'busy' : 'free';

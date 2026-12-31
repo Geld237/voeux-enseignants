@@ -11,7 +11,8 @@ import { tokenTtlDays } from '../../lib/tokens.js';
 import * as B from '../../lib/backup.js';
 import { handoffStatus, lastChange } from '../../lib/changes.js';
 import { appUrl, getSetting, setSetting, lanAddresses, isDesktop, localOnly, netRole, passwordSource, checkPassword, hashPassword, demoMode } from '../../lib/settings.js';
-import { listConflicts, posteStatus } from '../../lib/sync.js';
+import { listConflicts, posteStatus, readNetConfig } from '../../lib/sync.js';
+import { folderStatus } from '../../lib/folderSync.js';
 import { conflict, parse, str } from './common.js';
 import { OWNER_RECOVERY, mailView, sendMail } from '../../lib/mail.js';
 import * as U from '../../lib/users.js';
@@ -75,6 +76,7 @@ router.get('/changes', (_req, res) => {
     ...(isDesktop() ? { unsent: handoffStatus().unsent } : {}),
     ...(role === 'poste' && { net: { role, ...posteStatus() } }),
     ...(role === 'serveur' && { net: { role, conflicts: listConflicts().length } }),
+    ...(role === 'dossier' && { net: { role, ...folderStatus(readNetConfig().folder), conflicts: listConflicts().length } }),
   });
 });
 

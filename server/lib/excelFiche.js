@@ -9,7 +9,7 @@
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { db } from '../db/connection.js';
-import { EVALUATION_KINDS, RHYTHMS, ROOM_NEEDS, sessionPlanText, sessionPlanHours, parseSchedule, scheduleHoursPerGroup, scheduleToText, scheduleWeeks, courseGroups, emptyDraft, normalizeDraft, remapAvailability, slotKey, validateSubmission, wishSchema } from '../../shared/schemas.js';
+import { EVALUATION_KINDS, hoursRuleText, RHYTHMS, ROOM_NEEDS, sessionPlanText, sessionPlanHours, parseSchedule, scheduleHoursPerGroup, scheduleToText, scheduleWeeks, courseGroups, emptyDraft, normalizeDraft, remapAvailability, slotKey, validateSubmission, wishSchema } from '../../shared/schemas.js';
 
 const FORMAT_VERSION = '1';
 const LEVELS = { preferred: 'Préféré', possible: 'Possible', avoid: 'À éviter', unavailable: 'Impossible' };
@@ -221,7 +221,12 @@ export async function buildFicheWorkbook({ campaign, courses, teacher = null, dr
   field('Je peux commencer à 8h00', draft?.early8h ? 'Oui' : '', list(ref('H')));
   field('Disponible à partir de la semaine (n°)', draft?.availableFromWeek || '');
   D.getCell(row - 1, 4).numFmt = '@';
-  field('Précisions', draft?.availabilityNote || '');
+  // précisions à l'heure près et autres semaines types (saisies dans l'application) : rappelées en texte
+  const extra = [
+    ...(draft?.availabilityHours || []).map((r) => `À l’heure près : ${hoursRuleText(r)}`),
+    ...(draft?.availabilityPatterns || []).map((p) => `Semaines ${weeksToText(p.weeks)} : grille propre à ces semaines (voir l’application)${(p.hours || []).length ? ` ; ${p.hours.map(hoursRuleText).join(' ; ')}` : ''}`),
+  ];
+  field('Précisions', [draft?.availabilityNote || '', ...extra].filter(Boolean).join('\n'));
   row += 1;
   ['Absence : du (jj/mm/aaaa)', 'au (jj/mm/aaaa)', 'Motif', 'Moment (journée, matin, midi, après-midi, fin de journée ou 10h-12h)', 'Type : Absence ou Disponible (disponibilité exceptionnelle)'].forEach((h, i) => {
     const c = D.getCell(row, i + 1);
@@ -590,7 +595,8 @@ export async function parseFicheWorkbook(buffer, { campaign, courses, allCourses
   const from = num(text(D.getCell(row + 1, 4)));
   draft.availableFromWeek = Number.isInteger(from) && cfg.weeks.some((w) => w.week === from) ? from : null;
   if (text(D.getCell(row + 1, 4)) && !draft.availableFromWeek) issues.push(`Disponibilités : semaine de début « ${text(D.getCell(row + 1, 4))} » inconnue du calendrier.`);
-  draft.availabilityNote = text(D.getCell(row + 2, 4));
+  // sans les rappels écrits à l'export (précisions horaires, autres semaines types : gardées dans l'application)
+  draft.availabilityNote = text(D.getCell(row + 2, 4)).split('\n').filter((l) => !/^À l’heure près : |^Semaines .* : grille propre à ces semaines/.test(l.trim())).join('\n').trim();
   row += 5;
   for (let k = 0; k < 6; k += 1, row += 1) {
     const f = frToIso(text(D.getCell(row, 1)));
