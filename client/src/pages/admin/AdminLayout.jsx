@@ -32,6 +32,8 @@ export default function AdminLayout() {
   const [campaign, setCampaign] = useState(null);
   const [dirty, setDirty] = useState(false); // modifications non enregistrées dans l'onglet courant
   const location = useLocation();
+  // emploi du temps : la grille prend tout l'écran (marges réduites)
+  const tight = location.pathname.includes('/emploi-du-temps');
   const group = groupOf(location.pathname);
   useEffect(() => {
     const warn = (e) => {
@@ -125,13 +127,11 @@ export default function AdminLayout() {
     <div className="min-h-dvh">
       {/* Barre du haut : application, onglets, compte (ordinateur) */}
       <header className="app-bar sticky top-0 z-30 hidden border-b border-slate-200 bg-white md:block">
-        <div className="mx-auto flex h-14 max-w-[1680px] items-center gap-5 px-5">
-          <Link to="/admin" onClick={guard} className="flex shrink-0 items-center gap-2.5">
-            <img src="/icon-64.png" alt="" className="size-8 rounded-[8px]" />
-            <div className="leading-tight">
-              <p className="text-[14px] font-semibold text-slate-900">Vœux enseignants</p>
-              <p className="max-w-52 truncate text-[11px] text-slate-500">{campaign?.label || 'Équipe programme'}</p>
-            </div>
+        <div className="mx-auto flex h-11 max-w-[1680px] items-center gap-4 px-4">
+          {/* logo et nom : retour aux vœux des enseignants (suivi des réponses) */}
+          <Link to="/admin/enseignants" onClick={guard} className="flex shrink-0 items-center gap-2" title={`Vœux des enseignants${campaign?.label ? ` — ${campaign.label}` : ''}`}>
+            <img src="/icon-64.png" alt="" className="size-6 rounded-[6px]" />
+            <span className="text-[14px] font-semibold text-slate-900">Vœux enseignants</span>
           </Link>
           <nav className="flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Sections">
             {GROUPS.filter((g) => !g.menuOnly).map((g) => {
@@ -197,9 +197,9 @@ export default function AdminLayout() {
         </div>
       </header>
 
-      <div className="min-w-0 pb-24 md:pb-10">
+      <div className={`min-w-0 pb-24 ${tight ? 'md:pb-1' : 'md:pb-10'}`}>
         <UpdateBanner />
-        <main className="mx-auto max-w-[1680px] space-y-5 px-4 pt-5 md:px-6 md:pt-6">
+        <main className={`mx-auto max-w-[1680px] space-y-5 px-4 pt-5 ${tight ? 'md:px-3 md:pt-1.5' : 'md:px-6 md:pt-6'}`}>
           {group && group.pages.length > 1 && (
             <nav className="mb-2 flex gap-1 overflow-x-auto border-b border-slate-200 print:hidden" aria-label={`Sous-onglets ${group.label}`}>
               {group.pages.map((p) => (

@@ -11,7 +11,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Eye, EyeOff, Laptop, Lock, MapPin } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Eye, EyeOff, Laptop, Lock, LockOpen, MapPin, StickyNote, X } from 'lucide-react';
 import { api, errorMessage, REMOTE_CHANGE } from '../../api.js';
 import { Alert, Button, Card, Chip, Segmented, Select } from '../../components/ui.jsx';
 import { Feedback, Loading, PageTitle, Stat, useAction, useIsPhone } from './common.jsx';
@@ -138,7 +138,7 @@ export default function AdminPlanning() {
       if (!el) return;
       const r = el.getBoundingClientRect();
       const below = strip ? strip.getBoundingClientRect().bottom - r.bottom : 90;
-      const h = Math.max(320, Math.floor(window.innerHeight - (r.top + window.scrollY) - below - 50));
+      const h = Math.max(320, Math.floor(window.innerHeight - (r.top + window.scrollY) - below - 14));
       setBoxH((v) => (Math.abs(v - h) < 2 ? v : h));
     };
     fitH();
@@ -146,8 +146,20 @@ export default function AdminPlanning() {
     return () => window.removeEventListener('resize', fitH);
   });
   // onglet ouvert au-dessus de la grille (null : grille seule, presque plein écran)
-  const [panel, setPanelState] = useState(() => localStorage.getItem('planning:panel') || null);
-  const setPanel = (v) => { if (v) localStorage.setItem('planning:panel', v); else localStorage.removeItem('planning:panel'); setPanelState(v); };
+  // outils du haut : une liste qui s'ouvre par-dessus la grille (sans la pousser vers le bas)
+  const [panel, setPanel] = useState(null);
+  const [genMenu, setGenMenu] = useState(false);
+  const barRef = useRef(null);
+  useEffect(() => {
+    if (!panel && !genMenu) return undefined;
+    const close = (e) => { if (barRef.current && !barRef.current.contains(e.target)) { setPanel(null); setGenMenu(false); } };
+    const esc = (e) => { if (e.key === 'Escape') { setPanel(null); setGenMenu(false); } };
+    document.addEventListener('pointerdown', close, true); // phase de capture : même si la grille arrête l'événement
+    document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('pointerdown', close, true); document.removeEventListener('keydown', esc); };
+  }, [panel, genMenu]);
+  // mémos de l'équipe (partagés avec les collègues)
+  const [memos, setMemos] = useState([]);
   const [bubble, setBubble] = useState(null); // { id, messages, revert } : bulle d'explication posée sur une séance
   const undoLastRef = useRef(() => {});
   const menuAt = useRef(0);
@@ -166,6 +178,18 @@ export default function AdminPlanning() {
       .catch((e) => setError(errorMessage(e)));
   }, []);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const esc = (e) => { if (e.key === 'Escape' && !document.querySelector('[role="dialog"]')) { setSelected(null); setSuggest(null); } };
+    document.addEventListener('keydown', esc);
+    return () => document.removeEventListener('keydown', esc);
+  }, []);
+  useEffect(() => { api('GET', '/api/admin/memos').then((r) => setMemos(r.memos)).catch(() => {}); }, [data]);
+  // vue d'un enseignant : ses moments impossibles (grille, heures, absences), hachurés en rouge
+  const [tOff, setTOff] = useState([]);
+  useEffect(() => {
+    if (!filter.startsWith('t:') || !data?.week) { setTOff([]); return; }
+    api('GET', `/api/admin/planning/teacher-off?teacher=${filter.slice(2)}&week=${data.week}`).then((r) => setTOff(r.spans)).catch(() => setTOff([]));
+  }, [filter, data]);
   // Travail à plusieurs : la page se met à jour toute seule quand un collègue modifie l'emploi du temps.
   useEffect(() => {
     const on = (e) => {
@@ -332,6 +356,7 @@ export default function AdminPlanning() {
   // Filtre par onglet (promotion › parcours › TD › TP › sous-groupe, langues) : les séances de ce groupe,
   // et aussi les CM / TD / TP qu'il suit (mêmes étudiants). Filtre « t: » : un enseignant.
   const tabNames = filterNames(filter, data.groups || []);
+  const langNames = new Set((data.groups || []).filter((g) => g.kind === 'lang').map((g) => g.name));
   // sous-groupes de l'onglet (TP d'un TD, moitiés d'un TP) : une colonne chacun
   const tabParts = (() => {
     if (!filter.startsWith('g:') || showOthers) return null;
@@ -524,51 +549,72 @@ export default function AdminPlanning() {
 
   ROW = rowPx;
   const missingHours = data.missing.reduce((h, m) => h + m.planned - m.placed, 0);
+  const openMemos = memos.filter((m) => !m.done && (!m.level || m.level === data.level));
   const TABS = [
     ['bord', 'Tableau de bord', null],
     ['placer', 'À placer', missingOwn.length || null],
     ['suggestions', 'Suggestions', null],
-    ['heures', 'Décompte des heures', null],
+    ['heures', 'Heures', null],
     ['verifier', 'Points à vérifier', warnings.length || null],
     ['exporter', 'Exporter', null],
+    ['memos', 'Mémos', openMemos.length || null],
+  ];
+  const genItems = [
+    [`${data.total ? 'Recalculer' : 'Générer'} ${data.level}`, () => generate(data.level), !data.assignments],
+    ['Générer tous les niveaux', () => generate('all'), false],
+    [`3 scénarios (${data.level})`, () => compare(data.level), !data.assignments],
+    ['3 scénarios, tous niveaux', () => compare('all'), false],
+    ['Ordre de placement', () => run(() => api('GET', `/api/admin/planning/order?level=${encodeURIComponent(data.level)}`), null).then((r) => r && setOrder({ level: data.level, ...r })), false],
   ];
   return (
-    <div className="planning-compact space-y-2">
-      {/* Barre du haut : niveau, génération, enregistrement */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        <h1 className="mr-1 text-[18px] font-semibold tracking-[-0.01em] text-slate-900">Emploi du temps</h1>
-        <Segmented name="Niveau" value={data.level} onChange={(l) => { setUnplaced(null); setWarnings([]); setSelected(null); setAdding(null); setFilter(''); clear(); load(l, null); }}
-          options={data.levels.map((l) => ({ value: l.level, label: `${l.level} · ${l.key}` }))} />
-        <Button size="sm" onClick={() => generate(data.level)} disabled={action.busy || !data.assignments}>{data.total ? 'Recalculer' : 'Générer'} {data.level}</Button>
-        <Button size="sm" variant="secondary" disabled={action.busy} onClick={() => generate('all')}>Générer tous les niveaux</Button>
-        <Button size="sm" variant="secondary" disabled={action.busy || !data.assignments} onClick={() => compare(data.level)}
-          title="Calcule trois propositions qui placent le plus d’enseignants possible, et dit ce que chacune ne respecte pas">3 scénarios</Button>
-        <Button variant="ghost" size="sm" disabled={action.busy} onClick={() => compare('all')}>3 scénarios, tous niveaux</Button>
-        <Button variant="ghost" size="sm" disabled={action.busy} title="Dans quel ordre les enseignants sont placés, et pourquoi"
-          onClick={() => run(() => api('GET', `/api/admin/planning/order?level=${encodeURIComponent(data.level)}`), null).then((r) => r && setOrder({ level: data.level, ...r }))}>Ordre de placement</Button>
-        <span className="flex-1" />
-        <span className="text-[12px] text-slate-500" title="Chaque modification est enregistrée sur le serveur dès qu’elle est faite, et apparaît chez vos collègues en quelques secondes.">
-          {remoteNote ? <span className="font-semibold text-blue-900">↻ {remoteNote}</span> : '✓ Enregistré'}
-        </span>
-        <Button id="undo-btn" size="sm" variant="secondary" disabled={!undo.length} onClick={undoLast} title="Annuler la dernière modification (Ctrl+Z)">↶ Annuler</Button>
-      </div>
-
-      {/* Onglets : tout ce qui était autour de la grille, ouvert à la demande */}
-      <div role="tablist" aria-label="Outils de l’emploi du temps" className="flex flex-wrap items-center gap-1 border-b border-slate-200 print:hidden">
-        {TABS.map(([k, label, n]) => (
-          <button key={k} type="button" role="tab" aria-selected={panel === k}
-            className={`-mb-px rounded-t-lg border border-b-0 px-3 py-1.5 text-[13px] font-semibold ${panel === k ? 'border-slate-200 bg-white text-blue-900' : 'border-transparent text-slate-600 hover:bg-slate-100'}`}
-            onClick={() => setPanel(panel === k ? null : k)}>
-            {label}{n ? <span className={`ml-1.5 rounded-full px-1.5 text-[11px] ${k === 'verifier' ? 'bg-amber-100 text-amber-900' : 'bg-blue-100 text-blue-900'}`}>{n}</span> : ''}
-          </button>
-        ))}
-        <span className="ml-auto pb-1 text-[12px] text-slate-500">
-          {fmtH(data.hoursPlaced)} placées · <span className={missingHours ? 'text-amber-700' : ''}>{fmtH(missingHours)} à placer</span>
-          {data.sessions.some((s) => s.conflicts.length) ? <span className="text-red-700"> · {data.sessions.filter((s) => s.conflicts.length).length} conflit(s)</span> : ''}
-        </span>
-      </div>
+    <div className="planning-compact space-y-1.5">
+      {/* Une seule barre : niveau, outils (listes qui s'ouvrent par-dessus la grille), génération, enregistrement */}
+      <div ref={barRef} className="relative print:hidden">
+        <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 pb-1">
+          <h1 className="sr-only">Emploi du temps</h1>
+          <Segmented name="Niveau" value={data.level} onChange={(l) => { setUnplaced(null); setWarnings([]); setSelected(null); setAdding(null); setFilter(''); clear(); load(l, null); }}
+            options={data.levels.map((l) => ({ value: l.level, label: l.level }))} />
+          <span className="mx-1 h-4 w-px bg-slate-200" />
+          {TABS.map(([k, label, n]) => (
+            <button key={k} type="button" aria-expanded={panel === k}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[12.5px] font-semibold ${panel === k ? 'bg-blue-900 text-white' : 'text-slate-600 hover:bg-slate-100'}`}
+              onClick={() => { setGenMenu(false); setPanel(panel === k ? null : k); }}>
+              {k === 'memos' && <StickyNote className="size-3.5" />}{label}
+              {n ? <span className={`rounded-full px-1.5 text-[10.5px] ${panel === k ? 'bg-white/25' : k === 'verifier' ? 'bg-amber-100 text-amber-900' : k === 'memos' ? 'bg-yellow-200 text-yellow-900' : 'bg-blue-100 text-blue-900'}`}>{n}</span> : ''}
+              <ChevronDown className={`size-3 opacity-60 transition ${panel === k ? 'rotate-180' : ''}`} />
+            </button>
+          ))}
+          <span className="flex-1" />
+          <span className="text-[11.5px] text-slate-500" title={`${fmtH(data.hoursPlaced)} placées · ${fmtH(missingHours)} à placer`}>
+            <span className={missingHours ? 'text-amber-700' : ''}>{fmtH(missingHours)} à placer</span>
+            {data.sessions.some((s) => s.conflicts.length) ? <span className="text-red-700"> · {data.sessions.filter((s) => s.conflicts.length).length} conflit(s)</span> : ''}
+          </span>
+          <div className="relative">
+            <Button size="sm" disabled={action.busy} onClick={() => { setPanel(null); setGenMenu(!genMenu); }}>
+              {action.busy ? 'Calcul…' : `${data.total ? 'Recalculer' : 'Générer'}`} <ChevronDown className="ml-0.5 inline size-3.5" />
+            </Button>
+            {genMenu && (
+              <div className="absolute right-0 top-full z-50 mt-1 w-60 rounded-xl bg-white p-1 text-[13px] shadow-xl ring-1 ring-slate-200">
+                {genItems.map(([label, fn, dis]) => (
+                  <button key={label} type="button" disabled={dis || action.busy} onClick={() => { setGenMenu(false); fn(); }}
+                    className="block w-full rounded-lg px-3 py-1.5 text-left hover:bg-slate-100 disabled:opacity-40">{label}</button>
+                ))}
+              </div>
+            )}
+          </div>
+          <span className="text-[11.5px] text-slate-500" title="Chaque modification est enregistrée dès qu’elle est faite, et apparaît chez vos collègues en quelques secondes.">
+            {remoteNote ? <span className="font-semibold text-blue-900">↻ {remoteNote.replace('Mis à jour par ', '')}</span> : '✓'}
+          </span>
+          <Button id="undo-btn" size="sm" variant="secondary" disabled={!undo.length} onClick={undoLast} title="Annuler la dernière modification (Ctrl+Z)">↶</Button>
+        </div>
       {panel && (
-        <Card className="max-h-[42vh] space-y-2 overflow-auto p-3 text-[13px] print:hidden">
+        <Card className="absolute left-0 right-0 top-full z-40 mt-1 max-h-[70vh] space-y-2 overflow-auto p-3 pt-2 text-[13px] shadow-2xl ring-1 ring-slate-200">
+          <div className="sticky -top-2 z-10 -mx-3 -mt-2 flex items-center justify-between bg-white px-3 py-1.5">
+            <span className="text-[13px] font-semibold text-slate-800">{TABS.find(([k]) => k === panel)?.[1]}</span>
+            <button type="button" onClick={() => setPanel(null)} aria-label="Fermer" title="Fermer (Échap)"
+              className="grid size-6 place-items-center rounded-full bg-red-50 text-red-600 hover:bg-red-100"><X className="size-3.5" /></button>
+          </div>
+          {panel === 'memos' && <MemosPanel memos={memos} setMemos={setMemos} level={data.level} week={data.week} />}
           {panel === 'bord' && (
             <div className="space-y-3">
       <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
@@ -740,6 +786,7 @@ export default function AdminPlanning() {
           )}
         </Card>
       )}
+      </div>
 
       {!data.assignments && (
         <Alert tone="info" title="Rien à placer pour ce niveau">
@@ -761,7 +808,7 @@ export default function AdminPlanning() {
 
       <div>
         {data.weeks.length > 0 && (
-          <Card className="print-area space-y-1.5 p-2 sm:p-2.5">
+          <Card className="print-area space-y-1 p-1.5 sm:p-2">
             <div className="hidden print:block text-[16px] font-semibold">{data.room ? `Occupation de la salle ${data.room.name}` : `Emploi du temps ${data.level}`} — semaine {data.week}{filter ? ` — ${filterLabel(filter, teacherOptions)}` : ''}</div>
             <div className="flex flex-wrap items-center gap-2 print:hidden">
               <Button size="sm" variant="secondary" disabled={wIdx <= 0} onClick={() => goWeek(data.weeks[wIdx - 1].week)} aria-label="Semaine précédente">‹</Button>
@@ -801,13 +848,13 @@ export default function AdminPlanning() {
                 </span>
               )}
             </div>
+            <div className="flex flex-wrap items-start gap-x-4 gap-y-1">
             {!data.room && !filter.startsWith('t:') && (
               <GroupTabs groups={data.groups || []} level={data.level} filter={filter} onPick={(v) => { setSelected(null); setSuggest(null); setFilter(v); }} />
             )}
             {(filter || roomF) && !data.room && (
-              <div className="flex flex-wrap items-center gap-3 text-[13px] text-slate-600 print:hidden">
-                <span>Affiché : <b>{[filter && filterLabel(filter, teacherOptions), roomF && (roomF === '-' ? 'sans salle' : `salle ${roomF}`)].filter(Boolean).join(' · ')}</b> — {items.filter(matches).length} séance(s) cette semaine
-                  {filter && !filter.startsWith('t:') ? ' (avec les CM et TD que suivent aussi ces étudiants)' : ''}</span>
+              <div className="ml-auto flex flex-wrap items-center gap-3 self-end text-[11.5px] text-slate-600 print:hidden">
+                <span title={filter && !filter.startsWith('t:') ? 'Avec les CM, TD et cours de langue que suivent aussi ces étudiants' : undefined}><b>{[filter && filterLabel(filter, teacherOptions), roomF && (roomF === '-' ? 'sans salle' : `salle ${roomF}`)].filter(Boolean).join(' · ')}</b> : {items.filter(matches).length} séance(s)</span>
                 <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={showOthers} onChange={(e) => setShowOthers(e.target.checked)} /> Voir aussi les autres groupes en grisé</label>
                 {filter.startsWith('t:') && (
                   <label className="inline-flex items-center gap-1.5" title="Ses séances des autres niveaux cette semaine, en pointillés (en rouge si elles se chevauchent)">
@@ -821,6 +868,7 @@ export default function AdminPlanning() {
                 <button type="button" className="font-semibold text-blue-900" onClick={() => { setFilter(''); setRoomF(''); }}>Tout afficher</button>
               </div>
             )}
+            </div>
             {data.room && (
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-slate-50 px-3 py-2 text-[13px] print:hidden">
                 <span className="font-semibold">Salle {data.room.name}{data.room.capacity ? ` · ${data.room.capacity} places` : ''}</span>
@@ -831,13 +879,6 @@ export default function AdminPlanning() {
             )}
             {phone && <Segmented name="Jour" value={day} onChange={setDay} options={data.days.map((d) => ({ value: d.key, label: `${d.label.slice(0, 3)} ${dayDate(d.key)}` }))} />}
 
-            {selectedNow && showOptions && (
-              <div data-keep-sel className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-blue-50/60 px-3 py-1.5 text-[12px] text-slate-700 print:hidden">
-                <span className="font-semibold text-blue-900">Autres créneaux pour {selectedNow.code} {selectedNow.type} {selectedNow.group} — cliquez sur une case pour y déplacer la séance{wishMode === 'ignore' ? ' (vœux de la fiche ignorés)' : ''} :</span>
-                {Object.entries(OPTION_STYLE).map(([k, o]) => <span key={k} className="inline-flex items-center gap-1" title={o.label}><span className={`inline-block h-3 w-5 rounded-sm border-l-4 ${o.cls}`} />{o.short}</span>)}
-                {!options && <span className="text-slate-500">Calcul…</span>}
-              </div>
-            )}
             {/* La grille occupe presque tout l'écran ; les jours restent visibles en haut */}
             <div ref={boxRef} className="overflow-auto print:h-auto print:overflow-visible" style={phone ? undefined : { height: boxH }}>
               <div ref={gridRef} className={`relative select-none ${phone ? '' : 'min-w-[860px]'}`}>
@@ -880,6 +921,17 @@ export default function AdminPlanning() {
                         ))}
                         {tabParts?.slice(1).map((p, i) => <div key={p} className="pointer-events-none absolute inset-y-0 border-l border-dashed border-amber-200" style={{ left: `${((i + 1) / tabParts.length) * 100}%` }} />)}
                         {(data.rules?.lunchMin === 0 ? [] : [toMin(data.rules?.lunchFrom || '11:30')]).map((m) => <div key={m} className="pointer-events-none absolute inset-x-0 bg-amber-50/60" style={{ top: ((m - top) / STEP) * ROW, height: ((toMin(data.rules?.lunchTo || '14:00') - m) / STEP) * ROW }} title="Fenêtre du déjeuner" />)}
+                        {(data.offDays || []).filter((o) => o.day === d.key).map((o) => (
+                          <div key="off" className="pointer-events-none absolute inset-0 z-[1] bg-[repeating-linear-gradient(135deg,rgba(254,202,202,.75)_0_6px,rgba(255,255,255,.35)_6px_12px)] ring-1 ring-inset ring-red-300" title={o.label}>
+                            <span className="absolute left-1 top-1 rounded bg-red-600 px-1.5 text-[10.5px] font-semibold text-white">⛔ {o.label}</span>
+                          </div>
+                        ))}
+                        {tOff.filter((o) => o.day === d.key).map((o) => (
+                          <div key={`t${o.start}`} className="pointer-events-none absolute inset-x-0 z-[1] overflow-hidden border-y border-red-200 bg-[repeating-linear-gradient(135deg,rgba(254,226,226,.85)_0_5px,rgba(255,255,255,.4)_5px_10px)] px-1 text-[10px] font-semibold text-red-700"
+                            style={{ top: ((o.start - top) / STEP) * ROW, height: ((o.end - o.start) / STEP) * ROW }} title={`${o.why} · ${hhmm(o.start)}–${hhmm(o.end)}`}>
+                            {(o.end - o.start) >= 45 && <span>{o.why}</span>}
+                          </div>
+                        ))}
                         {data.room?.busy.filter((b) => b.day === d.key).map((b) => {
                           const sp = span(b.slot);
                           return <div key={b.slot} className="pointer-events-none absolute inset-x-0 rounded-sm border border-slate-300 bg-[repeating-linear-gradient(45deg,#e2e8f0_0_4px,transparent_4px_9px)]"
@@ -956,8 +1008,8 @@ export default function AdminPlanning() {
                                 <>
                                   {/* 1. horaire + type, 2. code + groupe, 3. intitulé, 4. enseignant, 5. salle */}
                                   <div className="flex items-center justify-between gap-1 text-[10px] font-semibold tabular-nums opacity-90">
-                                    <span className="truncate">{bad ? '⚠ ' : ''}{s.locked ? <Lock size={11} strokeWidth={2.2} className="mr-0.5 inline -mt-0.5" aria-label="verrouillée" /> : ''}{hhmm(s.start)}–{hhmm(s.end)}</span>
-                                    <span className="shrink-0 rounded bg-white/70 px-1 text-[9.5px]">{s.kind === 'eval' ? 'Éval' : s.type}{s.sync ? ' ∥' : ''}</span>
+                                    <span className="truncate">{bad ? '⚠ ' : ''}{s.locked ? <span className="mr-1 inline-grid size-[15px] place-items-center rounded-[4px] bg-red-600 align-[-3px] text-white" title="Séance verrouillée : le calcul ne la déplace pas"><Lock size={10} strokeWidth={2.6} aria-label="verrouillée" /></span> : ''}{hhmm(s.start)}–{hhmm(s.end)}</span>
+                                    <span className="shrink-0 rounded bg-white/70 px-1 text-[9.5px]" title={langNames.has(s.group) ? 'Groupe de langue : une partie des étudiants de la promotion' : undefined}>{s.kind === 'eval' ? 'Éval' : langNames.has(s.group) ? 'Langue' : s.type}{s.sync ? ' ∥' : ''}</span>
                                   </div>
                                   <div className="truncate text-[11.5px] font-bold">{s.code} · <TileLink title={`Emploi du temps du groupe ${s.group}`} onGo={() => goGroup(s)}>{data.room && !s.group.startsWith(s.semester) ? `${s.semester} ` : ''}{s.group}</TileLink></div>
                                   {s.end - s.start >= 90 && <div className="line-clamp-1 opacity-85">{s.title}</div>}
@@ -976,6 +1028,7 @@ export default function AdminPlanning() {
               </div>
             </div>
             <div ref={stripRef}><WeekStrip weeks={data.weeks} current={data.week} onGo={goWeek} teachers={teacherOptions}
+              memoWeeks={new Set(openMemos.filter((m) => m.week).map((m) => m.week))}
               teacher={filter.startsWith('t:') ? filter.slice(2) : ''} levels={data.levels} /></div>
             {selected && <SessionPanel s={selectedNow || selected} rooms={data.rooms} onClose={() => setSelected(null)}
               onUpdate={(body, label) => update(selected, body, label)} onGoTeacher={goTeacher} onGoGroup={goGroup} onGoRoom={goRoom}
@@ -1148,7 +1201,7 @@ function MenuList({ items, onClose, flip, scroll }) {
  * Frise des semaines, en bas de la grille : cliquer pour changer de semaine, faire défiler en glissant,
  * et y déposer une séance (glisser une séance de la grille sur une semaine) pour la déplacer à la même heure.
  */
-function WeekStrip({ weeks, current, onGo, teachers = [], teacher = '', levels = [] }) {
+function WeekStrip({ weeks, current, onGo, teachers = [], teacher = '', levels = [], memoWeeks = new Set() }) {
   const ref = useRef(null);
   const drag = useRef(null);
   // Sélection de semaines (glisser sur la frise) : résumé / EDT d'un enseignant pour ces semaines, à exporter
@@ -1179,15 +1232,11 @@ function WeekStrip({ weeks, current, onGo, teachers = [], teacher = '', levels =
   }, [current]);
   return (
     <div className="space-y-1 print:hidden">
-      <div className="flex items-center justify-between text-[11px] text-slate-500">
-        <span className="flex items-center gap-2">
-          <span className="font-semibold text-slate-600">Semaines</span>
-          <button type="button" className={`rounded-full px-2 py-0.5 font-semibold ring-1 ${picking ? 'bg-blue-900 text-white ring-blue-900' : 'text-blue-900 ring-blue-200 hover:bg-blue-50'}`}
-            onClick={() => { setPicking(!picking); setPicked([]); }}>{picking ? 'Terminer la sélection' : 'Sélectionner des semaines…'}</button>
-        </span>
-        <span>{picking ? 'Glissez sur les semaines à garder (Ctrl + clic : ajouter ou retirer une semaine)' : 'Cliquez pour changer de semaine · glissez une séance sur une semaine pour l’y déplacer (même jour, même heure)'}</span>
-      </div>
-      <div ref={ref} className="flex cursor-grab gap-1 overflow-x-auto overscroll-x-contain pb-1 [scrollbar-width:thin]"
+      <div className="flex items-center gap-2">
+      <button type="button" title={picking ? 'Glissez sur les semaines à garder (Ctrl + clic : ajouter ou retirer une semaine)' : 'Choisir plusieurs semaines (résumé, exports). Cliquez sur une semaine pour l’afficher ; glissez une séance sur une semaine pour l’y déplacer (même jour, même heure).'}
+        className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ${picking ? 'bg-blue-900 text-white ring-blue-900' : 'text-blue-900 ring-blue-200 hover:bg-blue-50'}`}
+        onClick={() => { setPicking(!picking); setPicked([]); }}>{picking ? 'Terminer' : 'Semaines…'}</button>
+      <div ref={ref} className="flex min-w-0 flex-1 cursor-grab gap-1 overflow-x-auto overscroll-x-contain pb-0.5 [scrollbar-width:thin]"
         onPointerDown={(e) => { if (e.button === 0 && !picking) drag.current = { x: e.clientX, left: ref.current.scrollLeft, moved: false }; }}
         onPointerMove={(e) => {
           const d = drag.current;
@@ -1215,15 +1264,19 @@ function WeekStrip({ weeks, current, onGo, teachers = [], teacher = '', levels =
               aria-current={on ? 'true' : undefined}
               title={`Semaine ${w.week} · lundi ${fmtMonday(w.monday)}${w.exam ? ' · évaluations' : ''} · ${w.count} séance(s)`}
               title={`Semaine ${w.week} · ${fmtMonday(w.monday)} · ${w.count} séance${w.count > 1 ? 's' : ''}`}
-              className={`week-tile flex w-[46px] shrink-0 flex-col items-stretch rounded-md px-1 pt-0.5 pb-1 text-left transition ${on ? 'bg-blue-600 text-white shadow' : w.exam ? 'bg-violet-50 text-violet-900 hover:bg-violet-100' : 'bg-slate-50 text-slate-700 hover:bg-slate-100'}`}>
-              <span className="text-[10.5px] font-semibold leading-tight">S{w.week}</span>
-              <span className={`text-[9px] leading-tight ${on ? 'text-white/80' : 'text-slate-500'}`}>{w.monday.slice(8, 10)}/{w.monday.slice(5, 7)}</span>
+              className={`week-tile flex w-[62px] shrink-0 flex-col items-stretch rounded-md px-1 pt-0.5 pb-1 text-left transition ${on ? 'bg-blue-600 text-white shadow' : w.exam ? 'bg-violet-50 text-violet-900 hover:bg-violet-100' : 'bg-slate-50 text-slate-700 hover:bg-slate-100'}`}>
+              <span className="flex items-baseline gap-1 whitespace-nowrap leading-tight">
+                <span className="text-[10.5px] font-semibold">S{w.week}</span>
+                <span className={`text-[9px] ${on ? 'text-white/80' : 'text-slate-500'}`}>{w.monday.slice(8, 10)}/{w.monday.slice(5, 7)}</span>
+                {memoWeeks.has(w.week) && <span className="inline-block size-1.5 self-center rounded-full bg-yellow-400" title="Mémo pour cette semaine" />}
+              </span>
               <span className={`mt-0.5 h-1 rounded-full ${on ? 'bg-white/30' : 'bg-slate-200'}`}>
                 <span className={`block h-1 rounded-full ${on ? 'bg-white' : w.exam ? 'bg-violet-500' : 'bg-blue-500'}`} style={{ width: `${(w.count / max) * 100}%` }} />
               </span>
             </button>
           );
         })}
+      </div>
       </div>
       {picking && picked.length > 0 && (() => {
         const ws = weeks.map((w) => w.week).filter((x) => picked.includes(x));
@@ -1596,23 +1649,106 @@ function TileLink({ children, title, onGo }) {
 
 function SessionPanel({ s, rooms, onClose, onUpdate, onGoTeacher, onGoGroup, onGoRoom, showOptions, setShowOptions, options }) {
   const t = span(s.slot);
+  const [open, setOpen] = useState(false); // problèmes détaillés (au-dessus de la barre, à la demande)
   const counts = (options || []).reduce((m, o) => { const k = optionKind(o); if (k) m[k] = (m[k] || 0) + 1; return m; }, {});
   const link = 'font-semibold text-blue-900 hover:underline';
+  const nProblems = s.conflicts.length + (s.rules || []).length;
+  // Barre fine collée en bas de l'écran (sur la bande des semaines), pour ne pas cacher la grille
   return (
-    <div data-keep-sel className="fixed bottom-3 left-1/2 z-40 flex w-[min(1180px,96vw)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-xl bg-white/95 p-2.5 text-[12.5px] shadow-xl ring-1 ring-slate-200 backdrop-blur print:hidden">
-      <div className="min-w-0 grow">
-        <div className="font-semibold">{s.code} — {s.title}</div>
-        <div className="text-slate-600">{s.type} · <button type="button" className={link} onClick={() => onGoGroup(s)}>{s.group}</button> · <button type="button" className={link} onClick={() => onGoTeacher(s)}>{s.teacher}</button>
-          {s.room ? <> · <button type="button" className={link} onClick={() => onGoRoom(s)}>{s.room}</button></> : ''} · {hhmm(t.start)}–{hhmm(t.end)}</div>
-        {showOptions && options && <div className="mt-0.5 text-[12px] text-slate-600">Autres créneaux cette semaine : {counts.ideal || 0} idéal(s), {counts.ok || 0} possible(s), {counts.rules || 0} avec une règle à revoir — en couleur sur la grille.</div>}
-        {s.conflicts.length > 0 && <ul className="mt-1 list-disc pl-5 text-red-800">{s.conflicts.map((m) => <li key={m}>{m}</li>)}</ul>}
-        {(s.rules || []).length > 0 && <ul className="mt-1 list-disc pl-5 text-amber-800">{s.rules.map((m) => <li key={m}>{m}</li>)}</ul>}
+    <div data-keep-sel className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/97 px-3 py-1.5 text-[12px] shadow-[0_-4px_16px_rgb(0_0_0/0.08)] backdrop-blur print:hidden">
+      {open && nProblems > 0 && (
+        <div className="absolute bottom-full left-3 mb-1 max-h-[40vh] w-[min(640px,94vw)] overflow-auto rounded-xl bg-white p-2.5 shadow-xl ring-1 ring-slate-200">
+          {s.conflicts.length > 0 && <ul className="list-disc pl-5 text-red-800">{s.conflicts.map((m) => <li key={m}>{m}</li>)}</ul>}
+          {(s.rules || []).length > 0 && <ul className="mt-1 list-disc pl-5 text-amber-800">{s.rules.map((m) => <li key={m}>{m}</li>)}</ul>}
+        </div>
+      )}
+      <div className="mx-auto flex max-w-[1400px] items-center gap-2">
+        <div className="min-w-0 flex-1 truncate">
+          <span className="font-semibold">{s.code}</span> <span className="text-slate-600">{s.title}</span>
+          <span className="text-slate-500"> · {s.type} · </span><button type="button" className={link} onClick={() => onGoGroup(s)}>{s.group}</button>
+          <span className="text-slate-500"> · </span><button type="button" className={link} onClick={() => onGoTeacher(s)}>{s.teacher}</button>
+          {s.room ? <><span className="text-slate-500"> · </span><button type="button" className={link} onClick={() => onGoRoom(s)}>{s.room}</button></> : ''}
+          <span className="text-slate-500"> · {hhmm(t.start)}–{hhmm(t.end)}</span>
+        </div>
+        {showOptions && (
+          <div className="hidden shrink-0 items-center gap-2 text-[11px] text-slate-600 lg:flex" title="Autres créneaux de la semaine, en couleur sur la grille : cliquez sur une case pour y déplacer la séance">
+            {!options ? <span>Calcul…</span> : Object.entries(OPTION_STYLE).map(([k, o]) => (
+              <span key={k} className="inline-flex items-center gap-1" title={o.label}><span className={`inline-block h-2.5 w-4 rounded-sm border-l-4 ${o.cls}`} />{o.short}{counts[k] ? ` ${counts[k]}` : ''}</span>
+            ))}
+          </div>
+        )}
+        {nProblems > 0 && (
+          <button type="button" onClick={() => setOpen(!open)} title="Voir le détail"
+            className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${s.conflicts.length ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-900'}`}>
+            <AlertTriangle className="size-3.5" />{nProblems} {nProblems > 1 ? 'problèmes' : 'problème'}
+          </button>
+        )}
+        <select className="h-7 max-w-36 shrink-0 rounded-md bg-slate-100 px-1.5 text-[12px]" aria-label="Salle" value={s.room || ''}
+          onChange={(e) => onUpdate({ room: e.target.value || null }, 'Changer de salle quand même')}>
+          <option value="">Sans salle</option>
+          {rooms.map((r) => <option key={r} value={r}>{r}</option>)}
+        </select>
+        <button type="button" onClick={() => onUpdate({ locked: !s.locked })} title={s.locked ? 'Déverrouiller' : 'Verrouiller (le calcul ne la déplace plus)'}
+          className={`grid size-7 shrink-0 place-items-center rounded-md ${s.locked ? 'bg-red-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>
+          {s.locked ? <Lock className="size-3.5" /> : <LockOpen className="size-3.5" />}
+        </button>
+        <button type="button" onClick={() => setShowOptions(!showOptions)} title={showOptions ? 'Masquer les autres créneaux' : 'Voir les autres créneaux (couleurs sur la grille)'}
+          className={`grid size-7 shrink-0 place-items-center rounded-md ${showOptions ? 'bg-blue-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>
+          {showOptions ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
+        </button>
+        <button type="button" onClick={onClose} aria-label="Fermer" title="Fermer (Échap)"
+          className="grid size-7 shrink-0 place-items-center rounded-full bg-red-50 text-red-600 hover:bg-red-100"><X className="size-4" /></button>
       </div>
-      <Select className="max-w-44" value={s.room || ''} onChange={(v) => onUpdate({ room: v || null }, 'Changer de salle quand même')}
-        options={[{ value: '', label: 'Sans salle' }, ...rooms.map((r) => ({ value: r, label: r }))]} />
-      <Button size="sm" variant="secondary" onClick={() => onUpdate({ locked: !s.locked })}>{s.locked ? 'Déverrouiller' : 'Verrouiller'}</Button>
-      <Button size="sm" variant="secondary" onClick={() => setShowOptions(!showOptions)}>{showOptions ? 'Masquer les autres créneaux' : 'Voir les autres créneaux'}</Button>
-      <Button size="sm" variant="ghost" onClick={onClose}>Fermer</Button>
+    </div>
+  );
+}
+
+/** Mémos de l'équipe : pour tout le semestre ou pour la semaine affichée ; cochés quand c'est fait. */
+function MemosPanel({ memos, setMemos, level, week }) {
+  const [text, setText] = useState('');
+  const [scope, setScope] = useState('week'); // week | level | all
+  const [show, setShow] = useState('open'); // open | all
+  const [err, setErr] = useState(null);
+  const call = (method, url, body) => api(method, url, body).then((r) => { setMemos(r.memos); setErr(null); return r; }).catch((e) => setErr(errorMessage(e)));
+  const add = () => {
+    if (!text.trim()) return;
+    call('POST', '/api/admin/memos', { text, week: scope === 'week' ? week : null, level: scope === 'all' ? null : level }).then((r) => r && setText(''));
+  };
+  const mine = memos.filter((m) => (!m.level || m.level === level) && (show === 'all' || !m.done));
+  const when = (m) => (m.week ? `S${m.week}` : 'Tout le semestre') + (m.level ? ` · ${m.level}` : ' · tous niveaux');
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-start gap-2">
+        <textarea className="min-h-[38px] flex-1 rounded-lg bg-yellow-50 px-2.5 py-1.5 text-[13px] ring-1 ring-yellow-200 focus:outline-none focus:ring-2 focus:ring-yellow-400"
+          rows={1} maxLength={1000} placeholder="Nouveau mémo pour l’équipe (ex. demander à M. X sa salle pour la SAÉ)…" value={text}
+          onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); add(); } }} />
+        <select className="h-9 rounded-lg bg-slate-100 px-2 text-[12.5px]" value={scope} onChange={(e) => setScope(e.target.value)} aria-label="Pour quand">
+          <option value="week">Semaine {week} · {level}</option>
+          <option value="level">Tout le semestre · {level}</option>
+          <option value="all">Tout le semestre · tous niveaux</option>
+        </select>
+        <Button size="sm" onClick={add} disabled={!text.trim()}>Ajouter</Button>
+      </div>
+      {err && <p className="text-[12px] text-red-700">{err}</p>}
+      <div className="flex items-center gap-3 text-[12px] text-slate-500">
+        <label className="inline-flex items-center gap-1"><input type="radio" checked={show === 'open'} onChange={() => setShow('open')} /> À faire</label>
+        <label className="inline-flex items-center gap-1"><input type="radio" checked={show === 'all'} onChange={() => setShow('all')} /> Tous (avec les faits)</label>
+        <span>Partagés avec vos collègues · Entrée pour ajouter</span>
+      </div>
+      {!mine.length && <p className="text-[12.5px] text-slate-500">Aucun mémo{show === 'open' ? ' à faire' : ''}.</p>}
+      <ul className="grid gap-1.5 md:grid-cols-2">
+        {mine.map((m) => (
+          <li key={m.id} className={`flex items-start gap-2 rounded-lg px-2.5 py-1.5 ring-1 ${m.done ? 'bg-slate-50 text-slate-400 ring-slate-200' : m.week === week ? 'bg-yellow-50 ring-yellow-300' : 'bg-yellow-50/60 ring-yellow-200'}`}>
+            <input type="checkbox" className="mt-1" checked={m.done} title="Fait" onChange={(e) => call('PUT', `/api/admin/memos/${m.id}`, { done: e.target.checked })} />
+            <div className="min-w-0 flex-1">
+              <p className={`whitespace-pre-wrap text-[13px] ${m.done ? 'line-through' : 'text-slate-900'}`}>{m.text}</p>
+              <p className="text-[11px] text-slate-500">{when(m)} · {m.author} · {new Date(m.createdAt).toLocaleDateString('fr-FR')}</p>
+            </div>
+            <button type="button" className="text-slate-400 hover:text-red-600" aria-label="Supprimer le mémo" title="Supprimer"
+              onClick={() => window.confirm('Supprimer ce mémo pour toute l’équipe ?') && call('DELETE', `/api/admin/memos/${m.id}`)}><X className="size-3.5" /></button>
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }

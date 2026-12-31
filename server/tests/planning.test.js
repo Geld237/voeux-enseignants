@@ -1343,3 +1343,89 @@ test('2.6.27 : vérification d’ensemble — aucune séance générée n’enfr
   db.prepare('DELETE FROM assignments').run();
   db.prepare(`DELETE FROM responses WHERE teacher_id IN (${ids.join(',')})`).run();
 });
+
+test('2.6.28 : groupes de langue tirés des mêmes promotions — promotions occupées, débutants et intermédiaires en même temps', async () => {
+  const P = await import('../lib/planner.js');
+  const cid = db.prepare('SELECT id FROM campaigns LIMIT 1').get().id;
+  db.prepare('DELETE FROM placements').run();
+  db.prepare('DELETE FROM assignments').run();
+  const course = db.prepare("SELECT * FROM courses WHERE semester = 'S1' ORDER BY id LIMIT 1 OFFSET 8").get();
+  const other = db.prepare("SELECT * FROM courses WHERE semester = 'S1' ORDER BY id LIMIT 1 OFFSET 9").get();
+  const mk = async (name, members) => {
+    const r = await api('POST', '/api/admin/groups', { semester: 'S1', type: 'TP', kind: 'lang', name, members, courses: [course.code] });
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+  };
+  await mk('Espagnol débutant', ['*']);
+  await mk('Espagnol intermédiaire', []); // rien de choisi : toute la promotion aussi
+  const ins = (n) => db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run(n, 'Test', `${n.toLowerCase()}@example.org`).lastInsertRowid;
+  const t1 = ins('Langueun'); const t2 = ins('Languedeux'); const t3 = ins('Tdtrois');
+  const td = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' AND kind IS NULL ORDER BY id LIMIT 1").get().name;
+  assert.equal((await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TP', groupName: 'Espagnol débutant', teacherId: t1, hours: 12 })).status, 200);
+  assert.equal((await api('PUT', '/api/admin/assignments', { courseId: course.id, type: 'TP', groupName: 'Espagnol intermédiaire', teacherId: t2, hours: 12 })).status, 200);
+  assert.equal((await api('PUT', '/api/admin/assignments', { courseId: other.id, type: 'TD', groupName: td, teacherId: t3, hours: 15 })).status, 200);
+  const ctx = P.loadContext(cid);
+  const atoms = (g) => P.audienceAtoms({ type: 'TP', groupName: g }, course, ctx.groups);
+  const tdAtoms = P.audienceAtoms({ type: 'TD', groupName: td }, course, ctx.groups);
+  assert.ok(tdAtoms.every((x) => atoms('Espagnol débutant').includes(x)), 'le TD fait partie des étudiants du groupe de langue');
+  assert.deepEqual(atoms('Espagnol intermédiaire').sort(), atoms('Espagnol débutant').sort());
+  await api('POST', '/api/admin/planning/generate', { level: 'BUT1' });
+  const rows = db.prepare('SELECT p.*, a.teacher_id FROM placements p JOIN assignments a ON a.id = p.assignment_id').all();
+  const toM = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const over = (x, y) => x.week === y.week && x.day === y.day && toM(x.slot) < toM(y.slot.slice(6)) && toM(y.slot) < toM(x.slot.slice(6));
+  const of = (t) => rows.filter((r) => r.teacher_id === t);
+  assert.ok(of(t1).length && of(t2).length && of(t3).length);
+  for (const l of [...of(t1), ...of(t2)]) for (const x of of(t3)) assert.ok(!over(l, x), `langue ${l.week} ${l.day} ${l.slot} / TD ${x.slot} : promotion occupée`);
+  const par = of(t1).filter((x) => of(t2).some((y) => over(x, y))).length;
+  assert.ok(par >= of(t1).length / 2, `débutants et intermédiaires en même temps (${par}/${of(t1).length})`);
+  // l'emploi du temps du TD montre les cours de langue (une partie du groupe y est)
+  const lp = of(t1)[0];
+  const v = await api('GET', `/api/admin/planning?level=BUT1&week=${lp.week}`);
+  assert.ok(v.body.audience[lp.id].includes(td), JSON.stringify(v.body.audience[lp.id]));
+  // à la main : un TD pendant le cours d'espagnol est signalé
+  const ps = P.conflictsMany(P.loadContext(cid), [{ ...of(t3)[0], week: lp.week, day: lp.day, slot: lp.slot }]);
+  assert.ok([...ps.values()].flat().some((m) => m.includes('Le groupe a déjà cours')), 'TD pendant la langue : conflit');
+  db.prepare('DELETE FROM placements').run();
+  db.prepare('DELETE FROM assignments').run();
+  db.prepare("DELETE FROM groups WHERE kind = 'lang' AND name LIKE 'Espagnol%'").run();
+});
+
+test('2.6.29 : mémos de l’équipe (ajout, fait, suppression) — transférés avec les données', async () => {
+  let r = await api('POST', '/api/admin/memos', { text: 'Demander sa salle à M. Test', week: 40, level: 'BUT1' });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.memos.length, 1);
+  const m = r.body.memos[0];
+  assert.equal(m.week, 40);
+  assert.ok(m.author);
+  assert.equal((await api('POST', '/api/admin/memos', { text: '   ' })).status, 422);
+  r = await api('PUT', `/api/admin/memos/${m.id}`, { done: true });
+  assert.equal(r.body.memos[0].done, true);
+  const { exportTables } = await import('../routes/admin/data.js');
+  assert.ok(exportTables().memos?.length === 1, 'les mémos partent avec les données (dossier partagé, passer la main)');
+  r = await api('DELETE', `/api/admin/memos/${m.id}`);
+  assert.equal(r.body.memos.length, 0);
+});
+
+test('2.6.29 : affichage — jours fériés de la semaine et moments impossibles d’un enseignant', async () => {
+  const P = await import('../lib/planner.js');
+  const cid = db.prepare('SELECT id FROM campaigns LIMIT 1').get().id;
+  const ctx = P.loadContext(cid);
+  const t = db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run('Horaire', 'Test', 'horaire@example.org').lastInsertRowid;
+  db.prepare("INSERT INTO responses (teacher_id, campaign_id, state, data) VALUES (?, ?, 'draft', ?)").run(t, cid, JSON.stringify({
+    availability: {}, availabilityHours: [{ days: ['TUE'], from: '14:00', to: '21:00', level: 'unavailable' }],
+  }));
+  const week = ctx.cfg.weeks.find((w) => w.kind === 'teaching').week;
+  const r = await api('GET', `/api/admin/planning/teacher-off?teacher=${t}&week=${week}`);
+  assert.equal(r.status, 200);
+  const tue = r.body.spans.filter((x) => x.day === 'TUE');
+  assert.ok(tue.some((x) => x.start === 14 * 60 && x.why === 'Indisponible'), JSON.stringify(tue));
+  assert.ok(!r.body.spans.some((x) => x.day === 'MON'));
+  const hol = ctx.cfg.publicHolidays?.[0];
+  if (hol) {
+    const w = ctx.cfg.weeks.find((x) => x.monday <= hol.date && hol.date < new Date(Date.parse(`${x.monday}T00:00:00Z`) + 7 * 864e5).toISOString().slice(0, 10));
+    if (w) {
+      const v = await api('GET', `/api/admin/planning?level=BUT1&week=${w.week}`);
+      assert.ok(Array.isArray(v.body.offDays));
+    }
+  }
+  db.prepare('DELETE FROM responses WHERE teacher_id = ?').run(t);
+});

@@ -30,6 +30,7 @@ import settings from './settings.js';
 import data from './data.js';
 import network from './network.js';
 import accounts from './accounts.js';
+import memos from './memos.js';
 
 const router = Router();
 router.use(requireAdmin);
@@ -46,5 +47,6 @@ router.use(settings);
 router.use(data);
 router.use(network);
 router.use(accounts);
+router.use(memos);
 
 export default router;

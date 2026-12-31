@@ -136,10 +136,16 @@ export function audienceAtoms(a, course, groups) {
     const tps = sem.filter((g) => g.type === 'TP' && !g.kind && g.parentName === td.name);
     return tps.length ? tps.flatMap(tpAtoms) : [`${S}:${td.name}`];
   };
+  const allTds = (list) => [...list.filter((y) => y.type === 'TD' && !y.kind).flatMap(atomsOfTd), ...orphanTps(list)];
   const atomsOf = (g, depth = 0) => {
     if (g.kind === 'lang') {
       if (depth > 1) return [];
-      return (g.members || []).flatMap((m) => {
+      // Étudiants répartis entre les groupes de langue sans savoir qui va où (débutants, intermédiaires…) :
+      // « toute la promotion » (*), un parcours, ou rien de choisi → tous ces étudiants sont occupés pendant le cours
+      const members = g.members || [];
+      if (!members.length || members.includes('*')) return allTds(sem);
+      return members.flatMap((m) => {
+        if (m.startsWith('parcours:')) return allTds(sem.filter((y) => y.parcours === m.slice(9)));
         const x = sem.find((y) => y.name === m);
         return x ? atomsOf(x, depth + 1) : [`${S}:${m}`];
       });
@@ -292,6 +298,43 @@ const units = (start, end) => {
 };
 
 /** Niveau de disponibilité de l'enseignant sur [start, end[ : le plus restrictif des créneaux de sa fiche qui chevauchent. */
+/**
+ * Pour l'affichage : jours sans cours de la semaine pour un niveau (fériés, périodes sans cours), et moments où un
+ * enseignant ne peut pas avoir cours (grille « impossible », précisions à l'heure près, absences), jour par jour.
+ */
+export function offDays(ctx, level, week) {
+  const wk = ctx.cfg.weeks.find((x) => x.week === week);
+  if (!wk) return [];
+  return ctx.cfg.days.map((d, di) => {
+    const date = dateOf(wk.monday, di);
+    const off = (ctx.cfg.publicHolidays || []).find((h) => date >= h.date && date <= (h.to || h.date) && (!h.levels?.length || h.levels.includes(level.level)));
+    return off ? { day: d.key, label: off.label || (off.levels?.length ? 'Journée sans cours' : 'Jour férié') } : null;
+  }).filter(Boolean);
+}
+export function teacherOff(ctx, teacherId, week) {
+  const draft = ctx.drafts.get(teacherId) || {};
+  const wk = ctx.cfg.weeks.find((x) => x.week === week);
+  const { first, last } = dayWindow(ctx.cfg);
+  const org = draft.organisation || {};
+  const out = [];
+  ctx.cfg.days.forEach((d, di) => {
+    const date = wk ? dateOf(wk.monday, di) : null;
+    let cur = null;
+    const flush = () => { if (cur) { out.push(cur); cur = null; } };
+    for (let m = Math.min(first, 8 * 60); m < Math.max(last, 19 * 60); m += STEP) {
+      const absent = date && absenceAt(draft.exceptions, date, m, m + STEP);
+      const lvl = availability(ctx.cfg, draft, d.key, m, m + STEP, date, week);
+      const late = org.latestEnd && m + STEP > toMin(org.latestEnd);
+      const early = org.earliestStart && m < toMin(org.earliestStart);
+      const why = absent ? 'Absent' : lvl === 'unavailable' ? 'Indisponible' : late ? `Fin au plus tard ${org.latestEnd}` : early ? `Pas avant ${org.earliestStart}` : null;
+      if (why && cur && cur.why === why && cur.end === m) cur.end = m + STEP;
+      else { flush(); if (why) cur = { day: d.key, start: m, end: m + STEP, why }; }
+    }
+    flush();
+  });
+  return out;
+}
+
 function availability(cfg, draft, day, start, end, date = null, week = null) {
   // disponibilité exceptionnelle déclarée dans la fiche pour cette date (et ce moment) : proposée en priorité
   if (date && absenceAt(draft?.exceptions, date, start, end, 'available')) return 'preferred';
@@ -369,12 +412,14 @@ function buildState(ctx, placements) {
     plans.get(k).push(item);
   };
   const kinds = new Map(); // pid -> 'eval' (séance d'évaluation : hors décompte d'heures et hors norme hebdomadaire)
+  const pidAid = new Map(); // pid -> affectation (groupes de langue en barrette)
   const links = coLinks(ctx);
   const add = (a, w, d, slot, room, pid = 0, kind = null, co = []) => {
     const start = toMin(slotStart(slot));
     const end = toMin(slotEnd(slot));
     for (const k of keys(a, room)) for (const m of units(start, end)) busy.set(`${k}|${w}|${d}|${m}`, pid);
     const item = { start, end, aid: a.id, atoms: new Set(atomsOf(a)), pid, eval: kind === 'eval' };
+    pidAid.set(pid, a.id);
     pushPlan(`T${a.teacherId}|${w}|${d}`, item);
     // co-intervenants présents : occupés eux aussi ; leurs heures comptent pour leur affectation reliée
     for (const X of co) {
@@ -408,6 +453,13 @@ function buildState(ctx, placements) {
     const drop = (k) => { const l = plans.get(k); if (l) plans.set(k, l.filter((x) => x.pid !== pid)); };
     drop(`T${a.teacherId}|${w}|${d}`);
     for (const x of atomsOf(a)) drop(`G${x}|${w}|${d}`);
+    // groupe de langue en barrette : l'autre groupe, au même moment, occupe toujours ces étudiants
+    for (const x of atomsOf(a)) {
+      for (const y of plans.get(`G${x}|${w}|${d}`) || []) {
+        if (y.start >= end || y.end <= start) continue;
+        for (const m of units(y.start, y.end)) if (!busy.has(`G${x}|${w}|${d}|${m}`)) busy.set(`G${x}|${w}|${d}|${m}`, y.pid);
+      }
+    }
     if (!(plans.get(`T${a.teacherId}|${w}|${d}`) || []).length) days.get(`${a.teacherId}|${w}`)?.delete(d);
     if (kinds.get(pid) === 'eval') { kinds.delete(pid); return; }
     perWeek.set(`${a.id}|${w}`, Math.max(0, (perWeek.get(`${a.id}|${w}`) || 0) - 1));
@@ -420,7 +472,7 @@ function buildState(ctx, placements) {
     const a = byId.get(p.assignment_id);
     if (a && courses.get(a.courseId)) add(a, p.week, p.day, p.slot, p.room, p.id, p.kind, coOf(p));
   }
-  return { byId, atomsOf, busy, plans, perWeek, days, hours, kinds, add, remove, sameCourse, sessionsOf };
+  return { byId, atomsOf, busy, plans, perWeek, days, hours, kinds, add, remove, sameCourse, sessionsOf, pidAid };
 }
 
 /* ---------- règles d'une séance candidate ---------- */
@@ -450,7 +502,40 @@ export function studentLunchNeeded(intervals, lunchMin = LUNCH_MIN) {
   return touches ? lunchMin : 0;
 }
 // Heures de cours de la journée : seulement le temps des séances (les pauses et les trous ne comptent pas)
-const dayMinutes = (intervals) => intervals.reduce((s, x) => s + (x.end - x.start), 0);
+// (deux groupes de langue en même temps pour les mêmes étudiants : ce temps ne compte qu'une fois)
+const dayMinutes = (intervals) => {
+  let total = 0;
+  let cur = -1;
+  for (const x of [...intervals].sort((p, q) => p.start - q.start)) {
+    if (x.end <= cur) continue;
+    total += x.end - Math.max(x.start, cur);
+    cur = x.end;
+  }
+  return total;
+};
+
+/**
+ * Groupes de langue « en barrette » : deux groupes de langue d'une même ressource (Espagnol débutant et Espagnol
+ * intermédiaire) réunissent des étudiants différents tirés des mêmes promotions ; ils peuvent donc avoir cours en même
+ * temps, alors que ces promotions, elles, sont occupées pendant les deux.
+ */
+export function langParallel(ctx, a, b) {
+  if (!a || !b || a.id === b.id) return false;
+  const ka = langKey(ctx, a);
+  if (!ka) return false;
+  const kb = langKey(ctx, b);
+  return Boolean(kb) && [...ka].some((x) => kb.has(x));
+}
+function langKey(ctx, a) {
+  ctx.langCache ??= new Map();
+  if (ctx.langCache.has(a.id)) return ctx.langCache.get(a.id);
+  const course = ctx.courses.get(a.courseId);
+  const name = String(a.groupName || '').split('#')[0];
+  const g = course && a.type !== 'CM' && ctx.groups.find((x) => x.semester === course.semester && x.name === name && x.kind === 'lang');
+  const k = g ? new Set([course.code, ...(g.courses || [])]) : null;
+  ctx.langCache.set(a.id, k);
+  return k;
+}
 
 /**
  * Vérifie une séance (start, end) pour une affectation un jour donné. Renvoie la liste des règles enfreintes
@@ -477,17 +562,26 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
     return p ? ` (${p})` : '';
   };
   // Occupation : enseignant, groupes, salle
-  const clash = (key, label) => {
+  const clash = (key, label, group = false) => {
     for (const m of units(start, end)) {
       const pid = st.busy.get(`${key}|${w}|${d}|${m}`);
       if (pid !== undefined && pid !== ignorePid) {
+        // groupe de langue en barrette (même ressource, autres étudiants des mêmes promotions) : possible en même temps
+        if (group && langParallel(ctx, a, st.byId.get(st.pidAid?.get(pid)))) {
+          // … sauf si une autre séance, cachée derrière, occupe aussi ces étudiants
+          const x = key.slice(1);
+          const other = (st.plans.get(`G${x}|${w}|${d}`) || []).find((y) => y.pid !== ignorePid && y.start < end && y.end > start && !langParallel(ctx, a, st.byId.get(y.aid)));
+          if (!other) continue;
+          add('busy', `${label}${desc(other.pid)}.`);
+          return;
+        }
         add('busy', `${label}${desc(pid)}.`);
         return;
       }
     }
   };
   clash(`T${a.teacherId}`, 'L’enseignant a déjà cours sur ce créneau');
-  for (const x of st.atomsOf(a)) clash(`G${x}`, 'Le groupe a déjà cours sur ce créneau');
+  for (const x of st.atomsOf(a)) clash(`G${x}`, 'Le groupe a déjà cours sur ce créneau', true);
   if (room) {
     clash(`R${room}`, `La salle ${room} est prise`);
     const r = ctx.rooms.find((x) => x.name === room);
@@ -717,6 +811,15 @@ function candidates(ctx, st, a, w, minutes, { usual = new Map(), limit = 0, kind
         for (const x of sibs) for (const y of st.plans.get(`G${x}|${w}|${d}`) || []) ov = Math.max(ov, Math.min(end, y.end) - Math.max(start, y.start));
         if (ov > 0) score += 3 * (ov / minutes); // aligné sur le TP voisin : bonus plein
       }
+      // groupe de langue : en même temps que les autres groupes de la même langue (débutants et intermédiaires
+      // ensemble), pour n'occuper ces promotions qu'une fois
+      if (langKey(ctx, a)) {
+        let ov = 0;
+        for (const x of st.atomsOf(a)) for (const y of st.plans.get(`G${x}|${w}|${d}`) || []) {
+          if (langParallel(ctx, a, st.byId.get(y.aid))) ov = Math.max(ov, Math.min(end, y.end) - Math.max(start, y.start));
+        }
+        if (ov > 0) score += 4 * (ov / minutes);
+      }
       if (online) {
         // en ligne : tôt le matin (les étudiants viennent ensuite à l'IUT) ou tard le soir (ils sont rentrés)
         if (start < 10 * 60) score += 4;
@@ -762,7 +865,8 @@ export function staggerStarts(jobs, atomsOf) {
   // reste commune d'un groupe à l'autre.
   const bundles = new Map();
   for (const job of jobs) {
-    const k = job.a ? `${job.a.courseId}|${job.a.teacherId}` : `#${job.id}`;
+    // groupes de langue d'une même ressource (débutants, intermédiaires…) : mêmes semaines, pour être en même temps
+    const k = job.lang ? `L${job.lang}` : job.a ? `${job.a.courseId}|${job.a.teacherId}` : `#${job.id}`;
     if (!bundles.has(k)) bundles.set(k, []);
     bundles.get(k).push(job);
   }
@@ -867,7 +971,7 @@ export function generate(campaignId, levelKey, scenario = null) {
     const needWeeks = Math.ceil(Math.ceil((remaining - TOL) / (plan.minutes / 60)) / Math.max(1, plan.perWeek));
     const { list, size } = roomCandidates(ctx, a);
     const chosenWeeks = !plan.custom && sc?.freeWeeks && iv && !iv.anyWeeks && iv.weeks?.length ? iv.weeks : null;
-    return { a, course, plan, wk, wkFree, order, needWeeks, remaining, roomsOk: list.length > 0, size, slots: 0, chosenWeeks, coordinator };
+    return { a, course, plan, wk, wkFree, order, needWeeks, remaining, roomsOk: list.length > 0, size, slots: 0, chosenWeeks, coordinator, lang: langKey(ctx, a) ? course.id : null };
   });
   // Groupes en parallèle (Répartition) : le « meneur » (le plus gros volume) place ses séances, ses partenaires
   // sont placés au même moment, chacun dans sa salle. Impossible si deux d'entre eux partagent un enseignant ou un groupe.
@@ -1647,7 +1751,7 @@ export function slotOptions(ctx, placementId, { ignoreWishes = false } = {}) {
         const wish = availability(cfg, draft, d, start, end, date, p.week);
         const absent = date && absenceAt(draft.exceptions, date, start, end);
         const teacher = busyKey(`T${a.teacherId}`, d, start, end) ? 'busy' : absent || wish === 'unavailable' ? 'unavailable' : 'free';
-        const students = st.atomsOf(a).some((x) => busyKey(`G${x}`, d, start, end)) ? 'busy' : 'free';
+        const students = st.atomsOf(a).some((x) => (st.plans.get(`G${x}|${p.week}|${d}`) || []).some((y) => y.pid !== p.id && y.start < end && y.end > start && !langParallel(ctx, a, st.byId.get(y.aid)))) ? 'busy' : 'free';
         let room = p.room && !rooms.none ? p.room : null;
         if (room && units(start, end).some((m) => { const pid = st.busy.get(`R${room}|${p.week}|${d}|${m}`); return pid !== undefined && pid !== p.id; })) room = null;
         if (!room && rooms.list.length) room = freeRoom(ctx, st, rooms.list, p.week, d, start, end);

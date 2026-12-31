@@ -67,6 +67,8 @@ router.get('/planning', (req, res) => {
     // Vue filtrée sur un groupe : les mêmes étudiants suivent aussi les CM et le TD parent (et les TP d'un TD).
     // Pour chaque séance, les groupes du filtre dont elle concerne des étudiants.
     ...(() => { const au = audienceOf(ctx, level, sessions); return { audience: au.bySession, assignmentGroups: au.byAssignment }; })(),
+    // jours sans cours de la semaine (fériés, périodes sans cours) : hachurés en rouge sur la grille
+    offDays: P.offDays(ctx, level, week),
     rules: timetableRules(ctx.cfg),
     lockStats: lockStats(c.id, ctx.assignments.filter((a) => ctx.courses.get(a.courseId)?.semester === level.key).map((a) => a.id)),
   });
@@ -93,6 +95,16 @@ function audienceOf(ctx, level, sessions) {
   for (const s of sessions) bySession[s.id] = byAssignment[s.assignmentId] || [];
   return { bySession, byAssignment };
 }
+
+/* Moments où un enseignant ne peut pas avoir cours cette semaine (vue d'un enseignant : hachures rouges) */
+router.get('/planning/teacher-off', (req, res) => {
+  const c = campaignOf();
+  const ctx = P.loadContext(c.id);
+  const t = Number(req.query.teacher);
+  const week = Number(req.query.week);
+  if (!ctx.teachers.has(t)) return res.json({ spans: [] });
+  res.json({ spans: P.teacherOff(ctx, t, week) });
+});
 
 /* ---------- créneaux bloqués ---------- */
 

@@ -170,19 +170,30 @@ function nextLangName(groups) {
 /**
  * Groupes de langue (Espagnol débutant, Allemand…) : formés de sous-groupes de TP (moitiés) ou de TP entiers,
  * et rattachés aux ressources de langue. Pour ces ressources, la répartition, la fiche de vœux et l'emploi du
- * temps proposent ces groupes à la place des TP ; deux groupes de langue sans étudiant commun peuvent avoir cours en même temps.
+ * temps proposent ces groupes à la place des TP. Leurs étudiants (toute la promotion, un parcours, des TD…) sont occupés pendant
+ * leurs cours ; deux groupes de langue d’une même ressource (débutants, intermédiaires) peuvent avoir cours en même temps.
  */
 function LanguageGroups({ langs, groups, courses, onSave, onRemove }) {
   const pool = groups.filter((g) => g.kind === 'sub' || (g.type === 'TP' && !g.kind));
   // un TP coupé en deux se choisit par ses moitiés
-  const choices = pool.filter((g) => g.kind === 'sub' || !groups.some((x) => x.kind === 'sub' && x.parentId === g.id));
+  const tpChoices = pool.filter((g) => g.kind === 'sub' || !groups.some((x) => x.kind === 'sub' && x.parentId === g.id));
+  // étudiants répartis sans savoir qui va où : toute la promotion, un parcours, ou des TD entiers
+  const parcours = [...new Set(groups.filter((g) => !g.kind && g.parcours).map((g) => g.parcours))];
+  const tdSize = (list) => list.filter((g) => g.type === 'TD' && !g.kind).reduce((s, g) => s + (g.size || 0), 0);
+  const choices = [
+    { id: 'all', name: '*', label: 'Toute la promotion', size: tdSize(groups) },
+    ...parcours.map((p) => ({ id: `p-${p}`, name: `parcours:${p}`, label: `Parcours ${p}`, size: tdSize(groups.filter((g) => g.parcours === p)) })),
+    ...groups.filter((g) => g.type === 'TD' && !g.kind).map((g) => ({ id: g.id, name: g.name, label: g.name, size: g.size || 0 })),
+    ...tpChoices.map((g) => ({ id: g.id, name: g.name, label: g.name, size: g.size || 0 })),
+  ];
   const [open, setOpen] = useState(null);
   if (!langs.length) {
     return (
       <Card className="space-y-1 p-4 text-sm text-slate-600">
         <p className="font-semibold text-slate-800">Groupes de langue</p>
-        <p>Pour les langues (débutants, confirmés, LV2…), coupez les TP en deux (« Couper en 2 ») puis créez des groupes de langue avec
-          « + Groupe de langue » : chacun réunit des moitiés de TP et se rattache aux ressources de langue concernées.</p>
+        <p>Pour les langues (débutants, intermédiaires, LV2…), créez des groupes de langue avec « + Groupe de langue » : chacun dit de quels
+          étudiants il est tiré (toute la promotion, un parcours, des TD, des TP ou des moitiés de TP) et se rattache aux ressources de langue
+          concernées. Pendant ses cours, ces étudiants sont occupés ; deux groupes de la même ressource peuvent avoir cours en même temps.</p>
       </Card>
     );
   }
@@ -191,7 +202,7 @@ function LanguageGroups({ langs, groups, courses, onSave, onRemove }) {
       <p className="text-sm font-semibold">Groupes de langue</p>
       <div className="grid gap-3 md:grid-cols-2">
         {langs.map((l) => {
-          const size = l.size ?? l.members.reduce((s, m) => s + (groups.find((g) => g.name === m)?.size || 0), 0);
+          const size = l.size ?? (l.members.length ? l.members.reduce((s, m) => s + (choices.find((g) => g.name === m)?.size || 0), 0) : tdSize(groups));
           const toggle = (field, value) => {
             const cur = l[field] || [];
             onSave(l, { [field]: cur.includes(value) ? cur.filter((x) => x !== value) : [...cur, value] });
@@ -200,16 +211,17 @@ function LanguageGroups({ langs, groups, courses, onSave, onRemove }) {
             <Card key={l.id} className="space-y-3 p-4">
               <LangHeader l={l} size={size} onSave={onSave} onRemove={onRemove} />
               <div className="space-y-1">
-                <p className="text-xs font-semibold text-slate-500 uppercase">Étudiants : sous-groupes et TP ({l.members.length})</p>
+                <p className="text-xs font-semibold text-slate-500 uppercase">Étudiants pris dans {l.members.length ? `(${l.members.length})` : ': toute la promotion (rien de choisi)'}</p>
                 <div className="flex flex-wrap gap-1">
                   {(open === l.id ? choices : choices.filter((g) => l.members.includes(g.name))).map((g) => (
-                    <Chip key={g.id} active={l.members.includes(g.name)} onClick={() => toggle('members', g.name)}>{g.name}</Chip>
+                    <Chip key={g.id} active={l.members.includes(g.name)} onClick={() => toggle('members', g.name)}>{g.label}</Chip>
                   ))}
                   <button type="button" className="px-2 text-xs font-semibold text-blue-800 hover:underline" onClick={() => setOpen(open === l.id ? null : l.id)}>
                     {open === l.id ? 'Terminé' : l.members.length ? 'Modifier' : 'Choisir'}
                   </button>
                 </div>
               </div>
+              <p className="text-[12px] text-slate-500">Ces étudiants sont occupés pendant les cours de ce groupe (on ne sait pas qui va où). Les groupes de langue d’une même ressource (débutants, intermédiaires…) peuvent avoir cours en même temps.</p>
               <div className="space-y-1">
                 <p className="text-xs font-semibold text-slate-500 uppercase">Ressources concernées</p>
                 <select aria-label={`Ajouter une ressource à ${l.name}`} className="w-full rounded-md border-0 py-1 pr-7 pl-2 text-sm ring-1 ring-inset ring-slate-300"

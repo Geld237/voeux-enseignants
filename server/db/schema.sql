@@ -232,3 +232,17 @@ CREATE TABLE IF NOT EXISTS blocks (
   label        TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS blocks_campaign ON blocks (campaign_id);
+
+-- Mémos de l'équipe (emploi du temps) : notes partagées, éventuellement pour une semaine et un niveau (v2.6.29)
+CREATE TABLE IF NOT EXISTS memos (
+  id           INTEGER PRIMARY KEY,
+  campaign_id  INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+  text         TEXT NOT NULL,
+  author       TEXT NOT NULL DEFAULT '',
+  level        TEXT,
+  week         INTEGER,
+  done         INTEGER NOT NULL DEFAULT 0,
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS memos_campaign ON memos (campaign_id);
