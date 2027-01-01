@@ -1523,3 +1523,17 @@ test('2.6.32 : « Modifier » le groupe d’une séance — affectation existant
   db.prepare('DELETE FROM placements').run();
   db.prepare('DELETE FROM assignments').run();
 });
+
+test('2.6.33 : bloquer le même créneau pour plusieurs groupes et une promotion (un blocage par cible)', async () => {
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns LIMIT 1').get().config);
+  const week = cfg.weeks.find((w) => w.kind === 'teaching').week;
+  const tds = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' AND kind IS NULL ORDER BY id LIMIT 2").all().map((g) => g.name);
+  const targets = [{ scope: 'group', ref: `S1|${tds[0]}` }, { scope: 'group', ref: `S1|${tds[1]}` }, { scope: 'level', ref: 'S3' }];
+  const before = db.prepare('SELECT COUNT(*) n FROM blocks').get().n;
+  for (const t of targets) {
+    const r = await api('POST', '/api/admin/planning/blocks', { ...t, weeks: [week], day: 'WED', slot: '16:00-17:00', label: 'Réunion' });
+    assert.equal(r.status, 201, JSON.stringify(r.body));
+  }
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM blocks').get().n, before + 3);
+  db.prepare("DELETE FROM blocks WHERE label = 'Réunion' AND day = 'WED' AND start_time = '16:00'").run();
+});

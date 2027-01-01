@@ -1107,7 +1107,7 @@ function ContextMenu({ menu, data, filter, teachers, missingOwn, missingShared, 
       ...(data.room ? [{ label: `La salle ${data.room.name}`, onClick: () => actions.block(range, 'room', data.room.name, `salle ${data.room.name}`) }] : []),
       ...(filtered ? [{ label: filtered[1], onClick: () => actions.block(range, 'teacher', String(filtered[0]), filtered[1]) }] : []),
       { label: `Toute la promotion (${data.level} · ${data.semester})`, onClick: () => actions.block(range, 'level', data.semester, `${data.level} (toute la promotion)`) },
-      ...(data.levels.length > 1 ? [{ label: 'Plusieurs promotions…', onClick: () => actions.block(range, 'level', data.semester, 'plusieurs promotions') }] : []),
+      { label: 'Plusieurs promotions ou groupes…', onClick: () => actions.block(range, 'level', data.semester, 'plusieurs promotions ou groupes') },
       { label: 'Un groupe', sub: data.groups.map((g) => ({ label: `${g.type} · ${g.name}`, onClick: () => actions.block(range, 'group', `${data.semester}|${g.name}`, `groupe ${g.name}`) })) },
       { label: 'Un enseignant', sub: teachers.map(([id, n]) => ({ label: n, onClick: () => actions.block(range, 'teacher', String(id), n) })) },
       { label: 'Une salle', sub: data.rooms.map((r) => ({ label: r, onClick: () => actions.block(range, 'room', r, `salle ${r}`) })) },
@@ -1424,21 +1424,26 @@ function BlockDialog({ init, data, onClose, onSaved }) {
   const [mode, setMode] = useState(startMode);
   const [picked, setPicked] = useState(edit?.weeks.length ? edit.weeks : [data.week]);
   const [action, run, clear] = useAction();
-  // Promotion : on peut bloquer le même créneau pour plusieurs promotions d'un coup (création seulement)
-  const multi = !edit && init.scope === 'level' && data.levels.length > 1;
-  const [levels, setLevels] = useState([init.ref]);
+  // Plusieurs promotions et / ou plusieurs groupes d'un coup (création seulement) : un créneau bloqué pour chacun
+  const multi = !edit && (init.scope === 'level' || init.scope === 'group');
+  const curKey = data.levels.find((l) => l.level === data.level)?.key;
+  const [targets, setTargets] = useState([{ scope: init.scope, ref: init.ref }]);
+  const has = (scope, ref) => targets.some((t) => t.scope === scope && t.ref === ref);
+  const toggleT = (scope, ref) => setTargets(has(scope, ref) ? targets.filter((t) => !(t.scope === scope && t.ref === ref)) : [...targets, { scope, ref }]);
+  const blockGroups = (data.groups || []).filter((g) => g.kind !== 'sub');
+  const targetLabel = (t) => (t.scope === 'level' ? data.levels.find((l) => l.key === t.ref)?.level || t.ref : t.ref.split('|')[1]);
   const weeks = mode === 'all' ? [] : mode === 'this' ? [data.week] : mode === 'from' ? allWeeks.filter((w) => allWeeks.indexOf(w) >= allWeeks.indexOf(data.week)) : picked;
   const save = () => run(async () => {
     const body = { scope: init.scope, ref: init.ref, weeks, day, slot: `${start}-${end}`, label: label.trim() };
     if (edit) await api('PUT', `/api/admin/planning/blocks/${edit.id}`, body);
     else if (multi) {
       let overlapping = 0;
-      for (const ref of levels) overlapping += (await api('POST', '/api/admin/planning/blocks', { ...body, ref })).overlapping || 0;
+      for (const t of targets) overlapping += (await api('POST', '/api/admin/planning/blocks', { ...body, scope: t.scope, ref: t.ref })).overlapping || 0;
       return { overlapping };
     } else return api('POST', '/api/admin/planning/blocks', body);
     return {};
   }).then((r) => {
-    const who = multi ? levels.map((k) => data.levels.find((l) => l.key === k)?.level || k).join(', ') : init.refLabel;
+    const who = multi ? targets.map(targetLabel).join(', ') : init.refLabel;
     return r && onSaved(`Créneau bloqué pour ${who}${r.overlapping ? ` : ${r.overlapping} séance(s) déjà placée(s) dessus, en rouge (à déplacer ou recalculer)` : ''}.`);
   });
   const quarter = Array.from({ length: (21 - 7) * 4 + 1 }, (_, i) => 7 * 60 + i * 15).map((m) => hhmm(m).replace('h', ':'));
@@ -1447,17 +1452,24 @@ function BlockDialog({ init, data, onClose, onSaved }) {
       <div role="dialog" aria-modal="true" aria-label="Bloquer un créneau" className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div>
           <h2 className="text-[17px] font-semibold">{edit ? 'Modifier le créneau bloqué' : 'Bloquer un créneau'}</h2>
-          <p className="text-[13px] text-slate-500">{multi ? 'Pour les promotions cochées.' : `Pour ${init.refLabel}.`} Aucun cours n’y sera placé (génération et déplacements).</p>
+          <p className="text-[13px] text-slate-500">{multi ? 'Pour les promotions et groupes cochés (plusieurs possibles).' : `Pour ${init.refLabel}.`} Aucun cours n’y sera placé (génération et déplacements).</p>
         </div>
         {multi && (
-          <div className="space-y-1">
-            <span className="block text-[13px] font-medium text-slate-700">Promotions</span>
-            <div className="flex flex-wrap gap-1.5">
-              {data.levels.map((l) => {
-                const on = levels.includes(l.key);
-                return <Chip key={l.key} active={on} onClick={() => setLevels(on ? levels.filter((k) => k !== l.key) : [...levels, l.key])}>{l.level} · {l.key}</Chip>;
-              })}
+          <div className="space-y-2">
+            <div className="space-y-1">
+              <span className="block text-[13px] font-medium text-slate-700">Promotions entières</span>
+              <div className="flex flex-wrap gap-1.5">
+                {data.levels.map((l) => <Chip key={l.key} active={has('level', l.key)} onClick={() => toggleT('level', l.key)}>{l.level} · {l.key}</Chip>)}
+              </div>
             </div>
+            {curKey && blockGroups.length > 0 && (
+              <div className="space-y-1">
+                <span className="block text-[13px] font-medium text-slate-700">Groupes de {data.level}</span>
+                <div className="flex max-h-32 flex-wrap gap-1.5 overflow-auto">
+                  {blockGroups.map((g) => <Chip key={g.name} active={has('group', `${curKey}|${g.name}`)} onClick={() => toggleT('group', `${curKey}|${g.name}`)}>{g.kind === 'lang' ? `Langue · ${g.name}` : g.name}</Chip>)}
+                </div>
+              </div>
+            )}
           </div>
         )}
         <label className="block space-y-1 text-[13px] font-medium text-slate-700">
@@ -1493,7 +1505,7 @@ function BlockDialog({ init, data, onClose, onSaved }) {
         <Feedback state={action} onClose={clear} />
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>Annuler</Button>
-          <Button disabled={action.busy || (mode === 'pick' && !picked.length) || end <= start || (multi && !levels.length)} onClick={save}>{edit ? 'Enregistrer' : 'Bloquer'}</Button>
+          <Button disabled={action.busy || (mode === 'pick' && !picked.length) || end <= start || (multi && !targets.length)} onClick={save}>{edit ? 'Enregistrer' : 'Bloquer'}</Button>
         </div>
       </div>
     </div>
