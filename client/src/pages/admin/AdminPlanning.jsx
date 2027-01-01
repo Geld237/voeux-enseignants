@@ -1575,9 +1575,12 @@ function BlockDialog({ init, data, onClose, onSaved }) {
   const [picked, setPicked] = useState(edit?.weeks.length ? edit.weeks : [data.week]);
   const [action, run, clear] = useAction();
   // Plusieurs promotions et / ou plusieurs groupes d'un coup (création seulement) : un créneau bloqué pour chacun
-  const multi = !edit && (init.scope === 'level' || init.scope === 'group');
+  const multi = !edit && ['level', 'group', 'teacher'].includes(init.scope);
   const curKey = data.levels.find((l) => l.level === data.level)?.key;
-  const [targets, setTargets] = useState([{ scope: init.scope, ref: init.ref }]);
+  const [targets, setTargets] = useState(init.scope === 'teacher' ? [] : [{ scope: init.scope, ref: init.ref }]);
+  // enseignants concernés (sans matière) : le créneau s'affiche aussi dans leur emploi du temps, et ils n'y ont pas cours
+  const [teachers, setTeachers] = useState(init.scope === 'teacher' ? [String(init.ref)] : []);
+  const tName = (id) => (data.allTeachers || []).find((t) => String(t.id) === String(id))?.name || id;
   const has = (scope, ref) => targets.some((t) => t.scope === scope && t.ref === ref);
   const toggleT = (scope, ref) => setTargets(has(scope, ref) ? targets.filter((t) => !(t.scope === scope && t.ref === ref)) : [...targets, { scope, ref }]);
   const blockGroups = (data.groups || []).filter((g) => g.kind !== 'sub');
@@ -1588,12 +1591,17 @@ function BlockDialog({ init, data, onClose, onSaved }) {
     if (edit) await api('PUT', `/api/admin/planning/blocks/${edit.id}`, body);
     else if (multi) {
       let overlapping = 0;
-      for (const t of targets) overlapping += (await api('POST', '/api/admin/planning/blocks', { ...body, scope: t.scope, ref: t.ref })).overlapping || 0;
+      const base = label.trim();
+      const who = teachers.map(tName).join(', ');
+      const where = targets.map(targetLabel).join(', ');
+      // promotion / groupes : le motif rappelle les enseignants ; enseignants : le motif rappelle la promotion / les groupes
+      for (const t of targets) overlapping += (await api('POST', '/api/admin/planning/blocks', { ...body, scope: t.scope, ref: t.ref, label: [base, who].filter(Boolean).join(' · ').slice(0, 60) })).overlapping || 0;
+      for (const id of teachers) overlapping += (await api('POST', '/api/admin/planning/blocks', { ...body, scope: 'teacher', ref: String(id), label: [base || 'Occupé', where].filter(Boolean).join(' · ').slice(0, 60) })).overlapping || 0;
       return { overlapping };
     } else return api('POST', '/api/admin/planning/blocks', body);
     return {};
   }).then((r) => {
-    const who = multi ? targets.map(targetLabel).join(', ') : init.refLabel;
+    const who = multi ? [...targets.map(targetLabel), ...teachers.map(tName)].join(', ') : init.refLabel;
     return r && onSaved(`Créneau bloqué pour ${who}${r.overlapping ? ` : ${r.overlapping} séance(s) déjà placée(s) dessus, en rouge (à déplacer ou recalculer)` : ''}.`);
   });
   const quarter = Array.from({ length: (21 - 7) * 4 + 1 }, (_, i) => 7 * 60 + i * 15).map((m) => hhmm(m).replace('h', ':'));
@@ -1602,7 +1610,7 @@ function BlockDialog({ init, data, onClose, onSaved }) {
       <div role="dialog" aria-modal="true" aria-label="Bloquer un créneau" className="max-h-[94vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div>
           <h2 className="text-[17px] font-semibold">{edit ? 'Modifier le créneau bloqué' : 'Bloquer un créneau'}</h2>
-          <p className="text-[13px] text-slate-500">{multi ? 'Pour les promotions et groupes cochés (plusieurs possibles).' : `Pour ${init.refLabel}.`} Aucun cours n’y sera placé (génération et déplacements).</p>
+          <p className="text-[13px] text-slate-500">{multi ? 'Pour les promotions, groupes et enseignants choisis (plusieurs possibles). Pas besoin de matière : par exemple une réunion d’un enseignant avec une promotion.' : `Pour ${init.refLabel}.`} Aucun cours n’y sera placé (génération et déplacements).</p>
         </div>
         {multi && (
           <div className="space-y-2">
@@ -1610,6 +1618,21 @@ function BlockDialog({ init, data, onClose, onSaved }) {
               <span className="block text-[13px] font-medium text-slate-700">Promotions entières</span>
               <div className="flex flex-wrap gap-1.5">
                 {data.levels.map((l) => <Chip key={l.key} active={has('level', l.key)} onClick={() => toggleT('level', l.key)}>{l.level} · {l.key}</Chip>)}
+              </div>
+            </div>
+            <div className="space-y-1">
+              <span className="block text-[13px] font-medium text-slate-700">Enseignants concernés <span className="font-normal text-slate-500">(facultatif, sans matière : le créneau apparaît dans leur emploi du temps)</span></span>
+              <div className="flex flex-wrap items-center gap-1">
+                {teachers.map((id) => (
+                  <span key={id} className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-2.5 py-0.5 text-[12.5px] font-medium text-white">
+                    {tName(id)}<button type="button" aria-label={`Retirer ${tName(id)}`} onClick={() => setTeachers(teachers.filter((x) => x !== id))}><X className="size-3" /></button>
+                  </span>
+                ))}
+                <select className="h-7 rounded-lg bg-slate-100 px-2 text-[12.5px]" value="" aria-label="Ajouter un enseignant"
+                  onChange={(e) => e.target.value && setTeachers([...new Set([...teachers, e.target.value])])}>
+                  <option value="">+ Ajouter un enseignant…</option>
+                  {(data.allTeachers || []).filter((t) => !teachers.includes(String(t.id))).map((t) => <option key={t.id} value={String(t.id)}>{t.name}</option>)}
+                </select>
               </div>
             </div>
             {curKey && blockGroups.length > 0 && (
@@ -1663,7 +1686,7 @@ function BlockDialog({ init, data, onClose, onSaved }) {
         <Feedback state={action} onClose={clear} />
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>Annuler</Button>
-          <Button disabled={action.busy || (mode === 'pick' && !picked.length) || end <= start || (multi && !targets.length)} onClick={save}>{edit ? 'Enregistrer' : 'Bloquer'}</Button>
+          <Button disabled={action.busy || (mode === 'pick' && !picked.length) || end <= start || (multi && !targets.length && !teachers.length)} onClick={save}>{edit ? 'Enregistrer' : 'Bloquer'}</Button>
         </div>
       </div>
     </div>
