@@ -1942,7 +1942,8 @@ function EditSessionDialog({ s, data, onClose, onSave }) {
   // matières (code + type) : une entrée par couple, l'affectation choisie sert de point de départ
   const subjects = [...new Map(list.map((a) => [`${a.code}|${a.type}`, a])).values()];
   // groupes possibles pour ce type : TD (ou groupes de langue), TP (TP, moitiés, langue)
-  const groupChoices = base?.type === 'CM' ? [] : (data.groups || []).filter((g) => (base?.type === 'TD' ? g.type === 'TD' || g.kind === 'lang' : g.type === 'TP' || g.kind === 'lang')).map((g) => g.name);
+  // tous les groupes (TD, TP, langues) : une séance de TP peut passer sur un TD et inversement
+  const groupChoices = base?.type === 'CM' ? [] : (data.groups || []).map((g) => g.name);
   const sameSubject = list0.filter((a) => base && a.code === base.code && a.type === base.type);
   const existing = sameSubject.find((a) => String(a.group).split('#')[0] === f.group && Number(a.teacherId) === Number(f.teacherId));
   const teachers = data.allTeachers || [];
@@ -1982,7 +1983,16 @@ function EditSessionDialog({ s, data, onClose, onSave }) {
               set({ group: g, ...(a && !sameSubject.some((x) => String(x.group).split('#')[0] === g && Number(x.teacherId) === Number(f.teacherId)) ? { teacherId: a.teacherId } : {}) });
             }}>
               {base?.type === 'CM' ? <option value={f.group}>{f.group}</option>
-                : [...new Set([f.group, ...groupChoices])].map((g) => <option key={g} value={g}>{g}{sameSubject.some((x) => String(x.group).split('#')[0] === g) ? '' : ' (pas encore affecté)'}</option>)}
+                : (() => {
+                  const opt = (g) => <option key={g} value={g}>{g}{sameSubject.some((x) => String(x.group).split('#')[0] === g) ? '' : ' (pas encore affecté)'}</option>;
+                  const gs = data.groups || [];
+                  const known = new Set(groupChoices);
+                  return [
+                    ...(known.has(f.group) ? [] : [opt(f.group)]),
+                    ...[['TD', (g) => g.type === 'TD' && g.kind !== 'lang'], ['TP', (g) => g.type === 'TP' && g.kind !== 'lang'], ['Langues', (g) => g.kind === 'lang']]
+                      .map(([label, keep]) => { const l = gs.filter(keep); return l.length ? <optgroup key={label} label={label}>{l.map((g) => opt(g.name))}</optgroup> : null; }),
+                  ];
+                })()}
             </select>
           </label>
           <label className="block text-[12px] font-medium text-slate-600">Enseignant
@@ -1994,17 +2004,26 @@ function EditSessionDialog({ s, data, onClose, onSave }) {
         {base?.type !== 'CM' && (
           <div className="space-y-1">
             <span className="block text-[12px] font-medium text-slate-600">Groupes ou sous-groupes en plus <span className="font-normal text-slate-500">(même séance, même enseignant, même moment)</span></span>
-            <div className="flex max-h-24 flex-wrap gap-1 overflow-auto">
-              {(data.groups || []).filter((g) => g.name !== f.group).map((g) => {
-                const on = f.extra.includes(g.name);
-                return (
-                  <button key={g.name} type="button" aria-pressed={on} onClick={() => set({ extra: on ? f.extra.filter((x) => x !== g.name) : [...f.extra, g.name] })}
-                    className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${on ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>
-                    {g.kind === 'lang' ? `Langue · ${g.name}` : g.name}
-                  </button>
-                );
-              })}
-            </div>
+            {[['TD', (g) => g.type === 'TD' && g.kind !== 'lang'], ['TP', (g) => g.type === 'TP' && g.kind !== 'lang'], ['Langues', (g) => g.kind === 'lang']].map(([label, keep]) => {
+              const gs = (data.groups || []).filter((g) => keep(g) && g.name !== f.group);
+              if (!gs.length) return null;
+              return (
+                <div key={label} className="flex items-start gap-2">
+                  <span className="w-14 shrink-0 pt-0.5 text-[11px] font-semibold uppercase tracking-wide text-slate-400">{label}</span>
+                  <div className="flex flex-wrap gap-1">
+                    {gs.map((g) => {
+                      const on = f.extra.includes(g.name);
+                      return (
+                        <button key={g.name} type="button" aria-pressed={on} onClick={() => set({ extra: on ? f.extra.filter((x) => x !== g.name) : [...f.extra, g.name] })}
+                          className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${on ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>
+                          {g.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         )}
         <div className="space-y-1">

@@ -1709,3 +1709,32 @@ test('2.6.38 : groupes ajoutés à une séance, et séance validée (accord de l
   db.prepare('DELETE FROM assignments').run();
   db.prepare('DELETE FROM responses WHERE teacher_id = ?').run(t1);
 });
+
+test('2.6.39 : une séance de TP peut recevoir un TD entier en plus', async () => {
+  const cid = db.prepare('SELECT id FROM campaigns LIMIT 1').get().id;
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns WHERE id = ?').get(cid).config);
+  db.prepare('DELETE FROM placements').run();
+  db.prepare('DELETE FROM assignments').run();
+  const t1 = db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run('Tpplustd', 'Test', 'tpplustd@example.org').lastInsertRowid;
+  const t2 = db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run('Tdautre', 'Test', 'tdautre@example.org').lastInsertRowid;
+  const cs = db.prepare("SELECT id FROM courses WHERE semester = 'S1' ORDER BY id LIMIT 2 OFFSET 1").all().map((c) => c.id);
+  const tp = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TP' AND kind IS NULL ORDER BY id LIMIT 1").get().name;
+  const td = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' AND kind IS NULL ORDER BY id LIMIT 1 OFFSET 1").get().name;
+  await api('PUT', '/api/admin/assignments', { courseId: cs[0], type: 'TP', groupName: tp, teacherId: t1, hours: 3 });
+  await api('PUT', '/api/admin/assignments', { courseId: cs[1], type: 'TD', groupName: td, teacherId: t2, hours: 3 });
+  const aOf = (t) => db.prepare('SELECT id FROM assignments WHERE teacher_id = ?').get(t).id;
+  const week = cfg.weeks.filter((w) => w.kind === 'teaching')[3].week;
+  await api('POST', '/api/admin/planning/sessions', { assignmentId: aOf(t1), week, day: 'TUE', slot: '10:00-11:30', force: true });
+  await api('POST', '/api/admin/planning/sessions', { assignmentId: aOf(t2), week, day: 'WED', slot: '10:00-11:30', force: true });
+  const pid = db.prepare('SELECT id FROM placements WHERE assignment_id = ?').get(aOf(t1)).id;
+  let r = await api('PUT', `/api/admin/planning/sessions/${pid}`, { extra: [td] });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  const v = await api('GET', `/api/admin/planning?level=BUT1&week=${week}`);
+  assert.equal(v.body.sessions.find((x) => x.id === pid).group, `${tp} + ${td}`);
+  assert.ok(v.body.audience[pid].includes(td));
+  const p2 = db.prepare('SELECT id FROM placements WHERE assignment_id = ?').get(aOf(t2)).id;
+  r = await api('PUT', `/api/admin/planning/sessions/${p2}`, { day: 'TUE', slot: '10:00-11:30' });
+  assert.equal(r.status, 409, 'les étudiants du TD ajouté sont occupés');
+  db.prepare('DELETE FROM placements').run();
+  db.prepare('DELETE FROM assignments').run();
+});
