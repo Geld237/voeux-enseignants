@@ -1169,19 +1169,56 @@ function ContextMenu({ menu, data, filter, teachers, missingOwn, missingShared, 
     box.addEventListener('wheel', onWheel, { passive: false });
     return () => box.removeEventListener('wheel', onWheel);
   }, []);
-  const flip = menu.x + 2 * 260 > window.innerWidth;
-  const style = { left: Math.max(8, Math.min(menu.x, window.innerWidth - 264)), top: Math.max(8, Math.min(menu.y, window.innerHeight - 360)) };
+  // Toujours entièrement à l'écran : mesuré après affichage, remonté ou décalé à gauche s'il dépasse
+  const [pos, setPos] = useState({ left: menu.x, top: menu.y, ready: false });
+  useLayoutEffect(() => {
+    const el = boxRef.current?.firstElementChild;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    setPos({
+      left: Math.max(8, Math.min(menu.x, window.innerWidth - r.width - 8)),
+      top: Math.max(8, Math.min(menu.y, window.innerHeight - r.height - 8)),
+      ready: true,
+    });
+  }, [menu.x, menu.y]);
+  const flip = pos.left + 2 * 264 > window.innerWidth;
   return (
-    <div ref={boxRef} data-menu className="fixed z-50" style={style} onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
-      <MenuList items={items} onClose={onClose} flip={flip} />
+    <div ref={boxRef} data-menu className="fixed z-50" style={{ left: pos.left, top: pos.top, visibility: pos.ready ? 'visible' : 'hidden' }}
+      onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+      <MenuList items={items} onClose={onClose} flip={flip} root />
     </div>
   );
 }
 
-function MenuList({ items, onClose, flip, scroll }) {
+/** Sous-menu : ouvert à droite (ou à gauche), remonté s'il dépasse en bas, et défilant s'il est plus haut que l'écran. */
+function SubMenu({ flip, children }) {
+  const ref = useRef(null);
+  const [st, setSt] = useState({ dy: 0, side: flip ? 'left' : 'right', ready: false });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const parent = el.parentElement.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    const h = Math.min(r.height, window.innerHeight - 16);
+    const dy = Math.min(0, window.innerHeight - 8 - (parent.top + h)); // remonter ce qui dépasse en bas
+    let side = flip ? 'left' : 'right';
+    if (side === 'right' && parent.right + r.width > window.innerWidth - 4) side = 'left';
+    else if (side === 'left' && parent.left - r.width < 4) side = 'right';
+    setSt({ dy: Math.max(dy, 8 - parent.top), side, ready: true });
+  }, [flip]);
+  return (
+    <div ref={ref} className={`absolute top-0 z-10 ${st.side === 'left' ? 'right-full pr-1' : 'left-full pl-1'}`}
+      style={{ transform: `translateY(${st.dy}px)`, visibility: st.ready ? 'visible' : 'hidden' }}>
+      {children(st.side === 'left')}
+    </div>
+  );
+}
+
+function MenuList({ items, onClose, flip, scroll, root }) {
   const [open, setOpen] = useState(null);
   return (
-    <div role="menu" className={`w-64 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-xl backdrop-blur ${scroll ? 'max-h-80 overflow-y-auto overscroll-contain' : ''}`}>
+    <div role="menu" data-root={root || undefined}
+      className={`w-64 rounded-lg border border-slate-200 bg-white/95 p-1 shadow-xl backdrop-blur ${scroll ? 'max-h-80 overflow-y-auto overscroll-contain' : ''}`}>
       {items.map((it, i) => {
         if (it === '-') return <div key={i} className="my-1 border-t border-slate-200" />;
         if (it.header) return <div key={i} className="px-3 py-1 text-[12px] font-semibold text-slate-500">{it.header}</div>;
@@ -1202,10 +1239,10 @@ function MenuList({ items, onClose, flip, scroll }) {
               {hasSub && <span aria-hidden="true">›</span>}
             </button>
             {hasSub && open === i && (
-              <div className={`absolute top-0 z-10 ${flip ? 'right-full pr-1' : 'left-full pl-1'}`}>
-                {it.sub.length ? <MenuList items={it.sub} onClose={onClose} flip={flip} scroll={it.sub.length > 10} />
-                  : <div className="w-56 rounded-lg border border-slate-200 bg-white p-3 text-[13px] text-slate-500 shadow-xl">Aucun choix.</div>}
-              </div>
+              <SubMenu flip={flip}>
+                {(left) => (it.sub.length ? <MenuList items={it.sub} onClose={onClose} flip={left} scroll={it.sub.length > 10} />
+                  : <div className="w-56 rounded-lg border border-slate-200 bg-white p-3 text-[13px] text-slate-500 shadow-xl">Aucun choix.</div>)}
+              </SubMenu>
             )}
           </div>
         );
@@ -1449,7 +1486,7 @@ function BlockDialog({ init, data, onClose, onSaved }) {
   const quarter = Array.from({ length: (21 - 7) * 4 + 1 }, (_, i) => 7 * 60 + i * 15).map((m) => hhmm(m).replace('h', ':'));
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 p-4" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-label="Bloquer un créneau" className="w-full max-w-lg space-y-4 rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-label="Bloquer un créneau" className="max-h-[94vh] w-full max-w-lg space-y-3 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
         <div>
           <h2 className="text-[17px] font-semibold">{edit ? 'Modifier le créneau bloqué' : 'Bloquer un créneau'}</h2>
           <p className="text-[13px] text-slate-500">{multi ? 'Pour les promotions et groupes cochés (plusieurs possibles).' : `Pour ${init.refLabel}.`} Aucun cours n’y sera placé (génération et déplacements).</p>
@@ -1465,8 +1502,16 @@ function BlockDialog({ init, data, onClose, onSaved }) {
             {curKey && blockGroups.length > 0 && (
               <div className="space-y-1">
                 <span className="block text-[13px] font-medium text-slate-700">Groupes de {data.level}</span>
-                <div className="flex max-h-32 flex-wrap gap-1.5 overflow-auto">
-                  {blockGroups.map((g) => <Chip key={g.name} active={has('group', `${curKey}|${g.name}`)} onClick={() => toggleT('group', `${curKey}|${g.name}`)}>{g.kind === 'lang' ? `Langue · ${g.name}` : g.name}</Chip>)}
+                <div className="flex max-h-40 flex-wrap gap-1 overflow-auto">
+                  {blockGroups.map((g) => {
+                    const on = has('group', `${curKey}|${g.name}`);
+                    return (
+                      <button key={g.name} type="button" aria-pressed={on} onClick={() => toggleT('group', `${curKey}|${g.name}`)}
+                        className={`rounded-full px-2.5 py-0.5 text-[12.5px] font-medium ${on ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>
+                        {g.kind === 'lang' ? `Langue · ${g.name}` : g.name}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}
