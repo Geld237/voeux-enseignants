@@ -551,7 +551,8 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
   // le reste (déjà en cours au même moment, salle prise, férié, hors calendrier, absence) est un vrai conflit (rouge).
   const soft = [];
   // « impossible » dans la fiche : un vrai conflit aussi (rouge), comme une absence
-  const HARD = new Set(['holiday', 'calendar', 'absent', 'block', 'unavailable']);
+  // en rouge (conflit) : jamais possible — enseignant, groupe ou salle déjà pris, jour férié, absence, blocage, « impossible »
+  const HARD = new Set(['holiday', 'calendar', 'absent', 'block', 'unavailable', 'busy']);
   const add = (code, msg) => { if (ctx.relax?.has(code)) relaxed.push({ code, msg }); else { out.push(msg); if (!HARD.has(code)) soft.push(msg); } };
   ctx.lastRelaxed = relaxed;
   const { cfg } = ctx;
@@ -579,10 +580,17 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
         add('busy', `${label}${desc(pid)}.`);
         return;
       }
+      if (pid !== undefined && pid === ignorePid && ignorePid && key[0] !== 'R') {
+        // deux séances au même moment : l'occupation n'en retient qu'une (celle-ci) ; l'autre est dans la liste du jour
+        const other = (st.plans.get(`${key}|${w}|${d}`) || []).find((y) => y.pid !== ignorePid && y.start < m + STEP && y.end > m
+          && !(group && langParallel(ctx, a, st.byId.get(y.aid))));
+        if (other) { add('busy', `${label}${desc(other.pid)}.`); return; }
+      }
     }
   };
   clash(`T${a.teacherId}`, 'L’enseignant a déjà cours sur ce créneau');
-  for (const x of st.atomsOf(a)) clash(`G${x}`, 'Le groupe a déjà cours sur ce créneau', true);
+  // groupe de langue : ses étudiants viennent de plusieurs groupes / parcours — dire lesquels ont déjà cours
+  for (const x of st.atomsOf(a)) clash(`G${x}`, langKey(ctx, a) ? `Des étudiants de ce groupe de langue (${x.split(':')[1]}) ont déjà cours sur ce créneau` : 'Le groupe a déjà cours sur ce créneau', true);
   if (room) {
     clash(`R${room}`, `La salle ${room} est prise`);
     const r = ctx.rooms.find((x) => x.name === room);
@@ -691,7 +699,9 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
     const before = Math.min(...aft.targets.map((b) => (st.sessionsOf.get(b.id) || []).filter((x) => x.pid !== ignorePid && timeKey(ctx, x.w, x.d, x.end) <= t0).length));
     if (before < aft.need) add('after', `La fiche demande de commencer après ${aft.need} séance(s) de ${aft.label} (${before} avant ce créneau).`);
   }
-  if (planned && !planned.length) { /* déjà signalé */ } else if (!isEval && already >= maxPW) out.push(`Déjà ${already} séance(s) de cet enseignement cette semaine (maximum ${maxPW}).`);
+  // au-delà du maximum par semaine : à revoir (orange), pas interdit — on peut ajouter une 2e séance à la main ;
+  // le calcul automatique, lui, ne le fait pas (code non assoupli par les scénarios)
+  if (planned && !planned.length) { /* déjà signalé */ } else if (!isEval && already >= maxPW) add('maxPerWeek', `Déjà ${already} séance(s) de cet enseignement cette semaine (maximum ${maxPW}).`);
   else if (!isEval && !planned && already >= plan.perWeek) add('perWeek', plan.perWeek === 1 ? 'Déjà une séance de cet enseignement cette semaine (norme : une par semaine).' : `Déjà ${already} séances de cet enseignement cette semaine (maximum ${plan.perWeek}).`);
   // Dates
   const wk = cfg.weeks.find((x) => x.week === w);

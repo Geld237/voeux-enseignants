@@ -98,6 +98,28 @@ function audienceOf(ctx, level, sessions) {
   return { bySession, byAssignment };
 }
 
+/* Conflits (rouge) de toutes les semaines d'un niveau : liste cliquable, pour aller droit à la séance */
+router.get('/planning/conflicts', (req, res) => {
+  const c = campaignOf();
+  const ctx = P.loadContext(c.id);
+  const level = ctx.levels.find((l) => l.level === req.query.level) || ctx.levels[0];
+  const byId = new Map(ctx.assignments.map((a) => [a.id, a]));
+  const ps = db.prepare('SELECT * FROM placements WHERE campaign_id = ? ORDER BY week, day, slot').all(c.id)
+    .filter((p) => ctx.courses.get(byId.get(p.assignment_id)?.courseId)?.semester === level.key);
+  const all = P.conflictsMany(ctx, ps);
+  const order = Object.fromEntries(ctx.cfg.days.map((d, i) => [d.key, i]));
+  const list = [];
+  for (const p of ps) {
+    const msgs = all.get(p.id) || [];
+    const hard = msgs.filter((m) => !(msgs.soft || []).includes(m));
+    if (!hard.length) continue;
+    const d = P.describeSession(ctx, byId.get(p.assignment_id), p);
+    list.push({ id: p.id, week: p.week, day: p.day, slot: p.slot, code: d.code, type: d.type, group: d.group, teacher: d.teacher, messages: hard });
+  }
+  list.sort((x, y) => x.week - y.week || order[x.day] - order[y.day] || x.slot.localeCompare(y.slot));
+  res.json({ level: level.level, conflicts: list });
+});
+
 /* Moments où un enseignant ne peut pas avoir cours cette semaine (vue d'un enseignant : hachures rouges) */
 router.get('/planning/teacher-off', (req, res) => {
   const c = campaignOf();

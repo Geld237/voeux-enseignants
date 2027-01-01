@@ -1537,3 +1537,54 @@ test('2.6.33 : bloquer le même créneau pour plusieurs groupes et une promotion
   assert.equal(db.prepare('SELECT COUNT(*) n FROM blocks').get().n, before + 3);
   db.prepare("DELETE FROM blocks WHERE label = 'Réunion' AND day = 'WED' AND start_time = '16:00'").run();
 });
+
+test('2.6.34 : liste des conflits de toutes les semaines (pour aller à la séance)', async () => {
+  const cid = db.prepare('SELECT id FROM campaigns LIMIT 1').get().id;
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns WHERE id = ?').get(cid).config);
+  db.prepare('DELETE FROM placements').run();
+  db.prepare('DELETE FROM assignments').run();
+  const t = db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run('Conflit', 'Test', 'conflit@example.org').lastInsertRowid;
+  const cs = db.prepare("SELECT id FROM courses WHERE semester = 'S1' ORDER BY id LIMIT 2").all().map((c) => c.id);
+  const tds = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' AND kind IS NULL ORDER BY id LIMIT 2").all().map((g) => g.name);
+  await api('PUT', '/api/admin/assignments', { courseId: cs[0], type: 'TD', groupName: tds[0], teacherId: t, hours: 3 });
+  await api('PUT', '/api/admin/assignments', { courseId: cs[1], type: 'TD', groupName: tds[1], teacherId: t, hours: 3 });
+  const ids = db.prepare('SELECT id FROM assignments WHERE teacher_id = ? ORDER BY id').all(t).map((a) => a.id);
+  const weeks = cfg.weeks.filter((w) => w.kind === 'teaching').map((w) => w.week);
+  // même enseignant, deux groupes, même moment, deux semaines différentes de celle affichée
+  for (const aid of ids) { const x = await api('POST', '/api/admin/planning/sessions', { assignmentId: aid, week: weeks[2], day: 'WED', slot: '10:00-11:30', force: true }); assert.ok(x.status < 300, JSON.stringify(x.body)); }
+  const r = await api('GET', '/api/admin/planning/conflicts?level=BUT1');
+  assert.equal(r.status, 200);
+  assert.equal(r.body.conflicts.length, 2);
+  const c = r.body.conflicts[0];
+  assert.equal(c.week, weeks[2]);
+  assert.ok(c.messages.some((m) => m.includes('L’enseignant a déjà cours')), JSON.stringify(c.messages));
+  assert.ok(c.group && c.teacher && c.code);
+  db.prepare('DELETE FROM placements').run();
+  db.prepare('DELETE FROM assignments').run();
+});
+
+test('2.6.34 : 2e séance du même cours dans la semaine — possible à la main (orange), jamais par le calcul', async () => {
+  const P = await import('../lib/planner.js');
+  const cid = db.prepare('SELECT id FROM campaigns LIMIT 1').get().id;
+  const cfg = JSON.parse(db.prepare('SELECT config FROM campaigns WHERE id = ?').get(cid).config);
+  db.prepare('DELETE FROM placements').run();
+  db.prepare('DELETE FROM assignments').run();
+  const t = db.prepare('INSERT INTO teachers (last_name, first_name, email) VALUES (?, ?, ?)').run('Deuxieme', 'Test', 'deuxieme@example.org').lastInsertRowid;
+  const course = db.prepare("SELECT id FROM courses WHERE semester = 'S1' ORDER BY id LIMIT 1 OFFSET 6").get().id;
+  const td = db.prepare("SELECT name FROM groups WHERE semester = 'S1' AND type = 'TD' AND kind IS NULL ORDER BY id LIMIT 1").get().name;
+  await api('PUT', '/api/admin/assignments', { courseId: course, type: 'TD', groupName: td, teacherId: t, hours: 1.5 });
+  const aid = db.prepare('SELECT id FROM assignments WHERE teacher_id = ?').get(t).id;
+  const week = cfg.weeks.filter((w) => w.kind === 'teaching')[2].week;
+  assert.equal((await api('POST', '/api/admin/planning/sessions', { assignmentId: aid, week, day: 'MON', slot: '10:00-11:30' })).status, 200);
+  const r = await api('POST', '/api/admin/planning/sessions', { assignmentId: aid, week, day: 'THU', slot: '10:00-11:30' });
+  assert.equal(r.status, 409, 'signalé avant');
+  assert.ok(r.body.conflicts.some((m) => m.includes('séance(s) de cet enseignement cette semaine')));
+  assert.equal((await api('POST', '/api/admin/planning/sessions', { assignmentId: aid, week, day: 'THU', slot: '10:00-11:30', force: true })).status, 200);
+  const ps = db.prepare('SELECT * FROM placements WHERE assignment_id = ?').all(aid);
+  const v = await api('GET', `/api/admin/planning?level=BUT1&week=${week}`);
+  const s2 = v.body.sessions.filter((s) => ps.some((p) => p.id === s.id));
+  assert.ok(s2.every((s) => !s.conflicts.some((m) => m.includes('cette semaine'))), 'pas rouge');
+  assert.ok(s2.some((s) => s.rules.some((m) => m.includes('cette semaine'))), 'orange');
+  db.prepare('DELETE FROM placements').run();
+  db.prepare('DELETE FROM assignments').run();
+});

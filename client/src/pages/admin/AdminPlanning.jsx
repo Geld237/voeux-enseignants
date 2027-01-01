@@ -186,6 +186,12 @@ export default function AdminPlanning() {
     return () => document.removeEventListener('keydown', esc);
   }, []);
   useEffect(() => { api('GET', '/api/admin/memos').then((r) => setMemos(r.memos)).catch(() => {}); }, [data]);
+  // conflits de toutes les semaines du niveau (bouton « n conflits » du haut)
+  const [conflictList, setConflictList] = useState(null);
+  useEffect(() => {
+    if (!data?.level) return;
+    api('GET', `/api/admin/planning/conflicts?level=${encodeURIComponent(data.level)}`).then((r) => setConflictList(r.conflicts)).catch(() => setConflictList(null));
+  }, [data]);
   // vue d'un enseignant : ses moments impossibles (grille, heures, absences), hachurés en rouge
   const [tOff, setTOff] = useState([]);
   useEffect(() => {
@@ -385,6 +391,17 @@ export default function AdminPlanning() {
   const matchesA = (a) => !filter || (filter.startsWith('t:') ? String(a.teacherId) === filter.slice(2) : inTab(a.group, data.assignmentGroups?.[a.assignmentId]));
   const wIdx = data.weeks.findIndex((w) => w.week === data.week);
   const goWeek = (w) => { setSelected(null); setSuggest(null); load(data.level, w); };
+  // aller à une séance en conflit : sa semaine, l'onglet de son groupe (ou toute la promotion), séance sélectionnée
+  const goConflict = (c) => {
+    setPanel(null);
+    const g = (data.groups || []).find((x) => x.name === String(c.group).split('#')[0]);
+    setFilter(g ? `g:${g.name}` : '');
+    setSuggest(null);
+    load(data.level, c.week).then(() => {
+      setSelected({ id: c.id });
+      setTimeout(() => document.getElementById(`s-${c.id}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 150);
+    });
+  };
   // Liens dans les séances : un clic sur l'enseignant, le groupe ou la salle affiche son emploi du temps
   const goTeacher = (s) => { setSelected(null); setSuggest(null); setFilter(`t:${s.teacherId}`); if (data.room) load(data.level, data.week, null); };
   const goGroup = (s) => {
@@ -401,6 +418,16 @@ export default function AdminPlanning() {
   const missingHere = data.missing.filter(matchesA);
   const missingOwn = tabNames ? missingHere.filter((m) => tabNames.has(m.group)) : missingHere;
   const missingShared = tabNames ? missingHere.filter((m) => !tabNames.has(m.group)) : [];
+  // « Une séance en plus » : les cours de l'onglet déjà entièrement placés (2e séance dans la semaine, rattrapage…)
+  const missingIds = new Set(data.missing.map((m) => m.assignmentId));
+  const extraOwn = data.tally.assignments.filter((a) => matchesA(a) && !missingIds.has(a.assignmentId) && (!tabNames || tabNames.has(a.group)))
+    .map((a) => {
+      const s0 = data.sessions.find((x) => x.assignmentId === a.assignmentId);
+      const t = s0 ? span(s0.slot) : null;
+      const minutes = t ? t.end - t.start : 90;
+      return { ...a, minutes, planned: (a.placed || 0) + minutes / 60, placed: a.placed || 0 };
+    })
+    .sort((x, y) => `${x.teacher}${x.code}`.localeCompare(`${y.teacher}${y.code}`));
   const selectedNow = selected ? data.sessions.find((x) => x.id === selected.id) : null;
   const teacherOptions = [...new Map(data.tally.teachers.map((t) => [t.teacherId, t.teacher])).entries()];
   const groupOptions = [...new Set(data.tally.assignments.map((a) => a.group))].sort();
@@ -599,7 +626,12 @@ export default function AdminPlanning() {
           <span className="flex-1" />
           <span className="text-[11.5px] text-slate-500" title={`${fmtH(data.hoursPlaced)} placées · ${fmtH(missingHours)} à placer`}>
             <span className={missingHours ? 'text-amber-700' : ''}>{fmtH(missingHours)} à placer</span>
-            {data.sessions.some((s) => s.conflicts.length) ? <span className="text-red-700"> · {data.sessions.filter((s) => s.conflicts.length).length} conflit(s)</span> : ''}
+            {conflictList?.length ? (
+              <button type="button" className="ml-1 rounded-full bg-red-100 px-2 py-0.5 font-semibold text-red-800 hover:bg-red-200" title="Voir la liste des conflits et aller à la séance"
+                onClick={() => { setGenMenu(false); setPanel(panel === 'conflits' ? null : 'conflits'); }}>
+                {conflictList.length} conflit{conflictList.length > 1 ? 's' : ''} ▾
+              </button>
+            ) : ''}
           </span>
           <div className="relative">
             <Button size="sm" disabled={action.busy} onClick={() => { setPanel(null); setGenMenu(!genMenu); }}>
@@ -622,10 +654,27 @@ export default function AdminPlanning() {
       {panel && (
         <Card className="absolute left-0 right-0 top-full z-40 mt-1 max-h-[70vh] space-y-2 overflow-auto p-3 pt-2 text-[13px] shadow-2xl ring-1 ring-slate-200">
           <div className="sticky -top-2 z-10 -mx-3 -mt-2 flex items-center justify-between bg-white px-3 py-1.5">
-            <span className="text-[13px] font-semibold text-slate-800">{TABS.find(([k]) => k === panel)?.[1]}</span>
+            <span className="text-[13px] font-semibold text-slate-800">{panel === 'conflits' ? `Conflits (${conflictList?.length || 0})` : TABS.find(([k]) => k === panel)?.[1]}</span>
             <button type="button" onClick={() => setPanel(null)} aria-label="Fermer" title="Fermer (Échap)"
               className="grid size-6 place-items-center rounded-full bg-red-50 text-red-600 hover:bg-red-100"><X className="size-3.5" /></button>
           </div>
+          {panel === 'conflits' && (
+            <div className="space-y-1">
+              <p className="text-[12px] text-slate-500">Toutes les semaines de {data.level}. Cliquez sur un conflit pour ouvrir sa semaine, l’emploi du temps du groupe et la séance.</p>
+              {!conflictList?.length && <p className="text-[13px] text-emerald-700">Aucun conflit.</p>}
+              <ul className="divide-y divide-slate-100">
+                {(conflictList || []).map((c) => (
+                  <li key={c.id}>
+                    <button type="button" onClick={() => goConflict(c)} className="w-full rounded-lg px-2 py-1.5 text-left hover:bg-red-50">
+                      <span className="font-semibold text-slate-900">S{c.week} · {data.days.find((d) => d.key === c.day)?.label || c.day} {c.slot.replace('-', '–')}</span>
+                      <span className="text-slate-600"> · {c.code} {c.type} {c.group} · {c.teacher}</span>
+                      <span className="block text-[12px] text-red-700">{c.messages.join(' · ')}</span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {panel === 'memos' && <MemosPanel memos={memos} setMemos={setMemos} level={data.level} week={data.week} />}
           {panel === 'bord' && (
             <div className="space-y-3">
@@ -1061,7 +1110,7 @@ export default function AdminPlanning() {
 
       {bubble && <ConflictBubble bubble={bubble} onClose={() => setBubble(null)}
         onRevert={bubble.revert ? async () => { const r = bubble.revert; setBubble(null); await r(); } : null} />}
-      {menu && <ContextMenu menu={menu} data={data} filter={filter} teachers={teacherOptions} missingOwn={missingOwn} missingShared={missingShared} onClose={() => { setMenu(null); setSel(null); }}
+      {menu && <ContextMenu menu={menu} data={data} filter={filter} teachers={teacherOptions} missingOwn={missingOwn} missingShared={missingShared} extraOwn={extraOwn} onClose={() => { setMenu(null); setSel(null); }}
         actions={{
           move: (s, week) => update(s, { week }, 'Déplacer quand même'),
           block: (range, scope, ref, refLabel) => { setSel(range); setBlockDialog({ ...range, scope, ref, refLabel }); },
@@ -1096,7 +1145,7 @@ export default function AdminPlanning() {
  *  - sur une plage vide (ou sélectionnée en glissant) : bloquer le créneau (promotion, groupe, enseignant, salle), placer un cours ;
  *  - sur un créneau bloqué : modifier, débloquer cette semaine, supprimer.
  */
-function ContextMenu({ menu, data, filter, teachers, missingOwn, missingShared, actions, onClose }) {
+function ContextMenu({ menu, data, filter, teachers, missingOwn, missingShared, extraOwn = [], actions, onClose }) {
   const s = menu.session ? { ...menu.session, ...span(menu.session.slot) } : null;
   const dayLabel = (k) => data.days.find((d) => d.key === k)?.label;
   const range = s ? { day: s.day, start: s.start, end: s.end } : { day: menu.day, start: menu.start, end: menu.end };
@@ -1154,6 +1203,9 @@ function ContextMenu({ menu, data, filter, teachers, missingOwn, missingShared, 
         sub: [...missingOwn.map((m) => ({ label: `${m.code} ${m.type} ${m.group} · ${m.teacher}`, onClick: () => actions.place(m, range.day, range.start, menu.range && range.end - range.start > STEP ? range.end : null) })),
           ...(missingShared.length ? [{ label: `Cours communs à toute la promotion`, hint: String(missingShared.length),
             sub: missingShared.map((m) => ({ label: `${m.code} ${m.type} ${m.group} · ${m.teacher}`, onClick: () => actions.place(m, range.day, range.start, menu.range && range.end - range.start > STEP ? range.end : null) })) }] : [])] },
+      // cours déjà tous placés : une séance de plus (2e dans la semaine, rattrapage) — signalée en orange si elle dépasse
+      { label: 'Ajouter une séance en plus', disabled: !extraOwn.length, hint: extraOwn.length ? String(extraOwn.length) : '',
+        sub: extraOwn.map((m) => ({ label: `${m.code} ${m.type} ${m.group} · ${m.teacher}`, hint: `${hhmm(m.minutes).replace(/^0/, '')}`, onClick: () => actions.place(m, range.day, range.start, menu.range && range.end - range.start > STEP ? range.end : null) })) },
     ];
   }
   // Molette au-dessus du menu : fait défiler la liste survolée, jamais la page (qui fermerait le menu).
