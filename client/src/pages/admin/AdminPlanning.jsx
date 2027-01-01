@@ -109,6 +109,7 @@ export default function AdminPlanning() {
   const [suggest, setSuggest] = useState(null); // { item, list }
   const [undo, setUndo] = useState([]); // modifications annulables (dernière en tête)
   const [sel, setSel] = useState(null); // plage sélectionnée en glissant sur la grille { day, start, end }
+  const hoverRef = useRef(null); // case de la grille sous la souris (coller avec Ctrl+V)
   const [blockDialog, setBlockDialog] = useState(null); // création / modification d'un créneau bloqué
   const [scenarios, setScenarios] = useState(null); // { level, list } : trois propositions à comparer
   const [order, setOrder] = useState(null); // ordre de placement du niveau affiché
@@ -226,11 +227,37 @@ export default function AdminPlanning() {
     window.addEventListener('scroll', close, true);
     return () => { window.removeEventListener('click', close); window.removeEventListener('scroll', close, true); };
   }, []);
+  // Raccourcis : Ctrl+C / Ctrl+X une séance sélectionnée, Ctrl+V là où est la souris (ou la plage sélectionnée, sinon même
+  // jour et même heure dans la semaine affichée), Suppr pour supprimer, Ctrl+Z pour annuler.
+  const keysRef = useRef({});
+  const [clip, setClip] = useState(null); // { id, cut, assignmentId, minutes, room, label }
   useEffect(() => {
     const onKey = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
+      const typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName) || document.querySelector('[role="dialog"]');
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey && !typing) {
         e.preventDefault();
         document.getElementById('undo-btn')?.click();
+        return;
+      }
+      if (typing) return;
+      const k = keysRef.current;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (mod && (key === 'c' || key === 'x') && k.selectedNow) {
+        e.preventDefault();
+        const t = span(k.selectedNow.slot);
+        setClip({ id: k.selectedNow.id, cut: key === 'x', assignmentId: k.selectedNow.assignmentId, minutes: t.end - t.start, room: k.selectedNow.room || null, week: k.selectedNow.week, day: k.selectedNow.day, start: t.start, slot: k.selectedNow.slot,
+          label: `${k.selectedNow.code} ${k.selectedNow.type} ${k.selectedNow.group}` });
+        return;
+      }
+      if (mod && key === 'v' && k.clip) {
+        e.preventDefault();
+        k.paste();
+        return;
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && k.selectedNow) {
+        e.preventDefault();
+        k.remove(k.selectedNow);
       }
     };
     window.addEventListener('keydown', onKey);
@@ -420,7 +447,7 @@ export default function AdminPlanning() {
   const missingShared = tabNames ? missingHere.filter((m) => !tabNames.has(m.group)) : [];
   // « Une séance en plus » : les cours de l'onglet déjà entièrement placés (2e séance dans la semaine, rattrapage…)
   const missingIds = new Set(data.missing.map((m) => m.assignmentId));
-  const extraOwn = data.tally.assignments.filter((a) => matchesA(a) && !missingIds.has(a.assignmentId) && (!tabNames || tabNames.has(a.group)))
+  const extraAll = data.tally.assignments.filter((a) => matchesA(a) && !missingIds.has(a.assignmentId))
     .map((a) => {
       const s0 = data.sessions.find((x) => x.assignmentId === a.assignmentId);
       const t = s0 ? span(s0.slot) : null;
@@ -428,7 +455,26 @@ export default function AdminPlanning() {
       return { ...a, minutes, planned: (a.placed || 0) + minutes / 60, placed: a.placed || 0 };
     })
     .sort((x, y) => `${x.teacher}${x.code}`.localeCompare(`${y.teacher}${y.code}`));
+  const extraOwn = extraAll.filter((a) => !tabNames || tabNames.has(a.group));
+  const extraShared = tabNames ? extraAll.filter((a) => !tabNames.has(a.group)) : [];
   const selectedNow = selected ? data.sessions.find((x) => x.id === selected.id) : null;
+  keysRef.current = {
+    selectedNow, clip,
+    remove: (s) => window.confirm(`Supprimer la séance ${s.code} ${s.type} ${s.group} ?`) && run(() => api('DELETE', `/api/admin/planning/sessions/${s.id}`), 'Séance supprimée.').then(() => { setSelected(null); load(); }),
+    paste: () => {
+      // où coller : la case sous la souris, sinon la plage sélectionnée, sinon même jour et même heure
+      const at = hoverRef.current || (sel ? { day: sel.day, start: sel.start } : { day: clip.day, start: clip.start });
+      const slot = slotOf(at.start, at.start + clip.minutes);
+      if (clip.cut) {
+        const c0 = clip;
+        setClip(null);
+        return send((force) => api('PUT', `/api/admin/planning/sessions/${c0.id}`, { week: data.week, day: at.day, slot, force }), 'Déplacer quand même',
+          () => ({ id: c0.id, revert: async () => { await api('PUT', `/api/admin/planning/sessions/${c0.id}`, { week: c0.week, day: c0.day, slot: c0.slot, force: true }); await load(); } }));
+      }
+      return send((force) => api('POST', '/api/admin/planning/sessions', { assignmentId: clip.assignmentId, week: data.week, day: at.day, slot, room: clip.room, force }), 'Coller quand même',
+        (r) => ({ id: r.id, revert: async () => { await api('DELETE', `/api/admin/planning/sessions/${r.id}`); await load(); } }));
+    },
+  };
   const teacherOptions = [...new Map(data.tally.teachers.map((t) => [t.teacherId, t.teacher])).entries()];
   const groupOptions = [...new Set(data.tally.assignments.map((a) => a.group))].sort();
   // Portée de l'impression / de l'export « toutes les semaines » : ce qui est affiché (salle, enseignant, groupe ou niveau)
@@ -624,6 +670,12 @@ export default function AdminPlanning() {
             </button>
           ))}
           <span className="flex-1" />
+          {clip && (
+            <span className="inline-flex max-w-40 items-center gap-1 rounded-full bg-blue-50 px-2 py-0.5 text-[11.5px] font-semibold text-blue-900" title={`${clip.label} — Ctrl+V : coller là où est la souris (ou même jour, même heure dans la semaine affichée)`}>
+              <span className="truncate">{clip.cut ? 'Coupé' : 'Copié'} · Ctrl+V</span>
+              <button type="button" aria-label="Vider" className="text-blue-900/60 hover:text-blue-900" onClick={() => setClip(null)}><X className="size-3" /></button>
+            </span>
+          )}
           <span className="text-[11.5px] text-slate-500" title={`${fmtH(data.hoursPlaced)} placées · ${fmtH(missingHours)} à placer`}>
             <span className={missingHours ? 'text-amber-700' : ''}>{fmtH(missingHours)} à placer</span>
             {conflictList?.length ? (
@@ -682,8 +734,10 @@ export default function AdminPlanning() {
         <Stat label="Enseignements" value={data.assignments} />
         <Stat label="Heures placées" value={fmtH(data.hoursPlaced)} tone="green" />
         <Stat label="Heures à placer" value={fmtH(data.missing.reduce((h, m) => h + m.planned - m.placed, 0))} tone={data.missing.length ? 'amber' : 'slate'} />
-        <Stat label="Séances en conflit" value={data.sessions.filter((s) => s.conflicts.length).length} tone={data.sessions.some((s) => s.conflicts.length) ? 'red' : 'slate'}
-          hint={data.sessions.some((s) => !s.conflicts.length && (s.rules || []).length) ? `+ ${data.sessions.filter((s) => !s.conflicts.length && (s.rules || []).length).length} avec une règle à revoir (orange)` : 'cette semaine'} />
+        <button type="button" className="rounded-2xl text-left ring-red-300 hover:ring-2" title="Voir la liste et aller à la séance" onClick={() => setPanel('conflits')}>
+          <Stat label="Séances en conflit ›" value={conflictList ? conflictList.length : '…'} tone={conflictList?.length ? 'red' : 'slate'}
+            hint={`toutes les semaines · ${data.sessions.filter((s) => s.conflicts.length).length} cette semaine — cliquer pour la liste`} />
+        </button>
       </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -967,6 +1021,11 @@ export default function AdminPlanning() {
                       <div key={d.key} className={`relative border-l border-slate-100 ${adding ? 'cursor-copy bg-blue-50/40' : 'cursor-cell'}`}
                         onClick={(e) => clickGrid(e, d.key)}
                         onPointerDown={(e) => startSelect(e, d.key)}
+                        onMouseMove={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          hoverRef.current = { day: d.key, start: Math.min(bottom - STEP, top + Math.floor((e.clientY - rect.top) / ROW) * STEP) };
+                        }}
+                        onMouseLeave={() => { hoverRef.current = null; }}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           const rect = e.currentTarget.getBoundingClientRect();
@@ -1110,7 +1169,7 @@ export default function AdminPlanning() {
 
       {bubble && <ConflictBubble bubble={bubble} onClose={() => setBubble(null)}
         onRevert={bubble.revert ? async () => { const r = bubble.revert; setBubble(null); await r(); } : null} />}
-      {menu && <ContextMenu menu={menu} data={data} filter={filter} teachers={teacherOptions} missingOwn={missingOwn} missingShared={missingShared} extraOwn={extraOwn} onClose={() => { setMenu(null); setSel(null); }}
+      {menu && <ContextMenu menu={menu} data={data} filter={filter} teachers={teacherOptions} missingOwn={missingOwn} missingShared={missingShared} extraOwn={extraOwn} extraShared={extraShared} onClose={() => { setMenu(null); setSel(null); }}
         actions={{
           move: (s, week) => update(s, { week }, 'Déplacer quand même'),
           block: (range, scope, ref, refLabel) => { setSel(range); setBlockDialog({ ...range, scope, ref, refLabel }); },
@@ -1145,7 +1204,7 @@ export default function AdminPlanning() {
  *  - sur une plage vide (ou sélectionnée en glissant) : bloquer le créneau (promotion, groupe, enseignant, salle), placer un cours ;
  *  - sur un créneau bloqué : modifier, débloquer cette semaine, supprimer.
  */
-function ContextMenu({ menu, data, filter, teachers, missingOwn, missingShared, extraOwn = [], actions, onClose }) {
+function ContextMenu({ menu, data, filter, teachers, missingOwn, missingShared, extraOwn = [], extraShared = [], actions, onClose }) {
   const s = menu.session ? { ...menu.session, ...span(menu.session.slot) } : null;
   const dayLabel = (k) => data.days.find((d) => d.key === k)?.label;
   const range = s ? { day: s.day, start: s.start, end: s.end } : { day: menu.day, start: menu.start, end: menu.end };
@@ -1204,8 +1263,10 @@ function ContextMenu({ menu, data, filter, teachers, missingOwn, missingShared, 
           ...(missingShared.length ? [{ label: `Cours communs à toute la promotion`, hint: String(missingShared.length),
             sub: missingShared.map((m) => ({ label: `${m.code} ${m.type} ${m.group} · ${m.teacher}`, onClick: () => actions.place(m, range.day, range.start, menu.range && range.end - range.start > STEP ? range.end : null) })) }] : [])] },
       // cours déjà tous placés : une séance de plus (2e dans la semaine, rattrapage) — signalée en orange si elle dépasse
-      { label: 'Ajouter une séance en plus', disabled: !extraOwn.length, hint: extraOwn.length ? String(extraOwn.length) : '',
-        sub: extraOwn.map((m) => ({ label: `${m.code} ${m.type} ${m.group} · ${m.teacher}`, hint: `${hhmm(m.minutes).replace(/^0/, '')}`, onClick: () => actions.place(m, range.day, range.start, menu.range && range.end - range.start > STEP ? range.end : null) })) },
+      { label: 'Ajouter une séance en plus', disabled: !extraOwn.length && !extraShared.length, hint: extraOwn.length || extraShared.length ? String(extraOwn.length + extraShared.length) : '',
+        sub: [...extraOwn.map((m) => ({ label: `${m.code} ${m.type} ${m.group} · ${m.teacher}`, hint: `${hhmm(m.minutes).replace(/^0/, '')}`, onClick: () => actions.place(m, range.day, range.start, menu.range && range.end - range.start > STEP ? range.end : null) })),
+          ...(extraShared.length ? [{ label: 'Cours communs (CM, langues…)', hint: String(extraShared.length),
+            sub: extraShared.map((m) => ({ label: `${m.code} ${m.type} ${m.group} · ${m.teacher}`, hint: `${hhmm(m.minutes).replace(/^0/, '')}`, onClick: () => actions.place(m, range.day, range.start, menu.range && range.end - range.start > STEP ? range.end : null) })) }] : [])] },
     ];
   }
   // Molette au-dessus du menu : fait défiler la liste survolée, jamais la page (qui fermerait le menu).
