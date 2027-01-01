@@ -32,12 +32,17 @@ router.get('/planning', (req, res) => {
   for (const p of all) perWeek[p.week] = (perWeek[p.week] || 0) + 1;
   const week = Number(req.query.week) || weeks.find((w) => perWeek[w.week])?.week || weeks[0]?.week || null;
   const ofWeek = all.filter((p) => p.week === week);
-  const conflicts = P.conflictsMany(ctx, ofWeek);
+  const raw = P.conflictsMany(ctx, ofWeek);
+  // séance validée (accord de l'enseignant) : ce qui ne concerne que lui ne compte plus comme conflit
+  const conflicts = new Map(ofWeek.map((p) => [p.id, P.afterValidation(raw.get(p.id), p.validated)]));
   const sessions = ofWeek.map((p) => ({
     id: p.id, week: p.week, day: p.day, slot: p.slot, room: p.room, locked: Boolean(p.locked), kind: p.kind || null, sync: byId.get(p.assignment_id)?.syncGroup || null, ...P.describeSession(ctx, byId.get(p.assignment_id), p),
     // conflits (rouge) et règles à revoir (orange, ex. pause déjeuner, horaires ou jours de la fiche)
     conflicts: (conflicts.get(p.id) || []).filter((m) => !(conflicts.get(p.id).soft || []).includes(m)),
     rules: conflicts.get(p.id)?.soft || [],
+    validated: Boolean(p.validated), accepted: conflicts.get(p.id)?.accepted || [],
+    // ce que l'accord de l'enseignant peut lever (bouton « Valider »)
+    teacherSide: raw.get(p.id)?.teacher || [],
     online: byId.get(p.assignment_id) ? P.isOnline(ctx, byId.get(p.assignment_id)) : false,
   }));
   // Séances rangées sur une semaine qui n'est plus une semaine de cours du niveau (calendrier modifié)
@@ -62,7 +67,14 @@ router.get('/planning', (req, res) => {
     assignments: ctx.assignments.filter((a) => levelIds.has(a.id)).length,
     // créneaux bloqués actifs cette semaine (l'écran n'affiche que ceux de la vue : niveau, groupe, enseignant, salle)
     blocks: ctx.blocks.filter((b) => !b.weeks.length || b.weeks.includes(week))
-      .map(({ atoms, ...b }) => ({ ...b, scopeLabel: P.blockScopeLabel(ctx, b) })),
+      .map(({ atoms, ...b }) => {
+        // bloqué ensemble : les autres cibles du lot (promotions, groupes, enseignants) pour l'affichage et « Modifier »
+        const mates = b.batch ? ctx.blocks.filter((x) => x.batch === b.batch && x.id !== b.id) : [];
+        const other = mates.filter((x) => (b.scope === 'teacher') !== (x.scope === 'teacher'));
+        return { ...b, scopeLabel: P.blockScopeLabel(ctx, b),
+          batchIds: mates.map((x) => x.id), batchTargets: [b, ...mates].map((x) => ({ id: x.id, scope: x.scope, ref: x.ref })),
+          with: other.map((x) => (x.scope === 'level' ? ctx.levels.find((l) => l.key === x.ref)?.level || x.ref : x.scope === 'group' ? x.ref.split('|')[1] : P.blockScopeLabel(ctx, x))).join(', ') };
+      }),
     groups: ctx.groups.filter((g) => g.semester === level.key).map((g) => ({ name: g.name, type: g.type, kind: g.kind, parent: g.parentName || null, parcours: g.parcours || null, ...(g.kind === 'lang' ? { members: g.members || [] } : {}) })),
     // Vue filtrée sur un groupe : les mêmes étudiants suivent aussi les CM et le TD parent (et les TP d'un TD).
     // Pour chaque séance, les groupes du filtre dont elle concerne des étudiants.
@@ -94,7 +106,15 @@ function audienceOf(ctx, level, sessions) {
     byAssignment[a.id] = groupAtoms.filter(([, set]) => [...set].some((x) => mine.has(x))).map(([n]) => n);
   }
   const bySession = {};
-  for (const s of sessions) bySession[s.id] = byAssignment[s.assignmentId] || [];
+  for (const s of sessions) {
+    bySession[s.id] = byAssignment[s.assignmentId] || [];
+    // groupes ajoutés à la séance : elle apparaît aussi dans leurs onglets
+    if (s.extra?.length) {
+      const a = ctx.assignments.find((x) => x.id === s.assignmentId);
+      const mine = new Set(a ? P.extraAtoms(ctx, a, s.extra) : []);
+      bySession[s.id] = [...new Set([...bySession[s.id], ...groupAtoms.filter(([, set]) => [...set].some((x) => mine.has(x))).map(([n]) => n)])];
+    }
+  }
   return { bySession, byAssignment };
 }
 
@@ -110,7 +130,7 @@ router.get('/planning/conflicts', (req, res) => {
   const order = Object.fromEntries(ctx.cfg.days.map((d, i) => [d.key, i]));
   const list = [];
   for (const p of ps) {
-    const msgs = all.get(p.id) || [];
+    const msgs = P.afterValidation(all.get(p.id) || [], p.validated);
     const hard = msgs.filter((m) => !(msgs.soft || []).includes(m));
     if (!hard.length) continue;
     const d = P.describeSession(ctx, byId.get(p.assignment_id), p);
@@ -164,6 +184,35 @@ router.post('/planning/blocks', (req, res) => {
   const id = Number(r.lastInsertRowid);
   res.status(201).json({ id, overlapping: P.blockOverlaps(P.loadContext(c.id), id) });
 });
+/* Bloquer ensemble plusieurs cibles (promotions, groupes, enseignants), ou modifier un lot : les blocages « ids »
+   sont remplacés par un blocage par cible, même motif, même horaire, mêmes semaines, même lot. */
+router.post('/planning/blocks/batch', (req, res) => {
+  const c = campaignOf();
+  const body = parse(z.object({
+    ids: z.array(z.number().int().positive()).max(200).default([]),
+    targets: z.array(z.object({ scope: z.enum(['level', 'group', 'teacher', 'room']), ref: z.string().trim().min(1).max(80) })).min(1).max(100),
+    weeks: z.array(z.number().int().min(1).max(53)).max(60), day: z.string().max(4),
+    slot: z.string().regex(/^\d{2}:\d{2}-\d{2}:\d{2}$/, 'Horaire invalide.'), label: z.string().trim().max(60).default(''),
+  }), req.body, res);
+  if (!body) return;
+  const ctx = P.loadContext(c.id);
+  for (const t of body.targets) {
+    const bad = blockProblem(ctx, { ...body, ...t });
+    if (bad) return res.status(422).json({ error: 'invalid', message: bad });
+  }
+  const batch = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const ids = [];
+  const weeks = JSON.stringify([...new Set(body.weeks)].sort((x, y) => x - y));
+  db.transaction(() => {
+    const del = db.prepare('DELETE FROM blocks WHERE id = ? AND campaign_id = ?');
+    for (const id of body.ids) del.run(id, c.id);
+    const ins = db.prepare('INSERT INTO blocks (campaign_id, scope, ref, weeks, day, start_time, end_time, label, batch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    for (const t of body.targets) ids.push(Number(ins.run(c.id, t.scope, t.ref, weeks, body.day, body.slot.slice(0, 5), body.slot.slice(6, 11), body.label, body.targets.length > 1 ? batch : null).lastInsertRowid));
+  })();
+  const ctx2 = P.loadContext(c.id);
+  res.status(201).json({ ids, overlapping: ids.reduce((n, id) => n + (P.blockOverlaps(ctx2, id) || 0), 0) });
+});
+
 router.put('/planning/blocks/:id', (req, res) => {
   const c = campaignOf();
   const cur = db.prepare('SELECT * FROM blocks WHERE id = ? AND campaign_id = ?').get(Number(req.params.id), c.id);
@@ -344,12 +393,33 @@ router.put('/planning/sessions/:id', (req, res) => {
     }
   }
   const reassigned = aid !== p.assignment_id;
+  // Co-intervenants (séance conjointe : plusieurs enseignants, même groupe, même moment), ajoutés à la main
+  let co = null;
+  if (Array.isArray(b.co)) {
+    co = [...new Set(b.co.map(Number).filter((x) => Number.isInteger(x) && x !== a.teacherId))];
+    if (co.some((x) => !ctx.teachers.has(x))) return res.status(422).json({ error: 'invalid', message: 'Co-intervenant inconnu.' });
+  }
+  const coChanged = co !== null && JSON.stringify(co) !== JSON.stringify(P.coOf(p));
+  // Groupes ou sous-groupes ajoutés à la séance (même enseignant, même moment, plusieurs groupes)
+  let extra = null;
+  if (Array.isArray(b.extra)) {
+    const course = ctx.courses.get(a.courseId);
+    const known = new Set((ctx.groups || []).filter((g) => g.semester === course?.semester).map((g) => g.name));
+    const main = String(a.groupName || '').split('#')[0];
+    extra = [...new Set(b.extra.map((x) => String(x).trim()).filter((x) => x && x !== main))];
+    const bad = extra.find((x) => !known.has(x));
+    if (bad) return res.status(422).json({ error: 'invalid', message: `Groupe inconnu : ${bad}.` });
+  }
+  const extraChanged = extra !== null && JSON.stringify(extra) !== JSON.stringify(P.extraOf(p));
+  // Validée (accord de l'enseignant obtenu) : gardée tant que la séance reste au même moment avec le même enseignant
+  const sameTime = next.week === p.week && next.day === p.day && next.slot === p.slot && !reassigned;
+  const willValidate = b.validated !== undefined ? Boolean(b.validated) : Boolean(p.validated) && sameTime;
   // Vue périmée : la séance a été déplacée par un collègue depuis l'affichage.
   if (b.from && (b.from.week !== p.week || b.from.day !== p.day || b.from.slot !== p.slot)) {
     return res.status(409).json({ error: 'stale', message: 'Cette séance vient d’être déplacée par un collègue : la page a été actualisée.' });
   }
   const kind = b.kind === undefined ? p.kind || null : b.kind === 'eval' ? 'eval' : null;
-  const moved = reassigned || next.week !== p.week || next.day !== p.day || next.slot !== p.slot || next.room !== p.room || kind !== (p.kind || null);
+  const moved = reassigned || coChanged || extraChanged || next.week !== p.week || next.day !== p.day || next.slot !== p.slot || next.room !== p.room || kind !== (p.kind || null);
   // Groupes en parallèle : les séances partenaires (même moment) suivent le déplacement, chacune dans sa salle.
   const timeMoved = next.week !== p.week || next.day !== p.day || next.slot !== p.slot;
   const partners = timeMoved && a?.syncGroup && b.together !== false
@@ -359,7 +429,9 @@ router.put('/planning/sessions/:id', (req, res) => {
   if (moved) {
     const bad = checkSlot(ctx, a, next, kind);
     if (bad) return res.status(422).json({ error: 'invalid', message: bad });
-    const conflicts = P.conflictsFor(ctx, p.id, a, next.week, next.day, next.slot, next.room, kind);
+    const conflicts0 = P.conflictsFor(ctx, p.id, a, next.week, next.day, next.slot, next.room, kind, co, extra);
+    // déjà validée (ou validée maintenant) et toujours au même moment : l'accord de l'enseignant vaut toujours
+    const conflicts = [...P.afterValidation(conflicts0, willValidate)];
     for (const q of partners) {
       const qa = ctx.assignments.find((x) => x.id === q.assignment_id);
       const d = P.describe(ctx, qa);
@@ -367,13 +439,15 @@ router.put('/planning/sessions/:id', (req, res) => {
     }
     if (conflicts.length && !b.force) return res.status(409).json({ error: 'conflict', conflicts });
   }
-  const locked = b.locked === undefined ? (moved ? 1 : p.locked) : b.locked ? 1 : 0;
+  // validée : verrouillée aussi (l'accord vaut pour ce créneau, le calcul ne doit pas la déplacer)
+  const locked = b.locked === undefined ? (moved || (b.validated && !p.validated) ? 1 : p.locked) : b.locked ? 1 : 0;
   db.transaction(() => {
     if (create) {
       aid = Number(db.prepare('INSERT INTO assignments (campaign_id, course_id, type, group_name, teacher_id, hours, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(c.id, create.courseId, create.type, create.groupName, create.teacherId, create.hours, new Date().toISOString()).lastInsertRowid);
     }
-    db.prepare('UPDATE placements SET assignment_id = ?, week = ?, day = ?, slot = ?, room = ?, locked = ?, kind = ?, co = ? WHERE id = ?').run(aid, next.week, next.day, next.slot, next.room, locked, kind, reassigned ? null : p.co ?? null, p.id);
+    db.prepare('UPDATE placements SET assignment_id = ?, week = ?, day = ?, slot = ?, room = ?, locked = ?, kind = ?, co = ? WHERE id = ?').run(aid, next.week, next.day, next.slot, next.room, locked, kind, co !== null ? (co.length ? JSON.stringify(co) : null) : reassigned ? null : p.co ?? null, p.id);
+    db.prepare('UPDATE placements SET extra = ?, validated = ? WHERE id = ?').run(extra !== null ? (extra.length ? JSON.stringify(extra) : null) : p.extra ?? null, willValidate ? 1 : null, p.id);
     for (const q of partners) db.prepare('UPDATE placements SET week = ?, day = ?, slot = ?, locked = 1 WHERE id = ?').run(next.week, next.day, next.slot, q.id);
   })();
   res.json({ ok: true, movedWith: partners.length, ...(create ? { created: { group: create.groupName, hours: create.hours } } : {}) });

@@ -120,7 +120,11 @@ for (const [table, column, type] of [['assignments', 'per_week', 'INTEGER'], ['t
   // v2.4 : statut connu de l'enseignant (liste importée), repris quand sa fiche n'en indique pas
   ['teachers', 'status', 'TEXT'],
   // v2.6.18 : co-intervenants présents à une séance (rythme « par séance » d'un coordinateur de SAÉ) : [id, …] en JSON
-  ['placements', 'co', 'TEXT']]) {
+  ['placements', 'co', 'TEXT'],
+  // v2.6.37 : créneaux bloqués ensemble (plusieurs promotions, groupes, enseignants) : même identifiant de lot
+  ['blocks', 'batch', 'TEXT'],
+  // v2.6.38 : groupes ou sous-groupes ajoutés à une séance (JSON) ; séance validée (accord de l'enseignant obtenu)
+  ['placements', 'extra', 'TEXT'], ['placements', 'validated', 'INTEGER']]) {
   try {
     db.prepare(`SELECT ${column} FROM ${table} LIMIT 0`).all();
   } catch {

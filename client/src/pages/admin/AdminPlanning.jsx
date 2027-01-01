@@ -1065,7 +1065,7 @@ export default function AdminPlanning() {
                               style={{ top: ((bs - top) / STEP) * ROW, height: ((be - bs) / STEP) * ROW }}
                               title={`Bloqué${b.label ? ` : ${b.label}` : ''}\n${b.scopeLabel} · ${hhmm(bs)}–${hhmm(be)}\n${b.weeks.length ? `Semaines ${b.weeks.join(', ')}` : 'Toutes les semaines'}\nClic droit pour modifier ou débloquer`}
                               onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setSel(null); openMenu({ x: e.clientX, y: e.clientY, block: b }); }}>
-                              <span className="truncate pb-0.5">⛔ {b.label || 'Bloqué'} · {b.scope === 'group' ? b.ref.split('|')[1] : b.scope === 'level' ? 'promo' : b.scopeLabel}</span>
+                              <span className="truncate pb-0.5">⛔ {b.label || (b.with ? 'Occupé' : 'Bloqué')}{b.with ? ` · ${b.with}` : ''} · {b.scope === 'group' ? b.ref.split('|')[1] : b.scope === 'level' ? 'promo' : b.scopeLabel}</span>
                             </div>
                           );
                         })}
@@ -1128,7 +1128,7 @@ export default function AdminPlanning() {
                                 <>
                                   {/* 1. horaire + type, 2. code + groupe, 3. intitulé, 4. enseignant, 5. salle */}
                                   <div className="flex items-center justify-between gap-1 text-[10px] font-semibold tabular-nums opacity-90">
-                                    <span className="truncate">{bad ? '⚠ ' : ''}{s.locked ? <span className="mr-1 inline-grid size-[15px] place-items-center rounded-[4px] bg-red-600 align-[-3px] text-white" title="Séance verrouillée : le calcul ne la déplace pas"><Lock size={10} strokeWidth={2.6} aria-label="verrouillée" /></span> : ''}{hhmm(s.start)}–{hhmm(s.end)}</span>
+                                    <span className="truncate">{bad ? '⚠ ' : ''}{s.locked ? <span className="mr-1 inline-grid size-[15px] place-items-center rounded-[4px] bg-red-600 align-[-3px] text-white" title="Séance verrouillée : le calcul ne la déplace pas"><Lock size={10} strokeWidth={2.6} aria-label="verrouillée" /></span> : ''}{s.validated ? <span className="mr-1 inline-grid size-[15px] place-items-center rounded-[4px] bg-emerald-600 align-[-3px] text-[10px] font-bold text-white" title={`Validée : accord de l’enseignant${s.accepted?.length ? ` (${s.accepted.join(' · ')})` : ''}`}>✓</span> : ''}{hhmm(s.start)}–{hhmm(s.end)}</span>
                                     <span className="shrink-0 rounded bg-white/70 px-1 text-[9.5px]" title={langNames.has(s.group) ? `Groupe de langue — étudiants concernés : ${langWho(s.group)}` : undefined}>{s.kind === 'eval' ? 'Éval' : langNames.has(s.group) ? 'Langue' : s.type}{s.sync ? ' ∥' : ''}</span>
                                   </div>
                                   <div className="truncate text-[11.5px] font-bold">{s.code} · <TileLink title={`Emploi du temps du groupe ${s.group}`} onGo={() => goGroup(s)}>{data.room && !s.group.startsWith(s.semester) ? `${s.semester} ` : ''}{s.group}</TileLink></div>
@@ -1174,14 +1174,16 @@ export default function AdminPlanning() {
           move: (s, week) => update(s, { week }, 'Déplacer quand même'),
           block: (range, scope, ref, refLabel) => { setSel(range); setBlockDialog({ ...range, scope, ref, refLabel }); },
           editBlock: (b) => setBlockDialog({ edit: b, day: b.day, start: toMin(b.start), end: toMin(b.end), scope: b.scope, ref: b.ref, refLabel: b.scopeLabel }),
+          // bloqués ensemble : débloquer / supprimer vaut pour tout le lot (promotions, groupes, enseignants)
           unblockWeek: (b) => {
             const weeks = (b.weeks.length ? b.weeks : data.weeks.map((w) => w.week)).filter((w) => w !== data.week);
-            run(() => (weeks.length ? api('PUT', `/api/admin/planning/blocks/${b.id}`, { weeks }) : api('DELETE', `/api/admin/planning/blocks/${b.id}`)),
+            run(async () => { for (const id of [b.id, ...(b.batchIds || [])]) await (weeks.length ? api('PUT', `/api/admin/planning/blocks/${id}`, { weeks }) : api('DELETE', `/api/admin/planning/blocks/${id}`)); return {}; },
               `Débloqué pour la semaine ${data.week}.`).then(() => load());
           },
-          removeBlock: (b) => window.confirm(`Supprimer ce blocage${b.label ? ` « ${b.label} »` : ''} sur toutes ses semaines ?`)
-            && run(() => api('DELETE', `/api/admin/planning/blocks/${b.id}`), 'Créneau débloqué.').then(() => load()),
+          removeBlock: (b) => window.confirm(`Supprimer ce blocage${b.label ? ` « ${b.label} »` : ''} sur toutes ses semaines${b.batchIds?.length ? ` (et pour ${b.batchIds.length} autre(s) cible(s) bloquée(s) avec lui)` : ''} ?`)
+            && run(async () => { for (const id of [b.id, ...(b.batchIds || [])]) await api('DELETE', `/api/admin/planning/blocks/${id}`); return {}; }, 'Créneau débloqué.').then(() => load()),
           lock: (s) => update(s, { locked: !s.locked }),
+          validate: (s, v) => update(s, { validated: v }),
           edit: (s) => setEditing(s),
           kind: (s) => update(s, { kind: s.kind === 'eval' ? null : 'eval' }, s.kind === 'eval' ? 'En faire un cours quand même' : 'En faire une évaluation quand même'),
           room: (s, r) => update(s, { room: r }, 'Changer de salle quand même'),
@@ -1237,6 +1239,8 @@ function ContextMenu({ menu, data, filter, teachers, missingOwn, missingShared, 
       { header: `${s.kind === 'eval' ? 'Évaluation · ' : ''}${s.code} ${s.type} ${s.group} · ${hhmm(s.start)}–${hhmm(s.end)}` },
       { label: 'Modifier… (jour, heure, durée, semaine, salle, enseignant, groupe)', onClick: () => actions.edit(menu.session) },
       { label: s.locked ? 'Déverrouiller' : 'Verrouiller (garder au recalcul)', onClick: () => actions.lock(s) },
+      ...(s.validated ? [{ label: 'Retirer la validation', onClick: () => actions.validate(s, false) }]
+        : (s.teacherSide || []).length ? [{ label: 'Valider (l’enseignant est d’accord)', onClick: () => actions.validate(s, true) }] : []),
       '-',
       { label: 'Déplacer vers la semaine', sub: data.weeks.map((w) => ({ label: `Semaine ${w.week} · ${fmtMonday(w.monday)}${w.exam ? ' · éval.' : ''}`, check: w.week === s.week, disabled: w.week === s.week, hint: String(w.count), onClick: () => actions.move(s, w.week) })) },
       { label: 'Salle', sub: [{ label: 'Sans salle', check: !s.room, onClick: () => actions.room(s, null) }, ...data.rooms.map((r) => ({ label: r, check: r === s.room, onClick: () => actions.room(s, r) }))] },
@@ -1575,11 +1579,13 @@ function BlockDialog({ init, data, onClose, onSaved }) {
   const [picked, setPicked] = useState(edit?.weeks.length ? edit.weeks : [data.week]);
   const [action, run, clear] = useAction();
   // Plusieurs promotions et / ou plusieurs groupes d'un coup (création seulement) : un créneau bloqué pour chacun
-  const multi = !edit && ['level', 'group', 'teacher'].includes(init.scope);
+  // Même fenêtre pour créer et pour modifier : les promotions, groupes et enseignants bloqués ensemble (lot) se retrouvent
+  const multi = ['level', 'group', 'teacher'].includes(init.scope);
   const curKey = data.levels.find((l) => l.level === data.level)?.key;
-  const [targets, setTargets] = useState(init.scope === 'teacher' ? [] : [{ scope: init.scope, ref: init.ref }]);
+  const startTargets = edit ? (edit.batchTargets || [{ scope: edit.scope, ref: edit.ref }]) : [{ scope: init.scope, ref: init.ref }];
+  const [targets, setTargets] = useState(startTargets.filter((t) => t.scope === 'level' || t.scope === 'group').map((t) => ({ scope: t.scope, ref: t.ref })));
   // enseignants concernés (sans matière) : le créneau s'affiche aussi dans leur emploi du temps, et ils n'y ont pas cours
-  const [teachers, setTeachers] = useState(init.scope === 'teacher' ? [String(init.ref)] : []);
+  const [teachers, setTeachers] = useState(startTargets.filter((t) => t.scope === 'teacher').map((t) => String(t.ref)));
   const tName = (id) => (data.allTeachers || []).find((t) => String(t.id) === String(id))?.name || id;
   const has = (scope, ref) => targets.some((t) => t.scope === scope && t.ref === ref);
   const toggleT = (scope, ref) => setTargets(has(scope, ref) ? targets.filter((t) => !(t.scope === scope && t.ref === ref)) : [...targets, { scope, ref }]);
@@ -1588,21 +1594,16 @@ function BlockDialog({ init, data, onClose, onSaved }) {
   const weeks = mode === 'all' ? [] : mode === 'this' ? [data.week] : mode === 'from' ? allWeeks.filter((w) => allWeeks.indexOf(w) >= allWeeks.indexOf(data.week)) : picked;
   const save = () => run(async () => {
     const body = { scope: init.scope, ref: init.ref, weeks, day, slot: `${start}-${end}`, label: label.trim() };
-    if (edit) await api('PUT', `/api/admin/planning/blocks/${edit.id}`, body);
-    else if (multi) {
-      let overlapping = 0;
-      const base = label.trim();
-      const who = teachers.map(tName).join(', ');
-      const where = targets.map(targetLabel).join(', ');
-      // promotion / groupes : le motif rappelle les enseignants ; enseignants : le motif rappelle la promotion / les groupes
-      for (const t of targets) overlapping += (await api('POST', '/api/admin/planning/blocks', { ...body, scope: t.scope, ref: t.ref, label: [base, who].filter(Boolean).join(' · ').slice(0, 60) })).overlapping || 0;
-      for (const id of teachers) overlapping += (await api('POST', '/api/admin/planning/blocks', { ...body, scope: 'teacher', ref: String(id), label: [base || 'Occupé', where].filter(Boolean).join(' · ').slice(0, 60) })).overlapping || 0;
-      return { overlapping };
-    } else return api('POST', '/api/admin/planning/blocks', body);
-    return {};
+    if (multi) {
+      // un blocage par cible, bloqués ensemble (modifiables ensemble ensuite) ; en modification, le lot est remplacé
+      const ids = edit ? [edit.id, ...(edit.batchIds || [])] : [];
+      return api('POST', '/api/admin/planning/blocks/batch', { ids, targets: [...targets, ...teachers.map((id) => ({ scope: 'teacher', ref: String(id) }))], weeks, day, slot: `${start}-${end}`, label: label.trim() });
+    }
+    if (edit) { await api('PUT', `/api/admin/planning/blocks/${edit.id}`, body); return {}; }
+    return api('POST', '/api/admin/planning/blocks', body);
   }).then((r) => {
     const who = multi ? [...targets.map(targetLabel), ...teachers.map(tName)].join(', ') : init.refLabel;
-    return r && onSaved(`Créneau bloqué pour ${who}${r.overlapping ? ` : ${r.overlapping} séance(s) déjà placée(s) dessus, en rouge (à déplacer ou recalculer)` : ''}.`);
+    return r && onSaved(`${edit ? 'Créneau bloqué modifié' : 'Créneau bloqué'} pour ${who}${r.overlapping ? ` : ${r.overlapping} séance(s) déjà placée(s) dessus, en rouge (à déplacer ou recalculer)` : ''}.`);
   });
   const quarter = Array.from({ length: (21 - 7) * 4 + 1 }, (_, i) => 7 * 60 + i * 15).map((m) => hhmm(m).replace('h', ':'));
   return (
@@ -1888,6 +1889,14 @@ function SessionPanel({ s, rooms, onClose, onUpdate, onGoTeacher, onGoGroup, onG
             ))}
           </div>
         )}
+        {s.validated ? (
+          <button type="button" onClick={() => onUpdate({ validated: false })} title={`Validée : l’enseignant a donné son accord.${s.accepted?.length ? `\nAcceptés : ${s.accepted.join(' · ')}` : ''}\nCliquer pour retirer la validation.`}
+            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800 hover:bg-emerald-200">✓ Validée</button>
+        ) : (s.teacherSide || []).length > 0 && (
+          <button type="button" onClick={() => onUpdate({ validated: true })}
+            title={`L’enseignant a été contacté et il est d’accord : ce qui ne concerne que lui ne comptera plus comme conflit.\n${s.teacherSide.join('\n')}`}
+            className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white px-2 py-0.5 font-semibold text-emerald-800 ring-1 ring-emerald-300 hover:bg-emerald-50">✓ Valider (accord)</button>
+        )}
         {nProblems > 0 && (
           <button type="button" onClick={() => setOpen(!open)} title="Voir le détail"
             className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 font-semibold ${s.conflicts.length ? 'bg-red-100 text-red-800' : 'bg-amber-100 text-amber-900'}`}>
@@ -1919,7 +1928,9 @@ function EditSessionDialog({ s, data, onClose, onSave }) {
   const t0 = span(s.slot);
   const list0 = data.tally?.assignments || [];
   const cur = list0.find((a) => a.assignmentId === s.assignmentId);
-  const [f, setF] = useState({ assignmentId: s.assignmentId, group: String(cur?.group || s.group).split('#')[0], teacherId: cur?.teacherId ?? s.teacherId, week: s.week, day: s.day, start: t0.start, minutes: t0.end - t0.start, room: s.room || '', locked: Boolean(s.locked), eval: s.kind === 'eval' });
+  const co0 = (s.co || []).map((x) => Number(x.id));
+  const extra0 = s.extra || [];
+  const [f, setF] = useState({ extra: extra0, validated: Boolean(s.validated), co: co0, assignmentId: s.assignmentId, group: String(cur?.group || s.group).split('#')[0], teacherId: cur?.teacherId ?? s.teacherId, week: s.week, day: s.day, start: t0.start, minutes: t0.end - t0.start, room: s.room || '', locked: Boolean(s.locked), eval: s.kind === 'eval' });
   const set = (patch) => setF((x) => ({ ...x, ...patch }));
   const { first, last } = data.grid;
   const starts = [];
@@ -1938,6 +1949,9 @@ function EditSessionDialog({ s, data, onClose, onSave }) {
   const sel = 'h-9 w-full rounded-lg bg-slate-100 px-2 text-[13px]';
   const save = () => {
     const body = { week: Number(f.week), day: f.day, slot: slotOf(f.start, f.start + f.minutes), room: f.room || null, locked: f.locked, kind: f.eval ? 'eval' : null };
+    if (JSON.stringify([...f.co].sort()) !== JSON.stringify([...co0].sort())) body.co = f.co;
+    if (JSON.stringify([...f.extra].sort()) !== JSON.stringify([...extra0].sort())) body.extra = f.extra;
+    if (f.validated !== Boolean(s.validated)) body.validated = f.validated;
     if (base?.type !== 'CM' && (f.group !== String(cur?.group || '').split('#')[0] || Number(f.teacherId) !== Number(cur?.teacherId))) {
       if (existing) body.assignmentId = existing.assignmentId;
       else { body.assignmentId = base.assignmentId; body.groupName = f.group; body.teacherId = Number(f.teacherId); }
@@ -1977,6 +1991,38 @@ function EditSessionDialog({ s, data, onClose, onSave }) {
             </select>
           </label>
         </div>
+        {base?.type !== 'CM' && (
+          <div className="space-y-1">
+            <span className="block text-[12px] font-medium text-slate-600">Groupes ou sous-groupes en plus <span className="font-normal text-slate-500">(même séance, même enseignant, même moment)</span></span>
+            <div className="flex max-h-24 flex-wrap gap-1 overflow-auto">
+              {(data.groups || []).filter((g) => g.name !== f.group).map((g) => {
+                const on = f.extra.includes(g.name);
+                return (
+                  <button key={g.name} type="button" aria-pressed={on} onClick={() => set({ extra: on ? f.extra.filter((x) => x !== g.name) : [...f.extra, g.name] })}
+                    className={`rounded-full px-2.5 py-0.5 text-[12px] font-medium ${on ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}>
+                    {g.kind === 'lang' ? `Langue · ${g.name}` : g.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        <div className="space-y-1">
+          <span className="block text-[12px] font-medium text-slate-600">Co-intervenants <span className="font-normal text-slate-500">(séance conjointe : même groupe, même moment, plusieurs enseignants)</span></span>
+          <div className="flex flex-wrap items-center gap-1">
+            {f.co.map((id) => (
+              <span key={id} className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-2.5 py-0.5 text-[12.5px] font-medium text-white">
+                {teachers.find((t) => t.id === id)?.name || id}
+                <button type="button" aria-label="Retirer" onClick={() => set({ co: f.co.filter((x) => x !== id) })}><X className="size-3" /></button>
+              </span>
+            ))}
+            <select className="h-8 rounded-lg bg-slate-100 px-2 text-[12.5px]" value="" aria-label="Ajouter un co-intervenant"
+              onChange={(e) => e.target.value && set({ co: [...new Set([...f.co, Number(e.target.value)])] })}>
+              <option value="">+ Ajouter un enseignant…</option>
+              {teachers.filter((t) => t.id !== Number(f.teacherId) && !f.co.includes(t.id)).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+            </select>
+          </div>
+        </div>
         {base?.type !== 'CM' && !existing && (
           <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[12px] text-amber-900">
             Cet enseignant n’est pas encore affecté au groupe {f.group} pour {base?.code} {base?.type} : l’affectation sera ajoutée à la Répartition ({hhmm(f.minutes).replace(/^0/, '')}).
@@ -2013,6 +2059,8 @@ function EditSessionDialog({ s, data, onClose, onSave }) {
         <div className="flex flex-wrap gap-4 text-[13px]">
           <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={f.locked} onChange={(e) => set({ locked: e.target.checked })} /> Verrouillée (le calcul ne la déplace pas)</label>
           <label className="inline-flex items-center gap-1.5"><input type="checkbox" checked={f.eval} onChange={(e) => set({ eval: e.target.checked })} /> Séance d’évaluation</label>
+          <label className="inline-flex items-center gap-1.5" title="L’enseignant a été contacté et a donné son accord : ce qui ne concerne que lui (indisponibilité, horaires, préférences) ne compte plus comme conflit">
+            <input type="checkbox" checked={f.validated} onChange={(e) => set({ validated: e.target.checked })} /> Validée (accord de l’enseignant)</label>
         </div>
         <p className="text-[12px] text-slate-500">Si la modification enfreint une règle (enseignant pris, indisponible…), elle vous est signalée avant d’être appliquée.</p>
         <div className="flex justify-end gap-2">

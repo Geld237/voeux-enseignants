@@ -75,7 +75,7 @@ export function loadContext(campaignId) {
 export function loadBlocks(campaignId, groups) {
   return db.prepare('SELECT * FROM blocks WHERE campaign_id = ? ORDER BY day, start_time').all(campaignId).map((b) => {
     const weeks = safeJson(b.weeks, [], 'créneau bloqué');
-    const out = { id: b.id, scope: b.scope, ref: b.ref, weeks: Array.isArray(weeks) ? weeks.map(Number) : [], day: b.day, start: b.start_time, end: b.end_time, label: b.label || '' };
+    const out = { id: b.id, scope: b.scope, ref: b.ref, weeks: Array.isArray(weeks) ? weeks.map(Number) : [], day: b.day, start: b.start_time, end: b.end_time, label: b.label || '', batch: b.batch || null };
     if (b.scope === 'group') {
       const [sem, name] = b.ref.split('|');
       const g = groups.find((x) => x.semester === sem && x.name === name);
@@ -224,11 +224,28 @@ export function coOf(p) {
   if (!p?.co) return [];
   try { const v = JSON.parse(p.co); return Array.isArray(v) ? v.filter((x) => Number.isInteger(x)) : []; } catch { return []; }
 }
+/** Étudiants des groupes ajoutés à une séance (mêmes règles que le groupe principal : TD → ses TP, langue → ses membres). */
+export function extraAtoms(ctx, a, extra) {
+  const course = ctx.courses.get(a.courseId);
+  if (!course) return [];
+  return extra.flatMap((g) => {
+    const x = ctx.groups.find((y) => y.semester === course.semester && y.name === g);
+    return audienceAtoms({ type: x?.type || a.type, groupName: g }, course, ctx.groups).filter((t) => !t.endsWith(':*'));
+  });
+}
+/** Groupes ou sous-groupes ajoutés à une séance (même séance, plusieurs groupes) : noms en JSON. */
+export function extraOf(p) {
+  if (!p?.extra) return [];
+  try { const v = JSON.parse(p.extra); return Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x) : []; } catch { return []; }
+}
 const teacherName = (ctx, id) => { const t = ctx.teachers.get(id); return t ? `${t.last_name} ${t.first_name}` : '?'; };
 const teacherHpName = (ctx, id) => { const t = ctx.teachers.get(id); return t ? `${t.last_name.toLocaleUpperCase('fr-FR')} ${t.first_name}` : '?'; };
 /** Description d'une séance : celle de son affectation, avec ses co-intervenants (« Martin Claire + Durand Paul »). */
 export function describeSession(ctx, a, p) {
-  const d = describe(ctx, a);
+  const d0 = describe(ctx, a);
+  // groupes ajoutés à la séance : « TD1 + TD2 »
+  const extra = extraOf(p);
+  const d = extra.length ? { ...d0, group: [d0.group, ...extra].join(' + '), extra } : { ...d0, extra: [] };
   const co = coOf(p);
   if (!co.length) return { ...d, co: [] };
   return { ...d, co: co.map((id) => ({ id, name: teacherName(ctx, id) })), teacher: [d.teacher, ...co.map((id) => teacherName(ctx, id))].join(' + '),
@@ -414,11 +431,18 @@ function buildState(ctx, placements) {
   const kinds = new Map(); // pid -> 'eval' (séance d'évaluation : hors décompte d'heures et hors norme hebdomadaire)
   const pidAid = new Map(); // pid -> affectation (groupes de langue en barrette)
   const links = coLinks(ctx);
-  const add = (a, w, d, slot, room, pid = 0, kind = null, co = []) => {
+  // séance avec des groupes en plus (même enseignant, même moment) : leurs étudiants sont occupés aussi ; leurs
+  // heures comptent pour l'affectation de ce groupe s'il y en a une (même matière, même type, même enseignant)
+  const extraAtomsOf = new Map(); // pid -> atomes des groupes en plus
+  const sameAssign = new Map(ctx.assignments.map((x) => [`${x.courseId}|${x.type}|${x.teacherId}|${x.groupName}`, x.id]));
+  const atomsWith = (a, extra) => (extra?.length ? [...new Set([...atomsOf(a), ...extraAtoms(ctx, a, extra)])] : atomsOf(a));
+  const add = (a, w, d, slot, room, pid = 0, kind = null, co = [], extra = []) => {
     const start = toMin(slotStart(slot));
     const end = toMin(slotEnd(slot));
-    for (const k of keys(a, room)) for (const m of units(start, end)) busy.set(`${k}|${w}|${d}|${m}`, pid);
-    const item = { start, end, aid: a.id, atoms: new Set(atomsOf(a)), pid, eval: kind === 'eval' };
+    const ats = atomsWith(a, extra);
+    if (extra?.length) extraAtomsOf.set(pid, ats);
+    for (const k of [`T${a.teacherId}`, ...ats.map((x) => `G${x}`), ...(room ? [`R${room}`] : [])]) for (const m of units(start, end)) busy.set(`${k}|${w}|${d}|${m}`, pid);
+    const item = { start, end, aid: a.id, atoms: new Set(ats), pid, eval: kind === 'eval' };
     pidAid.set(pid, a.id);
     pushPlan(`T${a.teacherId}|${w}|${d}`, item);
     // co-intervenants présents : occupés eux aussi ; leurs heures comptent pour leur affectation reliée
@@ -430,7 +454,8 @@ function buildState(ctx, placements) {
       const bx = links.get(`${a.id}|${X}`);
       if (bx && kind !== 'eval') hours.set(bx, (hours.get(bx) || 0) + (end - start) / 60);
     }
-    for (const x of atomsOf(a)) pushPlan(`G${x}|${w}|${d}`, item);
+    for (const x of ats) pushPlan(`G${x}|${w}|${d}`, item);
+    if (kind !== 'eval') for (const g of extra || []) { const bx = sameAssign.get(`${a.courseId}|${a.type}|${a.teacherId}|${g}`); if (bx && bx !== a.id) hours.set(bx, (hours.get(bx) || 0) + (end - start) / 60); }
     if (!days.has(`${a.teacherId}|${w}`)) days.set(`${a.teacherId}|${w}`, new Set());
     days.get(`${a.teacherId}|${w}`).add(d);
     if (kind === 'eval') {
@@ -449,12 +474,13 @@ function buildState(ctx, placements) {
   const remove = (a, w, d, slot, room, pid) => {
     const start = toMin(slotStart(slot));
     const end = toMin(slotEnd(slot));
-    for (const k of keys(a, room)) for (const m of units(start, end)) { const key = `${k}|${w}|${d}|${m}`; if (busy.get(key) === pid) busy.delete(key); }
+    const ats = extraAtomsOf.get(pid) || atomsOf(a);
+    for (const k of [`T${a.teacherId}`, ...ats.map((x) => `G${x}`), ...(room ? [`R${room}`] : [])]) for (const m of units(start, end)) { const key = `${k}|${w}|${d}|${m}`; if (busy.get(key) === pid) busy.delete(key); }
     const drop = (k) => { const l = plans.get(k); if (l) plans.set(k, l.filter((x) => x.pid !== pid)); };
     drop(`T${a.teacherId}|${w}|${d}`);
-    for (const x of atomsOf(a)) drop(`G${x}|${w}|${d}`);
+    for (const x of ats) drop(`G${x}|${w}|${d}`);
     // groupe de langue en barrette : l'autre groupe, au même moment, occupe toujours ces étudiants
-    for (const x of atomsOf(a)) {
+    for (const x of ats) {
       for (const y of plans.get(`G${x}|${w}|${d}`) || []) {
         if (y.start >= end || y.end <= start) continue;
         for (const m of units(y.start, y.end)) if (!busy.has(`G${x}|${w}|${d}|${m}`)) busy.set(`G${x}|${w}|${d}|${m}`, y.pid);
@@ -470,9 +496,9 @@ function buildState(ctx, placements) {
   };
   for (const p of placements) {
     const a = byId.get(p.assignment_id);
-    if (a && courses.get(a.courseId)) add(a, p.week, p.day, p.slot, p.room, p.id, p.kind, coOf(p));
+    if (a && courses.get(a.courseId)) add(a, p.week, p.day, p.slot, p.room, p.id, p.kind, coOf(p), extraOf(p));
   }
-  return { byId, atomsOf, busy, plans, perWeek, days, hours, kinds, add, remove, sameCourse, sessionsOf, pidAid };
+  return { byId, atomsOf, atomsWith, busy, plans, perWeek, days, hours, kinds, add, remove, sameCourse, sessionsOf, pidAid };
 }
 
 /* ---------- règles d'une séance candidate ---------- */
@@ -538,10 +564,29 @@ function langKey(ctx, a) {
 }
 
 /**
+ * Règles qui ne concernent que l'enseignant (ses indisponibilités, absences, horaires, préférences, rythme) : si on l'a
+ * contacté et qu'il est d'accord, la séance peut être « validée » et ces points ne comptent plus comme conflits.
+ * Jamais : un groupe ou une salle déjà pris, un jour férié, un créneau bloqué, l'enseignant déjà en cours.
+ */
+export const TEACHER_OK = new Set(['unavailable', 'absent', 'earliest', 'latest', 'early', 'late', 'teacherLunch', 'maxDays', 'maxHoursDay',
+  'quarterBreak', 'rhythm', 'weeks', 'customDay', 'perWeek', 'maxPerWeek', 'spacing', 'after', 'maxSameGroup']);
+/** Problèmes d'une séance une fois l'accord de l'enseignant pris en compte (« validée ») : ceux qui restent. */
+export function afterValidation(msgs, validated) {
+  if (!validated || !msgs) return msgs || [];
+  const ok = new Set(msgs.teacher || []);
+  const rest = msgs.filter((m) => !ok.has(m));
+  rest.soft = (msgs.soft || []).filter((m) => !ok.has(m));
+  rest.teacher = [];
+  rest.accepted = msgs.filter((m) => ok.has(m));
+  return rest;
+}
+
+/**
  * Vérifie une séance (start, end) pour une affectation un jour donné. Renvoie la liste des règles enfreintes
  * (vide = possible). Utilisé par le placement automatique (strict) et par les modifications à la main (avertissements).
  */
-function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: coIds = null } = {}) {
+function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: coIds = null, extra = [] } = {}) {
+  const myAtoms = st.atomsWith ? st.atomsWith(a, extra) : st.atomsOf(a);
   // kind absent : celui de la séance existante (ignorePid) ; null : un cours ; 'eval' : une évaluation
   const isEval = (kind === undefined ? st.kinds?.get(ignorePid) : kind) === 'eval';
   const out = [];
@@ -553,7 +598,13 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
   // « impossible » dans la fiche : un vrai conflit aussi (rouge), comme une absence
   // en rouge (conflit) : jamais possible — enseignant, groupe ou salle déjà pris, jour férié, absence, blocage, « impossible »
   const HARD = new Set(['holiday', 'calendar', 'absent', 'block', 'unavailable', 'busy']);
-  const add = (code, msg) => { if (ctx.relax?.has(code)) relaxed.push({ code, msg }); else { out.push(msg); if (!HARD.has(code)) soft.push(msg); } };
+  const teacherSide = []; // ce que l'accord de l'enseignant peut lever (« Valider » la séance)
+  const add = (code, msg) => {
+    if (ctx.relax?.has(code)) { relaxed.push({ code, msg }); return; }
+    out.push(msg);
+    if (!HARD.has(code)) soft.push(msg);
+    if (TEACHER_OK.has(code)) teacherSide.push(msg);
+  };
   ctx.lastRelaxed = relaxed;
   const { cfg } = ctx;
   const course = ctx.courses.get(a.courseId);
@@ -590,7 +641,7 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
   };
   clash(`T${a.teacherId}`, 'L’enseignant a déjà cours sur ce créneau');
   // groupe de langue : ses étudiants viennent de plusieurs groupes / parcours — dire lesquels ont déjà cours
-  for (const x of st.atomsOf(a)) clash(`G${x}`, langKey(ctx, a) ? `Des étudiants de ce groupe de langue (${x.split(':')[1]}) ont déjà cours sur ce créneau` : 'Le groupe a déjà cours sur ce créneau', true);
+  for (const x of myAtoms) clash(`G${x}`, langKey(ctx, a) ? `Des étudiants de ce groupe de langue (${x.split(':')[1]}) ont déjà cours sur ce créneau` : 'Le groupe a déjà cours sur ce créneau', true);
   if (room) {
     clash(`R${room}`, `La salle ${room} est prise`);
     const r = ctx.rooms.find((x) => x.name === room);
@@ -618,7 +669,7 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
   // Journée de l'enseignant : pauses, durée d'affilée avec un groupe
   const others = (k) => (st.plans.get(k) || []).filter((x) => x.pid !== ignorePid || !ignorePid);
   const today = others(`T${a.teacherId}|${w}|${d}`);
-  const cand = { start, end, aid: a.id, atoms: new Set(st.atomsOf(a)) };
+  const cand = { start, end, aid: a.id, atoms: new Set(myAtoms) };
   if (org.quarterBreak === 'yes' && today.some((x) => (x.start === end || x.end === start))) {
     add('quarterBreak', 'L’enseignant a demandé une pause entre deux cours.');
   }
@@ -648,7 +699,7 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
     if (chainEnd - chainStart > org.maxSameGroup * 60 + 15) add('maxSameGroup', `Plus de ${org.maxSameGroup} h d’affilée avec le même groupe.`);
   }
   // Journée des étudiants : pause déjeuner
-  for (const x of st.atomsOf(a)) {
+  for (const x of myAtoms) {
     const iv = [...others(`G${x}|${w}|${d}`), cand];
     const need = studentLunchNeeded(iv, rules.lunchMin);
     const who = x.split(':')[1] === '*' ? 'promotion' : x.split(':')[1];
@@ -723,6 +774,7 @@ function check(ctx, st, a, w, d, start, end, room, { ignorePid = 0, kind, co: co
   }
   const res = [...new Set(out)];
   res.soft = [...new Set(soft)];
+  res.teacher = [...new Set(teacherSide)];
   return res;
 }
 
@@ -1689,10 +1741,12 @@ export function blockOverlaps(ctx, blockId) {
 }
 
 /** Règles enfreintes si la séance placementId (0 = nouvelle) était à (w, d, slot, room). Vide = possible. */
-export function conflictsFor(ctx, placementId, a, w, d, slot, room, kind) {
+export function conflictsFor(ctx, placementId, a, w, d, slot, room, kind, coOverride = null, extraOverride = null) {
   const st = fullState(ctx);
-  const co = placementId ? coOf(db.prepare('SELECT co FROM placements WHERE id = ?').get(placementId)) : [];
-  return check(ctx, st, a, w, d, toMin(slotStart(slot)), toMin(slotEnd(slot)), room, { ignorePid: placementId || 0, kind, co });
+  const row = placementId ? db.prepare('SELECT co, extra FROM placements WHERE id = ?').get(placementId) : null;
+  const co = coOverride || coOf(row);
+  const extra = extraOverride || extraOf(row);
+  return check(ctx, st, a, w, d, toMin(slotStart(slot)), toMin(slotEnd(slot)), room, { ignorePid: placementId || 0, kind, co, extra });
 }
 
 /** Règles enfreintes par chacune des séances données (un seul calcul d'occupation pour toutes). */
@@ -1702,7 +1756,7 @@ export function conflictsMany(ctx, placements) {
   for (const p of placements) {
     const a = st.byId.get(p.assignment_id);
     if (!a) continue;
-    out.set(p.id, check(ctx, st, a, p.week, p.day, toMin(slotStart(p.slot)), toMin(slotEnd(p.slot)), p.room, { ignorePid: p.id, co: coOf(p) }));
+    out.set(p.id, check(ctx, st, a, p.week, p.day, toMin(slotStart(p.slot)), toMin(slotEnd(p.slot)), p.room, { ignorePid: p.id, co: coOf(p), extra: extraOf(p) }));
   }
   return out;
 }
@@ -1766,7 +1820,7 @@ export function slotOptions(ctx, placementId, { ignoreWishes = false } = {}) {
         let room = p.room && !rooms.none ? p.room : null;
         if (room && units(start, end).some((m) => { const pid = st.busy.get(`R${room}|${p.week}|${d}|${m}`); return pid !== undefined && pid !== p.id; })) room = null;
         if (!room && rooms.list.length) room = freeRoom(ctx, st, rooms.list, p.week, d, start, end);
-        const problems = check(ctx, st, a, p.week, d, start, end, room, { ignorePid: p.id, co: coOf(p) });
+        const problems = check(ctx, st, a, p.week, d, start, end, room, { ignorePid: p.id, co: coOf(p), extra: extraOf(p) });
         // interdit : enseignant « impossible » ou absent, créneau bloqué, jour sans cours, hors calendrier
         const forbidden = teacher === 'unavailable' || problems.some((m) => !problems.soft?.includes(m) && !/a déjà cours|est prise|séance commune/.test(m));
         out.push({ day: d, start, end, slot: spanOf(start, minutes), teacher, students, wish, room, ok: problems.length === 0, problems, forbidden });
@@ -1945,7 +1999,7 @@ export function exportRows(campaignId, levelKey, { perSession = false, week1 = n
   // Créneaux consécutifs d'une même séance (bloc de 3 h, 4 h…) → une seule séance, de la 1re heure à la dernière.
   const sessions = new Map();
   for (const p of db.prepare('SELECT * FROM placements WHERE campaign_id = ?').all(campaignId)) {
-    const k = `${p.assignment_id}|${p.week}|${p.day}|${p.room || ''}|${p.kind || ''}|${p.co || ''}`;
+    const k = `${p.assignment_id}|${p.week}|${p.day}|${p.room || ''}|${p.kind || ''}|${p.co || ''}|${p.extra || ''}`;
     if (!sessions.has(k)) sessions.set(k, []);
     sessions.get(k).push(p);
   }
@@ -1974,8 +2028,9 @@ export function exportRows(campaignId, levelKey, { perSession = false, week1 = n
     const mineP = (id) => a.teacherId === id || coOf(p).includes(id);
     if (teacherId > 0 && !mineP(teacherId)) continue;
     if (teacherId < 0 && mineP(-teacherId)) continue;
-    const key = perSession ? `${p.id}` : `${a.id}|${p.day}|${p.slot}|${p.room || ''}|${p.kind || ''}|${p.co || ''}`;
-    if (!rows.has(key)) rows.set(key, { ...d, level: lvl, email: ctx.teachers.get(a.teacherId)?.email || '', hpAudience: hp.audience(a), teacherCode: hp.teacherCode(a.teacherId), promoCode: hp.promoCode(a), groupCode: hp.groupCode(a), day: p.day, slot: p.slot, room: p.room, kind: p.kind || null, weeks: [], ...hpNotes(ctx, hp, a, p) });
+    const key = perSession ? `${p.id}` : `${a.id}|${p.day}|${p.slot}|${p.room || ''}|${p.kind || ''}|${p.co || ''}|${p.extra || ''}`;
+    const groupCode = [hp.groupCode(a), ...extraOf(p).map((g) => hp.groupCode({ ...a, groupName: g }))].filter(Boolean).join(',');
+    if (!rows.has(key)) rows.set(key, { ...d, level: lvl, email: ctx.teachers.get(a.teacherId)?.email || '', hpAudience: hp.audience(a), teacherCode: hp.teacherCode(a.teacherId), promoCode: hp.promoCode(a), groupCode, day: p.day, slot: p.slot, room: p.room, kind: p.kind || null, weeks: [], ...hpNotes(ctx, hp, a, p) });
     rows.get(key).weeks.push(p.week);
   }
   const out = [...rows.values()];
