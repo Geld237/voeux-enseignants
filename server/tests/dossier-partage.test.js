@@ -33,7 +33,9 @@ async function start(name, dir, port) {
   procs[name] = p;
   let err = '';
   p.stderr.on('data', (d) => { err += d; });
-  for (let i = 0; i < 100; i += 1) {
+  p.stdout.on('data', (d) => { err += d; });
+  p.once('exit', (code) => { err += `\n(processus arrêté, code ${code})`; });
+  for (let i = 0; i < 400; i += 1) { // jusqu’à 40 s : démarrage lent sur les machines Windows de GitHub
     try { if ((await fetch(`http://127.0.0.1:${port}/api/auth/admin`)).ok) return; } catch { /* pas encore prêt */ }
     await new Promise((r) => setTimeout(r, 100));
   }
